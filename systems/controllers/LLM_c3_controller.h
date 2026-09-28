@@ -1,0 +1,344 @@
+#pragma once
+
+#include <queue>
+#include <string>
+#include <vector>
+
+#include <drake/common/yaml/yaml_io.h>
+
+#include "c3/core/c3.h"
+#include "c3/core/c3_options.h"
+#include "c3/core/lcs.h"
+#include "c3/core/solver_options_io.h"
+#include "c3/multibody/lcs_factory.h"
+#include "c3/multibody/lcs_factory_options.h"
+#include "c3/systems/framework/c3_output.h"
+#include "common/find_resource.h"
+#include "common/update_context.h"
+#include "dairlib/lcmt_sampling_c3_debug.hpp"
+#include "dairlib/lcmt_saved_traj.hpp"
+#include "dairlib/lcmt_timestamped_saved_traj.hpp"
+#include "examples/sampling_c3/parameter_headers/goal_params.h"
+#include "examples/sampling_c3/parameter_headers/progress_params.h"
+#include "examples/sampling_c3/parameter_headers/reposition_params.h"
+#include "examples/sampling_c3/parameter_headers/sampling_c3_controller_params.h"
+#include "examples/sampling_c3/parameter_headers/sampling_c3_options.h"
+#include "lcm/lcm_trajectory.h"
+#include "systems/framework/timestamped_vector.h"
+
+#include "drake/systems/framework/leaf_system.h"
+
+namespace dairlib {
+using drake::AutoDiffVecXd;
+using drake::AutoDiffXd;
+using drake::MatrixX;
+using drake::SortedPair;
+using drake::VectorX;
+using drake::geometry::GeometryId;
+using drake::math::ExtractGradient;
+using drake::math::ExtractValue;
+using drake::multibody::MultibodyPlant;
+using drake::systems::BasicVector;
+using drake::systems::Context;
+using systems::TimestampedVector;
+
+namespace systems {
+
+enum ModeSwitchReason {
+  kNoSwitch,
+  kToC3Cost,
+  kToC3ReachedReposTarget,
+  kToReposCost,
+  kToReposUnproductive,
+  kToC3Xbox
+};
+
+enum PursuedTargetSource { kNoTarget, kPrevious, kNewSample, kFromBuffer };
+
+class LLMC3Controller : public drake::systems::LeafSystem<double> {
+ public:
+  explicit LLMC3Controller(
+      drake::multibody::MultibodyPlant<double>& plant,
+      drake::systems::Context<double>* context,
+      drake::multibody::MultibodyPlant<drake::AutoDiffXd>& plant_ad,
+      drake::systems::Context<drake::AutoDiffXd>* context_ad,
+      const std::vector<
+          std::vector<drake::SortedPair<drake::geometry::GeometryId>>>&
+          contact_geoms,
+      SamplingC3ControllerParams controller_params, bool verbose = false);
+
+  // Input ports
+  const drake::systems::InputPort<double>& get_input_port_target() const {
+    return this->get_input_port(target_input_port_);
+  }
+  const drake::systems::InputPort<double>& get_input_port_final_target() const {
+    return this->get_input_port(final_target_input_port_);
+  }
+  const drake::systems::InputPort<double>& get_input_port_radio() const {
+    return this->get_input_port(radio_port_);
+  }
+  const drake::systems::InputPort<double>& get_input_port_lcs_state() const {
+    return this->get_input_port(lcs_state_input_port_);
+  }
+  const drake::systems::InputPort<double>& get_input_port_sample() const {
+    return this->get_input_port(sample_input_port_);
+  }
+
+  bool llm_sample_is_valid() const { return llm_sample_is_valid_; }
+  void set_llm_sample_is_valid(bool valid) const { llm_sample_is_valid_ = valid; }
+
+  // Output ports
+  const drake::systems::OutputPort<double>&
+  get_output_port_c3_solution_curr_plan() const {
+    return this->get_output_port(c3_solution_curr_plan_port_);
+  }
+  const drake::systems::OutputPort<double>&
+  get_output_port_c3_solution_curr_plan_actor() const {
+    return this->get_output_port(c3_solution_curr_plan_actor_port_);
+  }
+  const drake::systems::OutputPort<double>&
+  get_output_port_c3_solution_curr_plan_object() const {
+    return this->get_output_port(c3_solution_curr_plan_object_port_);
+  }
+  const drake::systems::OutputPort<double>&
+  get_output_port_c3_intermediates_curr_plan() const {
+    return this->get_output_port(c3_intermediates_curr_plan_port_);
+  }
+  const drake::systems::OutputPort<double>&
+  get_output_port_lcs_contact_jacobian_curr_plan() const {
+    return this->get_output_port(lcs_contact_jacobian_curr_plan_port_);
+  }
+  const drake::systems::OutputPort<double>&
+  get_output_port_dynamically_feasible_curr_plan_actor() const {
+    return this->get_output_port(dynamically_feasible_curr_plan_actor_port_);
+  }
+  const drake::systems::OutputPort<double>&
+  get_output_port_dynamically_feasible_curr_plan_object() const {
+    return this->get_output_port(dynamically_feasible_curr_plan_object_port_);
+  }
+  const drake::systems::OutputPort<double>&
+  get_output_port_c3_traj_execute_actor() const {
+    return this->get_output_port(c3_traj_execute_actor_port_);
+  }
+  const drake::systems::OutputPort<double>&
+  get_output_port_repos_traj_execute_actor() const {
+    return this->get_output_port(repos_traj_execute_actor_port_);
+  }
+  const drake::systems::OutputPort<double>& get_output_port_traj_execute_actor()
+      const {
+    return this->get_output_port(traj_execute_actor_port_);
+  }
+  const drake::systems::OutputPort<double>& get_output_port_is_c3_mode() const {
+    return this->get_output_port(is_c3_mode_port_);
+  }
+  const drake::systems::OutputPort<double>& get_output_port_debug() const {
+    return this->get_output_port(debug_lcmt_port_);
+  }
+
+ private:
+  /// Function for computing one control loop
+  drake::systems::EventStatus ComputePlan(
+      const drake::systems::Context<double>& context,
+      drake::systems::DiscreteValues<double>* discrete_state) const;
+
+  /// Helper functions
+  void ResolvePredictedEEState(const bool& is_teleop,
+                               drake::VectorX<double>& x_lcs_curr) const;
+
+  void ClampEndEffectorAcceleration(drake::VectorX<double>& x_lcs_curr) const;
+
+  void CheckForWorkspaceLimitViolations(
+      const TimestampedVector<double>* lcs_x_curr) const;
+
+  void UpdateCostMatrices(const drake::VectorX<double>& x_lcs_curr,
+                          const BasicVector<double>& x_lcs_des,
+                          const C3Options& c3_options) const;
+
+  std::vector<SortedPair<GeometryId>> GetResolvedContactPairs(
+      const drake::multibody::MultibodyPlant<double>& plant,
+      const drake::systems::Context<double>& context,
+      const std::vector<std::vector<SortedPair<GeometryId>>>& contact_geoms,
+      const std::vector<int>& resolve_contacts_to_list,
+      std::vector<int> num_friction_directions, bool verbose) const;
+
+  void UpdateC3ExecutionTrajectory(const Eigen::VectorXd& x_lcs,
+                                   const double& t_context) const;
+
+  void UpdateRepositioningExecutionTrajectory(const Eigen::VectorXd& x_lcs,
+                                              const double& t_context) const;
+
+  void KeepTrackOfC3ModeProgress(
+      const drake::VectorX<double>& x_lcs_curr,
+      const BasicVector<double>& x_lcs_final_des,
+      bool& reset_progress_cost_buffer,
+      const bool& print_current_pos_and_rot_cost) const;
+
+  void ResetProgressMetrics() const;
+
+  void IncludeEEOrientationTargetIfEnabled(
+      LcmTrajectory* lcm_trajectory, const Eigen::Vector3d& ee_position,
+      const Eigen::VectorXd& timestamps) const;
+
+  /// Output port functions
+  void OutputC3SolutionCurrPlan(
+      const drake::systems::Context<double>& context,
+      c3::systems::C3Output::C3Solution* c3_solution) const;
+  void OutputC3SolutionCurrPlanActor(
+      const drake::systems::Context<double>& context,
+      dairlib::lcmt_timestamped_saved_traj* output) const;
+  void OutputC3SolutionCurrPlanObject(
+      const drake::systems::Context<double>& context,
+      dairlib::lcmt_timestamped_saved_traj* output) const;
+  void OutputC3IntermediatesCurrPlan(
+      const drake::systems::Context<double>& context,
+      c3::systems::C3Output::C3Intermediates* c3_intermediates) const;
+  void OutputLCSContactJacobianCurrPlan(
+      const drake::systems::Context<double>& context,
+      std::vector<c3::multibody::LCSContactDescription>*
+          lcs_contact_descriptions) const;
+  void OutputDynamicallyFeasibleCurrPlanActor(
+      const drake::systems::Context<double>& context,
+      dairlib::lcmt_timestamped_saved_traj*
+          dynamically_feasible_curr_plan_actor) const;
+  void OutputDynamicallyFeasibleCurrPlanObject(
+      const drake::systems::Context<double>& context,
+      dairlib::lcmt_timestamped_saved_traj*
+          dynamically_feasible_curr_plan_object) const;
+  void OutputC3TrajExecuteActor(
+      const drake::systems::Context<double>& context,
+      lcmt_timestamped_saved_traj* c3_execution_lcm_traj) const;
+  void OutputReposTrajExecuteActor(
+      const drake::systems::Context<double>& context,
+      lcmt_timestamped_saved_traj* repos_execution_lcm_traj) const;
+  void OutputTrajExecuteActor(
+      const drake::systems::Context<double>& context,
+      lcmt_timestamped_saved_traj* execution_lcm_traj) const;
+  void OutputIsC3Mode(const drake::systems::Context<double>& context,
+                      dairlib::lcmt_timestamped_saved_traj* is_c3_mode) const;
+  void OutputDebug(const drake::systems::Context<double>& context,
+                   dairlib::lcmt_sampling_c3_debug* debug_msg) const;
+
+  drake::systems::InputPortIndex radio_port_;
+  drake::systems::InputPortIndex final_target_input_port_;
+  drake::systems::InputPortIndex target_input_port_;
+  drake::systems::InputPortIndex lcs_state_input_port_;
+  drake::systems::InputPortIndex sample_input_port_;
+
+  // Current plan output port indices
+  drake::systems::OutputPortIndex c3_solution_curr_plan_port_;
+  drake::systems::OutputPortIndex c3_solution_curr_plan_actor_port_;
+  drake::systems::OutputPortIndex c3_solution_curr_plan_object_port_;
+  drake::systems::OutputPortIndex c3_intermediates_curr_plan_port_;
+  drake::systems::OutputPortIndex lcs_contact_jacobian_curr_plan_port_;
+  // Execution trajectory output port indices
+  drake::systems::OutputPortIndex c3_traj_execute_actor_port_;
+  drake::systems::OutputPortIndex repos_traj_execute_actor_port_;
+  drake::systems::OutputPortIndex traj_execute_actor_port_;
+  drake::systems::OutputPortIndex is_c3_mode_port_;
+  // Dynamically feasible plan output port indices
+  drake::systems::OutputPortIndex dynamically_feasible_curr_plan_actor_port_;
+  drake::systems::OutputPortIndex dynamically_feasible_curr_plan_object_port_;
+  // Debug output port index
+  drake::systems::OutputPortIndex debug_lcmt_port_;
+
+  // This plant_ has been made 'not const' so that the context can be updated.
+  drake::multibody::MultibodyPlant<double>& plant_;
+  drake::systems::Context<double>* context_;
+  drake::multibody::MultibodyPlant<drake::AutoDiffXd>& plant_ad_;
+  drake::systems::Context<drake::AutoDiffXd>* context_ad_;
+  const std::vector<
+      std::vector<drake::SortedPair<drake::geometry::GeometryId>>>&
+      contact_pairs_;
+  c3::multibody::ContactModel contact_model_;
+
+  const SamplingC3ControllerParams controller_params_;
+  const SamplingC3Options sampling_c3_options_;
+  const SamplingC3RepositionParams reposition_params_;
+  const SamplingC3ProgressParams progress_params_;
+  const SamplingC3GoalParams goal_params_;
+  drake::solvers::SolverOptions solver_options_ =
+      drake::yaml::LoadYamlFile<c3::SolverOptionsFromYaml>(
+          "solvers/osqp_options_default.yaml")
+          .GetAsSolverOptions(drake::solvers::OsqpSolver::id());
+
+  const bool verbose_;
+  int n_q_;
+  int n_v_;
+  int n_x_;
+  int n_lambda_;
+  int n_u_;
+  int N_;
+  int n_z_;
+
+  double solve_time_filter_constant_;
+  drake::systems::DiscreteStateIndex plan_start_time_index_;
+
+  const bool adaptive_ee_tilt_;
+  double max_ee_dist_from_workspace_center_ = 0.5;
+  Eigen::Vector3d workspace_center_ = Eigen::Vector3d::Zero();
+
+  mutable double dt_;
+
+  mutable std::vector<Eigen::MatrixXd> Q_;
+  mutable std::vector<Eigen::MatrixXd> R_;
+  mutable std::vector<Eigen::MatrixXd> G_;
+  mutable std::vector<Eigen::MatrixXd> U_;
+
+  // Keep track of current C3 execution's best seen cost.
+  mutable int best_progress_steps_ago_ = 0;
+  mutable double lowest_cost_ = -1.0;
+  mutable double lowest_pos_and_rot_current_cost_ = -1.0;
+  mutable double lowest_position_error_ = -1.0;
+  mutable double lowest_orientation_error_ = -1.0;
+  mutable double current_position_error_ = 0.0;
+  mutable double current_orientation_error_ = 0.0;
+  mutable std::queue<double> object_config_cost_history_;
+
+  mutable double filtered_solve_time_ = 0;
+
+  // Predictions for the end effector location.
+  mutable Eigen::VectorXd x_pred_curr_plan_;
+  mutable Eigen::VectorXd x_from_last_control_loop_;
+  mutable Eigen::VectorXd x_pred_from_last_control_loop_;
+  mutable Eigen::Vector3d ee_position_curr_;
+
+  // C3 solution for current location.
+  mutable std::shared_ptr<c3::C3> c3_curr_plan_;
+  mutable std::vector<Eigen::VectorXd> z_sol_curr_plan_;
+  mutable std::vector<Eigen::VectorXd> delta_curr_plan_;
+  mutable std::vector<Eigen::VectorXd> w_curr_plan_;
+
+  // Dynamically feasible trajectory.
+  mutable std::vector<Eigen::VectorXd> dynamically_feasible_curr_plan_;
+
+  // LCS trajectories for C3 or repositioning modes.
+  mutable LcmTrajectory c3_execution_lcm_traj_;
+  mutable LcmTrajectory repos_execution_lcm_traj_;
+
+  // Reposition target from input port.
+  mutable Eigen::Vector3d reposition_target_ = Eigen::Vector3d::Zero();
+  mutable Eigen::Vector3d prev_repositioning_target_ = Eigen::Vector3d::Zero();
+
+  // Track previous inputs to detect port changes.
+  mutable Eigen::Vector3d prev_sample_input_ = Eigen::Vector3d::Zero();
+  mutable Eigen::VectorXd prev_subgoal_input_;
+  mutable bool has_initialized_input_ports_ = false;
+
+  // To detect if the final goal has been updated.
+  mutable Eigen::VectorXd x_final_target_;
+  mutable int detected_goal_changes_ = -1;
+  mutable bool achieved_fixed_goal_ = false;
+
+  mutable bool is_doing_c3_ = true;
+  mutable bool prev_is_doing_c3_ = false;
+  mutable bool finished_reposition_flag_ = false;
+  mutable bool crossed_cost_switching_threshold_ = false;
+  mutable bool llm_sample_is_valid_ = false;
+  mutable bool prev_radio_13_valid_ = false;
+
+  mutable ModeSwitchReason mode_switch_reason_ = kNoSwitch;
+  mutable PursuedTargetSource pursued_target_source_ = kNoTarget;
+};
+
+}  // namespace systems
+}  // namespace dairlib

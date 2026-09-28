@@ -25,6 +25,17 @@ using Eigen::Quaterniond;
 using Eigen::Vector3d;
 using Eigen::VectorXd;
 
+namespace {
+Eigen::Quaterniond SafeQuaternion(double w, double x, double y, double z) {
+  Eigen::Quaterniond q(w, x, y, z);
+  if (q.norm() < 1e-4) {
+    return Eigen::Quaterniond::Identity();
+  }
+  q.normalize();
+  return q;
+}
+}  // namespace
+
 LcmTrajectoryDrawer::LcmTrajectoryDrawer(
     const std::shared_ptr<drake::geometry::Meshcat>& meshcat,
     std::string trajectory_name, const std::string& system_name)
@@ -764,7 +775,7 @@ drake::systems::EventStatus LcmC3TargetDrawer::DrawC3State(
     meshcat_->SetTransform(
         c3_final_target_object_path_,
         RigidTransformd(
-            Eigen::Quaterniond(
+            SafeQuaternion(
                 c3_final_target->state[3], c3_final_target->state[4],
                 c3_final_target->state[5], c3_final_target->state[6]),
             Vector3d{c3_final_target->state[7], c3_final_target->state[8],
@@ -772,16 +783,16 @@ drake::systems::EventStatus LcmC3TargetDrawer::DrawC3State(
     meshcat_->SetTransform(
         c3_target_object_path_,
         RigidTransformd(
-            Eigen::Quaterniond(c3_target->state[3], c3_target->state[4],
-                               c3_target->state[5], c3_target->state[6]),
+            SafeQuaternion(c3_target->state[3], c3_target->state[4],
+                           c3_target->state[5], c3_target->state[6]),
             Vector3d{c3_target->state[7], c3_target->state[8],
                      c3_target->state[9]}),
         context.get_time());
     meshcat_->SetTransform(
         c3_actual_object_path_,
         RigidTransformd(
-            Eigen::Quaterniond(c3_actual->state[3], c3_actual->state[4],
-                               c3_actual->state[5], c3_actual->state[6]),
+            SafeQuaternion(c3_actual->state[3], c3_actual->state[4],
+                           c3_actual->state[5], c3_actual->state[6]),
             Vector3d{c3_actual->state[7], c3_actual->state[8],
                      c3_actual->state[9]}),
         context.get_time());
@@ -832,33 +843,39 @@ drake::systems::EventStatus LcmC3TargetDrawer::DrawC3StateMulti(
       context, c3_state_actual_input_port_);
   for (int i = 0; i < num_objects_; i++) {
     if (draw_tray_) {
-      meshcat_->SetTransform(
-          c3_final_target_object_paths_.at(i),
-          RigidTransformd(Eigen::Quaterniond(c3_final_target->state[3 + 7 * i],
-                                             c3_final_target->state[4 + 7 * i],
-                                             c3_final_target->state[5 + 7 * i],
-                                             c3_final_target->state[6 + 7 * i]),
-                          Vector3d{c3_final_target->state[7 + 7 * i],
-                                   c3_final_target->state[8 + 7 * i],
-                                   c3_final_target->state[9 + 7 * i]}));
-      meshcat_->SetTransform(
-          c3_target_object_paths_.at(i),
-          RigidTransformd(
-              Eigen::Quaterniond(
-                  c3_target->state[3 + 7 * i], c3_target->state[4 + 7 * i],
-                  c3_target->state[5 + 7 * i], c3_target->state[6 + 7 * i]),
-              Vector3d{c3_target->state[7 + 7 * i], c3_target->state[8 + 7 * i],
-                       c3_target->state[9 + 7 * i]}),
-          context.get_time());
-      meshcat_->SetTransform(
-          c3_actual_object_paths_.at(i),
-          RigidTransformd(
-              Eigen::Quaterniond(
-                  c3_actual->state[3 + 7 * i], c3_actual->state[4 + 7 * i],
-                  c3_actual->state[5 + 7 * i], c3_actual->state[6 + 7 * i]),
-              Vector3d{c3_actual->state[7 + 7 * i], c3_actual->state[8 + 7 * i],
-                       c3_actual->state[9 + 7 * i]}),
-          context.get_time());
+      if (c3_final_target->num_states > 9 + 7 * i) {
+        meshcat_->SetTransform(
+            c3_final_target_object_paths_.at(i),
+            RigidTransformd(SafeQuaternion(c3_final_target->state[3 + 7 * i],
+                                           c3_final_target->state[4 + 7 * i],
+                                           c3_final_target->state[5 + 7 * i],
+                                           c3_final_target->state[6 + 7 * i]),
+                            Vector3d{c3_final_target->state[7 + 7 * i],
+                                     c3_final_target->state[8 + 7 * i],
+                                     c3_final_target->state[9 + 7 * i]}));
+      }
+      if (c3_target->num_states > 9 + 7 * i) {
+        meshcat_->SetTransform(
+            c3_target_object_paths_.at(i),
+            RigidTransformd(
+                SafeQuaternion(
+                    c3_target->state[3 + 7 * i], c3_target->state[4 + 7 * i],
+                    c3_target->state[5 + 7 * i], c3_target->state[6 + 7 * i]),
+                Vector3d{c3_target->state[7 + 7 * i], c3_target->state[8 + 7 * i],
+                         c3_target->state[9 + 7 * i]}),
+            context.get_time());
+      }
+      if (c3_actual->num_states > 9 + 7 * i) {
+        meshcat_->SetTransform(
+            c3_actual_object_paths_.at(i),
+            RigidTransformd(
+                SafeQuaternion(
+                    c3_actual->state[3 + 7 * i], c3_actual->state[4 + 7 * i],
+                    c3_actual->state[5 + 7 * i], c3_actual->state[6 + 7 * i]),
+                Vector3d{c3_actual->state[7 + 7 * i], c3_actual->state[8 + 7 * i],
+                         c3_actual->state[9 + 7 * i]}),
+            context.get_time());
+      }
     }
   }
   if (draw_ee_) {

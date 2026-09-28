@@ -1,0 +1,42 @@
+Suppose I have a local contact-implicit MPC controller called C3, which is capable of short-horizon contact-rich tasks. Its primary limitation is that it uses a linear complimentarity system as its dynamics model, so it cannot fully reason about object geometries. Additionally, due to computational constraints, the MPC has a limited horizon (usually ~0.25 - 0.5 seconds), so it can exhibit greedy behaviors. FOR THE REMAINDER OF THIS TASK, you should CONSIDER THESE LIMITATIONS of C3.
+
+Suppose I have an H_shape_texture object (object 0) and an N_shape_video object (object 1) sitting on a table with the following poses. Note that the orientation/position are defined with respect to the origin defined within the obj/sdf file:
+Suppose I have a local contact-implicit MPC controller called C3, which is capable of short-horizon contact-rich tasks. Its primary limitation is that it uses a linear complimentarity system as its dynamics model, so it cannot fully reason about object geometries. Additionally, due to computational constraints, the MPC has a limited horizon (usually ~0.25 - 0.5 seconds), so it can exhibit greedy behaviors. FOR THE REMAINDER OF THIS TASK, you should CONSIDER THESE LIMITATIONS of C3.
+
+Suppose I have an {object 0} object (object 0) and an {object 1} object (object 1) sitting on a table with the following poses. Note that the orientation/position are defined with respect to the origin defined within the obj/sdf file:
+  Object 0 Pose:
+    Orientation [qw, qx, qy, qz]: {object 0 orientation}
+    Position    [x, y, z]:        {object 0 position}
+  Object 1 Pose:
+    Orientation [qw, qx, qy, qz]: {object 1 orientation}
+    Position    [x, y, z]:        {object 1 position}
+
+
+The final goal configurations are the following:
+  Object 0 Pose:
+    Orientation [qw, qx, qy, qz]: {object 0 final orientation goal}
+    Position    [x, y, z]:        {object 0 final position goal}
+  Object 1 Pose:
+    Orientation [qw, qx, qy, qz]: {object 1 final orientation goal}
+    Position    [x, y, z]:        {object 1 final position goal}
+
+==================================================
+
+
+C3 has actuation over a spherical end-effector (radius 0.02), which can freely move in the box consisting [0.075, 0.71] in x and [-0.457, 0.457] in y. C3 can reason about contact between the end-effector/object(s), end-effector/ground, object(s)/ground, and object/object. Assume the model parameters such as mass, inertia, and friction in the provided sdf.
+
+Your job is to provide guidance to the C3 controller by giving it locations to put the end-effector and giving it intermediate subgoals. Assume that the end-effector will be moved to your chosen location, and that C3 will be run in receding horizon starting from that location and attempt to achieve this subgoal. These end-effector positions/subgoals should be selected in a way that considers the full-horizon problem, meaning that they need not be optimal for the duration of the current C3 execution. If a subgoal temporarily decreases the cost in order to allow C3 to make progress on the next replanning loop, that is fine. For example, if two objects need to slide past each other, it could be helpful to first separate them, then slide them past each other rather than forcing them into each others paths. 
+
+Provide the following:
+1. A xy position for where to place the end-effector. Ensure that such a location has at least a 0.015 clearance away from any object
+2. An intermediate subgoal for each of the two objects, which will be used as C3's goal configuration. This clearance IS IN ADDITION to the end effector radius. 
+ENSURE the response follows this EXACT format:
+"""
+sample location: [x, y]
+object 0 goal orientation: [w0, x0, y0, z0]
+object 0 goal position: [x0, y0, z0]
+object 1 goal orientation: [w1, x1, y1, z1]
+object 1 goal position: [x1, y1, z1]
+"""
+
+ENSURE that the joint limits of the end-effector are enforced. MAKE SURE to consider the limitations of C3 when selecting an end-effector location and subgoals. ENSURE YOU REASON ABOUT THE LONG-HORIZON BEHAVIOR.

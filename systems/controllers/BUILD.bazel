@@ -84,6 +84,29 @@ cc_library(
 )
 
 cc_library(
+    name = "LLM_c3_controller",
+    srcs = ["LLM_c3_controller.cc"],
+    hdrs = ["LLM_c3_controller.h"],
+    deps = [
+        "//common:quaternion_error_hessian",
+        "//common:update_context",
+        "//examples/sampling_c3:reposition",
+        "//examples/sampling_c3/parameter_headers:goal_params",
+        "//examples/sampling_c3/parameter_headers:progress_params",
+        "//examples/sampling_c3/parameter_headers:reposition_params",
+        "//examples/sampling_c3/parameter_headers:sampling_c3_controller_params",
+        "//examples/sampling_c3/parameter_headers:sampling_c3_options",
+        "//lcm:lcm_trajectory_saver",
+        "//lcmtypes:lcmt_robot",
+        "//multibody:utils",
+        "//solvers:solver_options_io",
+        "//systems/framework:vector",
+        "@c3//:libc3",
+        "@drake//:drake_shared_library",
+    ],
+)
+
+cc_library(
     name = "face",
     hdrs = ["face.h"],
     visibility = ["//visibility:public"],

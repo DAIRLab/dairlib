@@ -28,6 +28,7 @@ struct lcmt_sampling_c3_debug
   boolean is_forced_into_c3;
 
   boolean in_pose_tracking_mode;
+  boolean llm_sample_is_valid;
 
   int32_t mode_switch_reason;
   int32_t source_of_pursued_target;

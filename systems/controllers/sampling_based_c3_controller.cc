@@ -2980,6 +2980,7 @@ void SamplingC3Controller::OutputDebug(
                                                           //      disabled
   debug_msg->is_forced_into_c3 = radio_out->channel[12];  // 12 = forced into C3
   debug_msg->in_pose_tracking_mode = crossed_cost_switching_threshold_;
+  debug_msg->llm_sample_is_valid = false;
   debug_msg->mode_switch_reason = mode_switch_reason_;
   debug_msg->source_of_pursued_target = pursued_target_source_;
   debug_msg->detected_goal_changes = detected_goal_changes_;

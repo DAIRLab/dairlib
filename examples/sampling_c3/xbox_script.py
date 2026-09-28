@@ -2,6 +2,7 @@
 
 Button presses:
 - A: Toggle teleoperation mode
+- B: Toggle valid LLM sample mode
 - X: Toggle force tracking mode
 - Y: Toggle force C3 mode
 - Start: Print cost breakdown
@@ -15,6 +16,7 @@ Mapping to radio channels:
 - Channel 7: Start button (print cost breakdown)
 - Channel 11: X button (force tracking mode)
 - Channel 12: Y button (force C3 mode)
+- Channel 13: B button (valid LLM sample)
 - Channel 14: A button (teleoperation mode)
 """
 
@@ -40,6 +42,7 @@ def main():
     done = False
     i = 0
     latching_switch_a = 1
+    latching_switch_b = 0
     latching_switch_x = 0
     latching_switch_y = 0
     latching_switch_start = 0
@@ -59,6 +62,9 @@ def main():
                 if event.button == 0:
                     latching_switch_a = not latching_switch_a
                     print("Teleop Status: " + str(latching_switch_a))
+                if event.button == 1:
+                    latching_switch_b = not latching_switch_b
+                    print("LLM Sample Valid Status: " + str(latching_switch_b))
                 if event.button == 2:
                     latching_switch_x = not latching_switch_x
                     print("Force Tracking Status: " + str(not latching_switch_x))
@@ -81,6 +87,7 @@ def main():
         radio_msg.channel[7] = latching_switch_start
         radio_msg.channel[11] = latching_switch_x
         radio_msg.channel[12] = latching_switch_y
+        radio_msg.channel[13] = latching_switch_b
         radio_msg.channel[14] = latching_switch_a
 
         publisher.publish("SAMPLING_C3_RADIO", radio_msg.encode())

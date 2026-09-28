@@ -231,6 +231,36 @@ cc_binary(
     ],
 )
 
+cc_binary(
+    name = "franka_LLM_c3_controller",
+    srcs = ["franka_LLM_c3_controller.cc"],
+    data = [
+        ":urdfs",
+        "@drake_models//:franka_description",
+        "//examples/sampling_c3:all_example_params_yamls",
+        "//examples/sampling_c3:shared_params_yamls",
+    ],
+    deps = [
+        "//examples/sampling_c3:sampling_c3_utils",
+        "//examples/sampling_c3:goal_generator",
+        "//examples/sampling_c3/parameter_headers:lcm_channels",
+        "//common",
+        "//lcm:lcm_trajectory_saver",
+        "//systems:franka_kinematics",
+        "//systems/senders:senders",
+        "//systems:robot_lcm_systems",
+        "//systems:system_utils",
+        "//systems/controllers:LLM_c3_controller",
+        "//systems/framework:lcm_driven_loop",
+        "@drake//:drake_shared_library",
+        "@gflags",
+    ],
+    linkopts = [
+        "-L/lib/x86_64-linux-gnu",
+        "-lopenblas",
+    ],
+)
+
 cc_library(
     name = "c3_mode_visualizer",
     srcs = ["c3_mode_visualizer.cc"],

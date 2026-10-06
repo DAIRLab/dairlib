@@ -19,7 +19,9 @@ Workflow:
 
 import argparse
 import copy
+import csv
 import json
+import math
 import os
 import os.path as op
 import re
@@ -33,6 +35,16 @@ import numpy as np
 import yaml
 import lcm
 import xml.etree.ElementTree as ET
+
+try:
+    from scipy.spatial.transform import Rotation
+except ImportError:
+    Rotation = None
+
+try:
+    import trimesh
+except ImportError:
+    trimesh = None
 
 # Add bazel-bin to python path to import dairlib LCM types
 DAIRLIB_DIR = op.abspath(op.dirname(op.dirname(op.dirname(__file__))))
@@ -221,80 +233,176 @@ def create_subgoal_message(
 # Helper Functions: Object Files Discovery (sim_params.yaml)
 # ==============================================================================
 
+def clean_xml_namespaces(xml_str):
+    """Sanitizes undeclared XML namespace prefixes (e.g. drake:tag) so standard xml.etree can parse."""
+    prefixes = set(re.findall(r"<([a-zA-Z0-9_]+):[a-zA-Z0-9_]+", xml_str))
+    for p in prefixes:
+        if f"xmlns:{p}" not in xml_str:
+            xml_str = re.sub(r"<sdf\b([^>]*)>", rf'<sdf\1 xmlns:{p}="http://{p}.org">', xml_str, count=1)
+    return xml_str
+
+
 def compact_sdf_content(sdf_content):
-    """Extracts essential physical/inertial parameters from SDF to minimize token usage.
+    """Extracts essential physical/inertial parameters and geometries from SDF to minimize token usage.
     
-    Preserves model/link name, inertial mass and inertia tensor, friction coefficient,
-    and collision mesh reference while stripping verbose visual meshes, diffuse colors,
-    Drake hydroelastic internal tuning parameters, and XML comments.
+    Preserves:
+      - Model name and all links (including multi-link models like jack)
+      - Link poses and relative orientations
+      - Inertial mass, pose, and inertia tensors
+      - Collision geometry (primitive shapes: capsule, box, cylinder, sphere, or mesh URIs)
+      - Collision poses
+      - Friction coefficients (from Drake proximity properties or ODE surface friction)
+      - Fixed/connecting joints between links
+    
+    Strips:
+      - Verbose visual meshes and diffuse materials/colors
+      - Complex Drake-internal hydroelastic tuning parameters
+      - XML comments
     """
     try:
-        root = ET.fromstring(sdf_content)
-        model = root.find("model")
-        model_name = model.get("name", "model") if model is not None else "model"
-        link = model.find("link") if model is not None else None
-        link_name = link.get("name", "link") if link is not None else "link"
+        sanitized = clean_xml_namespaces(sdf_content)
+        root = ET.fromstring(sanitized)
+        sdf_ver = root.get("version", "1.7")
 
-        inertial = link.find("inertial") if link is not None else None
-        mass_elem = inertial.find("mass") if inertial is not None else None
-        mass_val = mass_elem.text.strip() if mass_elem is not None and mass_elem.text else "0.0"
-
-        inertia_elem = inertial.find("inertia") if inertial is not None else None
-        inertia_dict = {}
-        if inertia_elem is not None:
-            for tag in ["ixx", "iyy", "izz", "ixy", "ixz", "iyz"]:
-                el = inertia_elem.find(tag)
-                if el is not None and el.text:
-                    try:
-                        v = float(el.text.strip())
-                        inertia_dict[tag] = f"{v:.4e}" if abs(v) > 1e-15 else "0.0"
-                    except ValueError:
-                        inertia_dict[tag] = el.text.strip()
-                else:
-                    inertia_dict[tag] = "0.0"
-
-        # Find friction coefficient
-        mu = "0.3"
+        # Global friction fallback
+        global_mu = "0.3"
         for el in root.iter():
-            if "mu_dynamic" in el.tag and el.text:
-                mu = el.text.strip()
-                break
-            elif el.tag == "mu" and el.text:
-                mu = el.text.strip()
+            tag_name = el.tag.split("}")[-1]
+            if tag_name in ["mu_dynamic", "mu"] and el.text and el.text.strip():
+                global_mu = el.text.strip()
                 break
 
-        # Find base mesh URI if present
-        mesh_uri = None
-        for el in root.iter("uri"):
-            if el.text and "convex" not in el.text.lower():
-                mesh_uri = el.text.strip()
-                break
-        if not mesh_uri:
-            for el in root.iter("uri"):
-                if el.text:
-                    mesh_uri = el.text.strip()
-                    break
+        models = root.findall("model")
+        if not models:
+            m = root.find("model")
+            models = [m] if m is not None else []
 
-        mesh_xml = f"\n        <geometry><mesh><uri>{mesh_uri}</uri></mesh></geometry>" if mesh_uri else ""
+        lines = [f'<sdf version="{sdf_ver}">']
+        for model in models:
+            model_name = model.get("name", "model")
+            lines.append(f'  <model name="{model_name}">')
 
-        compact = (
-            f'<sdf version="1.7">\n'
-            f'  <model name="{model_name}">\n'
-            f'    <link name="{link_name}">\n'
-            f'      <inertial>\n'
-            f'        <mass>{mass_val}</mass>\n'
-            f'        <inertia ixx="{inertia_dict.get("ixx", "0.0")}" iyy="{inertia_dict.get("iyy", "0.0")}" '
-            f'izz="{inertia_dict.get("izz", "0.0")}" ixy="{inertia_dict.get("ixy", "0.0")}" '
-            f'ixz="{inertia_dict.get("ixz", "0.0")}" iyz="{inertia_dict.get("iyz", "0.0")}"/>\n'
-            f'      </inertial>\n'
-            f'      <collision name="collision">{mesh_xml}\n'
-            f'        <surface><friction><ode><mu>{mu}</mu></ode></friction></surface>\n'
-            f'      </collision>\n'
-            f'    </link>\n'
-            f'  </model>\n'
-            f'</sdf>'
-        )
-        return compact
+            for link in model.findall("link"):
+                link_name = link.get("name", "link")
+                lines.append(f'    <link name="{link_name}">')
+
+                link_pose = link.find("pose")
+                if link_pose is not None and link_pose.text and link_pose.text.strip():
+                    lines.append(f'      <pose>{link_pose.text.strip()}</pose>')
+
+                inertial = link.find("inertial")
+                if inertial is not None:
+                    lines.append('      <inertial>')
+                    in_pose = inertial.find("pose")
+                    if in_pose is not None and in_pose.text and in_pose.text.strip():
+                        lines.append(f'        <pose>{in_pose.text.strip()}</pose>')
+                    mass_elem = inertial.find("mass")
+                    mass_val = mass_elem.text.strip() if mass_elem is not None and mass_elem.text else "0.0"
+                    lines.append(f'        <mass>{mass_val}</mass>')
+
+                    inertia_elem = inertial.find("inertia")
+                    inertia_dict = {}
+                    if inertia_elem is not None:
+                        for tag in ["ixx", "iyy", "izz", "ixy", "ixz", "iyz"]:
+                            el = inertia_elem.find(tag)
+                            if el is not None and el.text and el.text.strip():
+                                try:
+                                    v = float(el.text.strip())
+                                    inertia_dict[tag] = f"{v:.4e}" if abs(v) > 1e-15 else "0.0"
+                                except ValueError:
+                                    inertia_dict[tag] = el.text.strip()
+                            else:
+                                inertia_dict[tag] = "0.0"
+                    lines.append(
+                        f'        <inertia ixx="{inertia_dict.get("ixx", "0.0")}" '
+                        f'iyy="{inertia_dict.get("iyy", "0.0")}" '
+                        f'izz="{inertia_dict.get("izz", "0.0")}" '
+                        f'ixy="{inertia_dict.get("ixy", "0.0")}" '
+                        f'ixz="{inertia_dict.get("ixz", "0.0")}" '
+                        f'iyz="{inertia_dict.get("iyz", "0.0")}"/>'
+                    )
+                    lines.append('      </inertial>')
+
+                collisions = link.findall("collision")
+                seen_mesh = False
+                for coll in collisions:
+                    coll_name = coll.get("name", "collision")
+                    coll_pose = coll.find("pose")
+                    geom = coll.find("geometry")
+                    if geom is None or len(geom) == 0:
+                        continue
+
+                    child_geom = geom[0]
+                    geom_tag = child_geom.tag.split("}")[-1]
+
+                    # Deduplicate convex collision meshes for token efficiency
+                    if geom_tag == "mesh":
+                        if seen_mesh:
+                            continue
+                        seen_mesh = True
+
+                    lines.append(f'      <collision name="{coll_name}">')
+                    if coll_pose is not None and coll_pose.text and coll_pose.text.strip():
+                        lines.append(f'        <pose>{coll_pose.text.strip()}</pose>')
+
+                    if geom_tag == "capsule":
+                        rad = child_geom.find("radius")
+                        l_elem = child_geom.find("length")
+                        rad_val = rad.text.strip() if rad is not None and rad.text else "0.0"
+                        len_val = l_elem.text.strip() if l_elem is not None and l_elem.text else "0.0"
+                        lines.append(f'        <geometry><capsule><radius>{rad_val}</radius><length>{len_val}</length></capsule></geometry>')
+                    elif geom_tag == "box":
+                        sz = child_geom.find("size")
+                        sz_val = sz.text.strip() if sz is not None and sz.text else ""
+                        lines.append(f'        <geometry><box><size>{sz_val}</size></box></geometry>')
+                    elif geom_tag == "cylinder":
+                        rad = child_geom.find("radius")
+                        l_elem = child_geom.find("length")
+                        rad_val = rad.text.strip() if rad is not None and rad.text else "0.0"
+                        len_val = l_elem.text.strip() if l_elem is not None and l_elem.text else "0.0"
+                        lines.append(f'        <geometry><cylinder><radius>{rad_val}</radius><length>{len_val}</length></cylinder></geometry>')
+                    elif geom_tag == "sphere":
+                        rad = child_geom.find("radius")
+                        rad_val = rad.text.strip() if rad is not None and rad.text else "0.0"
+                        lines.append(f'        <geometry><sphere><radius>{rad_val}</radius></sphere></geometry>')
+                    elif geom_tag == "mesh":
+                        uri = child_geom.find("uri")
+                        uri_val = uri.text.strip() if uri is not None and uri.text else ""
+                        scale = child_geom.find("scale")
+                        scale_xml = f'<scale>{scale.text.strip()}</scale>' if scale is not None and scale.text else ""
+                        lines.append(f'        <geometry><mesh><uri>{uri_val}</uri>{scale_xml}</mesh></geometry>')
+                    else:
+                        lines.append(f'        <geometry><{geom_tag}/></geometry>')
+
+                    coll_mu = global_mu
+                    for el in coll.iter():
+                        t_name = el.tag.split("}")[-1]
+                        if t_name in ["mu_dynamic", "mu"] and el.text and el.text.strip():
+                            coll_mu = el.text.strip()
+                            break
+                    lines.append(f'        <surface><friction><ode><mu>{coll_mu}</mu></ode></friction></surface>')
+                    lines.append('      </collision>')
+
+                lines.append('    </link>')
+
+            for joint in model.findall("joint"):
+                j_name = joint.get("name", "joint")
+                j_type = joint.get("type", "fixed")
+                parent = joint.find("parent")
+                child = joint.find("child")
+                p_text = parent.text.strip() if parent is not None and parent.text else ""
+                c_text = child.text.strip() if child is not None and child.text else ""
+                lines.append(f'    <joint name="{j_name}" type="{j_type}">')
+                lines.append(f'      <parent>{p_text}</parent>')
+                lines.append(f'      <child>{c_text}</child>')
+                j_pose = joint.find("pose")
+                if j_pose is not None and j_pose.text and j_pose.text.strip():
+                    lines.append(f'      <pose>{j_pose.text.strip()}</pose>')
+                lines.append('    </joint>')
+
+            lines.append('  </model>')
+        lines.append('</sdf>')
+        return '\n'.join(lines)
     except Exception:
         # Fallback regex-based cleaning if XML parsing fails
         clean = re.sub(r"<!--.*?-->", "", sdf_content, flags=re.DOTALL)
@@ -303,7 +411,7 @@ def compact_sdf_content(sdf_content):
         clean = re.sub(r"<drake:hydroelastic_modulus>.*?</drake:hydroelastic_modulus>", "", clean)
         clean = re.sub(r"<drake:mesh_resolution_hint>.*?</drake:mesh_resolution_hint>", "", clean)
         clean = re.sub(r"<drake:hunt_crossley_dissipation>.*?</drake:hunt_crossley_dissipation>", "", clean)
-        clean_lines = [l.strip() for l in clean.splitlines() if l.strip()]
+        clean_lines = [l for l in clean.splitlines() if l.strip()]
         return "\n".join(clean_lines)
 
 
@@ -415,14 +523,18 @@ def load_object_files_context(sim_params_path, max_obj_lines=50):
     return contexts
 
 
-def format_object_files_context_str(object_contexts):
-    """Formats the object file contexts into a compact, token-efficient context section."""
+def format_object_files_context_str(object_contexts, include_obj=True):
+    """Formats the object file contexts into a compact, token-efficient context section.
+    
+    If include_obj is True, OBJ mesh geometries are included (when model_prompt_base is used).
+    If include_obj is False, OBJ mesh geometries are omitted (when model_prompt_update is used).
+    """
     sections = []
     for ctx in object_contexts:
         obj_sec = [f"[Object {ctx['object_index']}: {ctx['object_name']}]"]
         if ctx.get("sdf_content"):
             obj_sec.append(f"SDF ({ctx['sdf_path']}):\n{ctx['sdf_content'].strip()}")
-        if ctx.get("obj_content"):
+        if include_obj and ctx.get("obj_content"):
             obj_sec.append(f"OBJ Geometry ({ctx['obj_path']}):\n{ctx['obj_content'].strip()}")
         sections.append("\n".join(obj_sec))
     return "\n\n".join(sections)
@@ -433,71 +545,672 @@ def format_object_files_context_str(object_contexts):
 # Helper Functions: Format Parsing & Reprompting
 # ==============================================================================
 
-def parse_llm_response(text, num_objects=2):
-    """Validates and extracts sample location and object subgoals from LLM output.
+def extract_floats(s):
+    """Extracts all floating point numbers from a string, handling exponents and signs."""
+    return [float(x) for x in re.findall(r"[-+]?(?:\d*\.\d+|\d+)(?:[eE][-+]?\d+)?", s)]
+
+
+def parse_llm_response(text, num_objects=2, prompt_type=None):
+    """Robustly validates and extracts sample location and object subgoals from LLM output.
     
-    Expected format:
+    Accepts:
+      - Exact template match (with or without brackets/parentheses)
+      - Responses embedded inside chat/reasoning text (substring extraction)
+      - Markdown code blocks (```text, ```yaml, etc.)
+      - Markdown bold / lists / formatting (- **sample location**: [x, y])
+      - Alternative naming (e.g. sample:, jack goal orientation:, object 0 orientation:, obj 0 position:)
+      - Substrings with object names: 'Object 0 (H_shape_cad) goal position:'
+      - 0-indexed ('object 0') or 1-indexed ('object 1') object numbering
+      - Multi-line indented entries
+      - Pure JSON responses
+    
+    Expected logical contents:
       sample location: [x, y]
-      object 0 goal orientation: [w0, x0, y0, z0]
-      object 0 goal position: [x0, y0, z0]
+      jack goal orientation: [w, x, y, z] (or object 0 goal orientation)
+      jack goal position: [x, y, z] (or object 0 goal position)
       ...
-    Returns dict with keys 'sample_xy', 'objects_quat', 'objects_pos', or None.
     """
     if not text:
         return None
 
-    # Strip out any <think> tags from reasoning models
+    if prompt_type == "jacktoy" and num_objects is None:
+        num_objects = 1
+
+    # 1. Strip think / reasoning tags
     cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
 
-    # Match sample location: [x, y]
-    sample_pattern = r"(?:sample\s+location|sample)\s*:\s*\[\s*([-\d.eE+]+)\s*,\s*([-\d.eE+]+)\s*\]"
-    sample_match = re.search(sample_pattern, cleaned, re.IGNORECASE)
-    if not sample_match:
-        return None
-
-    try:
-        sample_xy = [float(sample_match.group(1)), float(sample_match.group(2))]
-    except ValueError:
-        return None
-
-    objects_quat = []
-    objects_pos = []
-
-    for i in range(num_objects):
-        quat_pattern = (
-            rf"object\s+{i}\s+goal\s+orientation\s*:\s*\[\s*"
-            r"([-\d.eE+]+)\s*,\s*([-\d.eE+]+)\s*,\s*([-\d.eE+]+)\s*,\s*([-\d.eE+]+)\s*\]"
-        )
-        pos_pattern = (
-            rf"object\s+{i}\s+goal\s+position\s*:\s*\[\s*"
-            r"([-\d.eE+]+)\s*,\s*([-\d.eE+]+)\s*,\s*([-\d.eE+]+)\s*\]"
-        )
-
-        quat_match = re.search(quat_pattern, cleaned, re.IGNORECASE)
-        pos_match = re.search(pos_pattern, cleaned, re.IGNORECASE)
-
-        if not quat_match or not pos_match:
-            return None
-
+    # 2. JSON Fallback: Check if response contains a JSON block
+    if "{" in cleaned and "}" in cleaned:
         try:
-            quat = [float(quat_match.group(k)) for k in range(1, 5)]
-            pos = [float(pos_match.group(k)) for k in range(1, 4)]
-        except ValueError:
-            return None
+            start = cleaned.find("{")
+            end = cleaned.rfind("}") + 1
+            data = json.loads(cleaned[start:end])
+            if isinstance(data, dict):
+                s_val = None
+                for k, v in data.items():
+                    if "sample" in k.lower():
+                        s_val = v
+                        break
+                if s_val is not None:
+                    s_floats = (
+                        [float(x) for x in s_val]
+                        if isinstance(s_val, list)
+                        else extract_floats(str(s_val))
+                    )
+                    if len(s_floats) >= 2:
+                        sample_xy = s_floats[:2]
+                        sample_z = s_floats[2] if len(s_floats) >= 3 else None
+                        for idx_offset in (0, 1):
+                            q_list, p_list = [], []
+                            all_found = True
+                            for i in range(num_objects):
+                                target_idx = i + idx_offset
+                                qi_val, pi_val = None, None
+                                for k, v in data.items():
+                                    kl = k.lower().replace("_", " ")
+                                    is_target = (
+                                        f"object {target_idx}" in kl
+                                        or f"object_{target_idx}" in kl
+                                        or f"obj {target_idx}" in kl
+                                        or ((i == 0 or num_objects == 1) and "jack" in kl)
+                                        or (num_objects == 1 and not any(f"object {j}" in kl or f"obj {j}" in kl for j in range(10)))
+                                    )
+                                    if is_target:
+                                        if "orient" in kl:
+                                            qi_val = v
+                                        elif "pos" in kl:
+                                            pi_val = v
+                                if qi_val is not None and pi_val is not None:
+                                    q_floats = (
+                                        [float(x) for x in qi_val]
+                                        if isinstance(qi_val, list)
+                                        else extract_floats(str(qi_val))
+                                    )
+                                    p_floats = (
+                                        [float(x) for x in pi_val]
+                                        if isinstance(pi_val, list)
+                                        else extract_floats(str(pi_val))
+                                    )
+                                    if len(q_floats) >= 4 and len(p_floats) >= 3:
+                                        q_list.append(q_floats[:4])
+                                        p_list.append(p_floats[:3])
+                                    else:
+                                        all_found = False
+                                        break
+                                else:
+                                    all_found = False
+                                    break
+                            if all_found and len(q_list) == num_objects:
+                                normed_q = []
+                                for q in q_list:
+                                    q_norm = np.linalg.norm(q)
+                                    normed_q.append((np.array(q) / q_norm).tolist() if q_norm > 1e-6 else q)
+                                return {
+                                    "sample_xy": sample_xy,
+                                    "sample_z": sample_z,
+                                    "sample_xyz": [sample_xy[0], sample_xy[1], sample_z] if sample_z is not None else None,
+                                    "objects_quat": normed_q,
+                                    "objects_pos": p_list,
+                                }
+        except Exception:
+            pass
 
-        # Normalize quaternion if valid norm
-        q_norm = np.linalg.norm(quat)
-        if q_norm > 1e-6:
-            quat = (np.array(quat) / q_norm).tolist()
+    # 3. Clean markdown wrappers and markers
+    # Strip markdown code block fences ```...```
+    cleaned = re.sub(r"```[a-zA-Z]*", "", cleaned)
+    # Strip triple quotes """ or '''
+    cleaned = re.sub(r'"""|\'\'\'', "", cleaned)
+    # Strip bold / italics / inline code markers around labels
+    cleaned = re.sub(r"[*_`]", "", cleaned)
 
-        objects_quat.append(quat)
-        objects_pos.append(pos)
+    # 4. Search for object goals and sample location
+    # Try 0-indexed first (object 0 ... object N-1), then 1-indexed (object 1 ... object N)
+    for idx_offset in (0, 1):
+        objects_quat = []
+        objects_pos = []
+        all_objects_found = True
+        matched_spans = []
 
-    return {
-        "sample_xy": sample_xy,
-        "objects_quat": objects_quat,
-        "objects_pos": objects_pos,
-    }
+        for i in range(num_objects):
+            target_idx = i + idx_offset
+            if num_objects == 1:
+                obj_prefix = rf"(?:(?:object|obj)\s*{target_idx}\s*|jack(?:toy)?\s*|target(?:\s+object)?\s*)?"
+            elif i == 0:
+                obj_prefix = rf"(?:(?:object|obj)\s*{target_idx}|jack(?:toy)?)\s*"
+            else:
+                obj_prefix = rf"(?:object|obj)\s*{target_idx}\s*"
+
+            quat_patterns = [
+                rf"(?:^|\n)\s*{obj_prefix}(?:\([^)]*\)\s*)?(?:goal\s+)?orientation[^\n\r:]*?[:=]\s*([^\n\r]+|\n(?:\s*[-a-zA-Z0-9_]+:\s*[-+0-9.eE]+\s*)+)",
+                rf"{obj_prefix}(?:\([^)]*\)\s*)?(?:goal\s+)?orientation[^\n\r:]*?[:=]\s*([^\n\r]+|\n(?:\s*[-a-zA-Z0-9_]+:\s*[-+0-9.eE]+\s*)+)",
+                rf"{obj_prefix}(?:\([^)]*\)\s*)?orientation(?:\s+goal)?[^\n\r:]*?[:=]\s*([^\n\r]+|\n(?:\s*[-a-zA-Z0-9_]+:\s*[-+0-9.eE]+\s*)+)",
+                rf"{obj_prefix}[-_]?[^\n\r:]*?orient[^\n\r:]*?[:=]\s*([^\n\r]+)",
+                rf"{obj_prefix}(?:\([^)]*\)\s*)?(?:goal\s+)?orientation[^\n\r:]*?[:=\s]\s*(\[[^\]\n\r]+\]|\([^\)\n\r]+\))",
+            ]
+            quat_match = None
+            for qp in quat_patterns:
+                quat_match = re.search(qp, cleaned, re.IGNORECASE)
+                if quat_match:
+                    matched_spans.append(quat_match.span())
+                    break
+
+            # Match position for object target_idx
+            pos_patterns = [
+                rf"(?:^|\n)\s*{obj_prefix}(?:\([^)]*\)\s*)?(?:goal\s+)?position[^\n\r:]*?[:=]\s*([^\n\r]+|\n(?:\s*[-a-zA-Z0-9_]+:\s*[-+0-9.eE]+\s*)+)",
+                rf"{obj_prefix}(?:\([^)]*\)\s*)?(?:goal\s+)?position[^\n\r:]*?[:=]\s*([^\n\r]+|\n(?:\s*[-a-zA-Z0-9_]+:\s*[-+0-9.eE]+\s*)+)",
+                rf"{obj_prefix}(?:\([^)]*\)\s*)?position(?:\s+goal)?[^\n\r:]*?[:=]\s*([^\n\r]+|\n(?:\s*[-a-zA-Z0-9_]+:\s*[-+0-9.eE]+\s*)+)",
+                rf"{obj_prefix}[-_]?[^\n\r:]*?pos[^\n\r:]*?[:=]\s*([^\n\r]+)",
+                rf"{obj_prefix}(?:\([^)]*\)\s*)?(?:goal\s+)?position[^\n\r:]*?[:=\s]\s*(\[[^\]\n\r]+\]|\([^\)\n\r]+\))",
+            ]
+            pos_match = None
+            for pp in pos_patterns:
+                pos_match = re.search(pp, cleaned, re.IGNORECASE)
+                if pos_match:
+                    matched_spans.append(pos_match.span())
+                    break
+
+            if not quat_match or not pos_match:
+                all_objects_found = False
+                break
+
+            q_floats = extract_floats(quat_match.group(1))
+            p_floats = extract_floats(pos_match.group(1))
+
+            if len(q_floats) < 4 or len(p_floats) < 3:
+                all_objects_found = False
+                break
+
+            quat = q_floats[:4]
+            pos = p_floats[:3]
+
+            # Normalize quaternion
+            q_norm = np.linalg.norm(quat)
+            if q_norm > 1e-6:
+                quat = (np.array(quat) / q_norm).tolist()
+
+            objects_quat.append(quat)
+            objects_pos.append(pos)
+
+        if not all_objects_found or len(objects_quat) != num_objects:
+            continue
+
+        # Extract sample_xy and sample_z
+        sample_xy = None
+        sample_z = None
+
+        # 4a. Check for labeled sample patterns (tolerates labels with/without colon or brackets)
+        sample_patterns = [
+            r"(?:sample\s+(?:location|position|target|xyz|xy)|sample|end\s*[-_]?\s*effector\s*(?:location|position|sample|target|xyz|xy)?|ee\s*(?:sample|location|position|target|xyz|xy)?|xy[z]?\s*(?:position|location)?)\s*[:=]\s*([^\n\r]+|\n(?:\s*[-a-zA-Z0-9_]+:\s*[-+0-9.eE]+\s*)+)",
+            r"(?:^|\n)\s*(?:sample\s+(?:location|position|target|xyz|xy)|sample|end\s*[-_]?\s*effector\s*(?:location|position|sample)?|ee\s*(?:sample|location|position)?|xy[z]?\s*(?:position|location)?)\s*(\[[^\]\n\r]+\]|\([^\)\n\r]+\))",
+            r"(?:^|\n)\s*sample[^\n\r:]*?[:=]\s*([^\n\r]+)",
+            r"(?:^|\n)\s*(?<!object\s)(?<!object\s\d\s)(?<!obj\s)(?<!obj\s\d\s)(?<!goal\s)(?:location|position|target)\s*[:=]\s*(\[[^\]\n\r]+\]|\([^\)\n\r]+\)|[-+0-9.eE\s,]+)",
+        ]
+        for sp in sample_patterns:
+            sm = re.search(sp, cleaned, re.IGNORECASE)
+            if sm:
+                s_floats = extract_floats(sm.group(1))
+                if len(s_floats) >= 2:
+                    sample_xy = s_floats[:2]
+                    sample_z = s_floats[2] if len(s_floats) >= 3 else None
+                    break
+
+        # 4b. If no labeled sample, search lines preceding the first object definition (e.g. "[0.5000, -0.1800]")
+        if sample_xy is None and matched_spans:
+            first_obj_start = min(s[0] for s in matched_spans)
+            pre_text = cleaned[:first_obj_start].strip()
+            if pre_text:
+                lines = [ln.strip() for ln in pre_text.splitlines() if ln.strip()]
+                # Search backwards starting from the line closest to object 0
+                for line in reversed(lines):
+                    bracket_match = re.search(r"(\[[^\]]+\]|\([^\)]+\))", line)
+                    if bracket_match:
+                        b_floats = extract_floats(bracket_match.group(1))
+                        if len(b_floats) in (2, 3):
+                            sample_xy = b_floats[:2]
+                            sample_z = b_floats[2] if len(b_floats) >= 3 else None
+                            break
+                    line_floats = extract_floats(line)
+                    if len(line_floats) in (2, 3):
+                        sample_xy = line_floats[:2]
+                        sample_z = line_floats[2] if len(line_floats) >= 3 else None
+                        break
+
+        # 4c. If still no sample, search lines following the last object definition
+        if sample_xy is None and matched_spans:
+            last_obj_end = max(s[1] for s in matched_spans)
+            post_text = cleaned[last_obj_end:].strip()
+            if post_text:
+                lines = [ln.strip() for ln in post_text.splitlines() if ln.strip()]
+                for line in lines:
+                    bracket_match = re.search(r"(\[[^\]]+\]|\([^\)]+\))", line)
+                    if bracket_match:
+                        b_floats = extract_floats(bracket_match.group(1))
+                        if len(b_floats) in (2, 3):
+                            sample_xy = b_floats[:2]
+                            sample_z = b_floats[2] if len(b_floats) >= 3 else None
+                            break
+                    line_floats = extract_floats(line)
+                    if len(line_floats) in (2, 3):
+                        sample_xy = line_floats[:2]
+                        sample_z = line_floats[2] if len(line_floats) >= 3 else None
+                        break
+
+        # 4d. Fallback: check for any bracketed [x, y] or [x, y, z] in cleaned outside matched object spans
+        if sample_xy is None and matched_spans:
+            for bm in re.finditer(r"\[\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)\s*,\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)(?:\s*,\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?))?\s*\]", cleaned):
+                b_start, b_end = bm.span()
+                overlap = any(s[0] <= b_start < s[1] or s[0] < b_end <= s[1] for s in matched_spans)
+                if not overlap:
+                    b_floats = extract_floats(bm.group(0))
+                    if len(b_floats) >= 2:
+                        sample_xy = b_floats[:2]
+                        sample_z = b_floats[2] if len(b_floats) >= 3 else None
+                        break
+
+        if sample_xy is not None:
+            return {
+                "sample_xy": sample_xy,
+                "sample_z": sample_z,
+                "sample_xyz": [sample_xy[0], sample_xy[1], sample_z] if sample_z is not None else None,
+                "objects_quat": objects_quat,
+                "objects_pos": objects_pos,
+            }
+
+    if num_objects is not None and num_objects > 1 and ("jack" in cleaned.lower() or prompt_type == "jacktoy"):
+        single_res = parse_llm_response(text, num_objects=1, prompt_type="jacktoy")
+        if single_res is not None:
+            return single_res
+
+    return None
+
+
+def apply_limits_buffer(workspace_limits=None, robot_radius_limits=None, buffer=0.01):
+    """Applies an inward safety buffer (in meters, default 0.01 = 1cm) to workspace_limits and robot_radius_limits.
+    
+    For workspace_limits with row [nx, ny, nz, lb, ub], inward buffering tightens the bounds:
+        lb_buffered = lb + buffer
+        ub_buffered = ub - buffer
+    For robot_radius_limits [r_min, r_max]:
+        r_min_buffered = r_min + buffer
+        r_max_buffered = r_max - buffer
+    """
+    if not buffer or buffer <= 0:
+        return workspace_limits, robot_radius_limits
+
+    buffered_ws = None
+    if workspace_limits is not None:
+        buffered_ws = []
+        for row in workspace_limits:
+            if len(row) >= 5:
+                nx, ny, nz, lb, ub = row[0], row[1], row[2], row[3], row[4]
+                buffered_ws.append([nx, ny, nz, round(lb + buffer, 6), round(ub - buffer, 6)])
+            else:
+                buffered_ws.append(list(row))
+
+    buffered_radius = None
+    if robot_radius_limits is not None and len(robot_radius_limits) >= 2:
+        r_min, r_max = robot_radius_limits[0], robot_radius_limits[1]
+        buffered_radius = [round(r_min + buffer, 6), round(r_max - buffer, 6)]
+
+    return buffered_ws, buffered_radius
+
+
+def validate_sample_limits(sample_xyz, workspace_limits=None, robot_radius_limits=None):
+    """Validates sample_xyz [x, y, z] against workspace_limits and robot_radius_limits.
+    
+    Args:
+        sample_xyz: list or array [x, y, z]
+        workspace_limits: list of rows [nx, ny, nz, lb, ub] from sampling_c3plus_options.yaml
+        robot_radius_limits: list [r_min, r_max] from sampling_c3plus_options.yaml
+        
+    Returns:
+        (is_valid: bool, violation_reason: str)
+    """
+    x, y, z = sample_xyz[0], sample_xyz[1], sample_xyz[2]
+
+    # 1. Check workspace limits: for each [nx, ny, nz, lb, ub]:
+    # val = nx*x + ny*y + nz*z must satisfy lb <= val <= ub
+    if workspace_limits:
+        for row in workspace_limits:
+            if len(row) >= 5:
+                nx, ny, nz, lb, ub = row[0], row[1], row[2], row[3], row[4]
+                val = nx * x + ny * y + nz * z
+                if val < lb - 1e-6 or val > ub + 1e-6:
+                    if nx == 1 and ny == 0 and nz == 0:
+                        desc = f"x={x:.4f} is outside [{lb:.4g}, {ub:.4g}]"
+                    elif nx == 0 and ny == 1 and nz == 0:
+                        desc = f"y={y:.4f} is outside [{lb:.4g}, {ub:.4g}]"
+                    elif nx == 0 and ny == 0 and nz == 1:
+                        desc = f"z={z:.4f} is outside [{lb:.4g}, {ub:.4g}]"
+                    else:
+                        desc = f"projection ({nx}*x + {ny}*y + {nz}*z)={val:.4f} is outside [{lb:.4g}, {ub:.4g}]"
+                    return False, desc
+
+    # 2. Check radius limits: r = sqrt(x^2 + y^2)
+    if robot_radius_limits and len(robot_radius_limits) >= 2:
+        r_min, r_max = robot_radius_limits[0], robot_radius_limits[1]
+        r = math.sqrt(x**2 + y**2)
+        if r < r_min - 1e-6:
+            return False, f"distance from origin r={r:.4f} is within exclusion zone (min radius {r_min:.4g})"
+        if r > r_max + 1e-6:
+            return False, f"distance from origin r={r:.4f} exceeds max robot radius {r_max:.4g}"
+
+    return True, ""
+
+
+def format_limits_summary(workspace_limits=None, robot_radius_limits=None):
+    """Formats workspace and radius limits into clear human-readable bullet points."""
+    lines = []
+    if workspace_limits:
+        for row in workspace_limits:
+            if len(row) >= 5:
+                nx, ny, nz, lb, ub = row[0], row[1], row[2], row[3], row[4]
+                if nx == 1 and ny == 0 and nz == 0:
+                    lines.append(f"  - x position must be between {lb:.4g} and {ub:.4g}")
+                elif nx == 0 and ny == 1 and nz == 0:
+                    lines.append(f"  - y position must be between {lb:.4g} and {ub:.4g}")
+                elif nx == 0 and ny == 0 and nz == 1:
+                    lines.append(f"  - z height must be between {lb:.4g} and {ub:.4g}")
+                else:
+                    lines.append(f"  - {nx}*x + {ny}*y + {nz}*z must be between {lb:.4g} and {ub:.4g}")
+    if robot_radius_limits and len(robot_radius_limits) >= 2:
+        lines.append(f"  - Distance from origin sqrt(x^2 + y^2) must be between {robot_radius_limits[0]:.4g} and {robot_radius_limits[1]:.4g} (NOT within {robot_radius_limits[0]:.4g} of origin)")
+    return "\n".join(lines)
+
+
+def quat_to_rot_matrix(q_wxyz):
+    """Converts a normalized quaternion [qw, qx, qy, qz] into a 3x3 rotation matrix."""
+    q = np.array(q_wxyz, dtype=np.float64)
+    norm = np.linalg.norm(q)
+    if norm > 1e-12:
+        q = q / norm
+    else:
+        q = np.array([1.0, 0.0, 0.0, 0.0])
+    w, x, y, z = q[0], q[1], q[2], q[3]
+    return np.array([
+        [1.0 - 2.0 * (y**2 + z**2), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
+        [2.0 * (x * y + z * w), 1.0 - 2.0 * (x**2 + z**2), 2.0 * (y * z - x * w)],
+        [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x**2 + y**2)],
+    ], dtype=np.float64)
+
+
+def fallback_parse_obj(filepath):
+    """Fallback OBJ parser to extract triangle vertex arrays if trimesh is unavailable."""
+    verts = []
+    faces = []
+    with open(filepath, "r", errors="ignore") as f:
+        for line in f:
+            parts = line.strip().split()
+            if not parts:
+                continue
+            if parts[0] == "v" and len(parts) >= 4:
+                verts.append([float(parts[1]), float(parts[2]), float(parts[3])])
+            elif parts[0] == "f" and len(parts) >= 4:
+                idx_list = [int(p.split("/")[0]) - 1 for p in parts[1:]]
+                for k in range(1, len(idx_list) - 1):
+                    faces.append([idx_list[0], idx_list[k], idx_list[k + 1]])
+    V = np.array(verts, dtype=np.float64)
+    F = np.array(faces, dtype=np.int32)
+    if len(F) == 0:
+        return np.zeros((0, 3)), np.zeros((0, 3)), np.zeros((0, 3))
+    return V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
+
+
+def rpy_to_rot_matrix(roll, pitch, yaw):
+    """Converts roll, pitch, yaw angles (in radians, intrinsic/extrinsic Drake convention) into a 3x3 rotation matrix."""
+    cr, sr = np.cos(roll), np.sin(roll)
+    cp, sp = np.cos(pitch), np.sin(pitch)
+    cy, sy = np.cos(yaw), np.sin(yaw)
+    return np.array([
+        [cy*cp, cy*sp*sr - sy*cr, cy*sp*cr + sy*sr],
+        [sy*cp, sy*sp*sr + cy*cr, sy*sp*cr - cy*sr],
+        [-sp,   cp*sr,            cp*cr]
+    ], dtype=np.float64)
+
+
+def pose_str_to_transform(pose_str):
+    """Converts an SDF/URDF pose string 'x y z [r p y]' into a 4x4 homogenous transformation matrix."""
+    T = np.eye(4, dtype=np.float64)
+    if not pose_str:
+        return T
+    parts = [float(x) for x in pose_str.strip().split()]
+    if len(parts) >= 3:
+        T[:3, 3] = parts[:3]
+    if len(parts) >= 6:
+        T[:3, :3] = rpy_to_rot_matrix(parts[3], parts[4], parts[5])
+    return T
+
+
+def sdf_to_trimesh(sdf_path):
+    """Parses collision geometries from an SDF file and reconstructs a combined 3D trimesh.
+    
+    Supports primitive shapes (<capsule>, <box>, <cylinder>, <sphere>) and mesh URIs
+    transformed by their link and collision poses.
+    """
+    if not op.exists(sdf_path) or trimesh is None:
+        return None
+    try:
+        with open(sdf_path, "r", errors="ignore") as f:
+            text = f.read()
+        sanitized = clean_xml_namespaces(text)
+        root = ET.fromstring(sanitized)
+        sdf_dir = op.dirname(sdf_path)
+
+        sub_meshes = []
+        for model in root.iter("model"):
+            for link in model.findall("link"):
+                link_pose_str = link.findtext("pose")
+                link_T = pose_str_to_transform(link_pose_str)
+                for coll in link.findall("collision"):
+                    coll_pose_str = coll.findtext("pose")
+                    coll_T = pose_str_to_transform(coll_pose_str)
+                    T = link_T @ coll_T
+
+                    geom = coll.find("geometry")
+                    if geom is None or len(geom) == 0:
+                        continue
+                    child = geom[0]
+                    tag = child.tag.split("}")[-1]
+                    m = None
+                    if tag == "capsule":
+                        rad = float(child.findtext("radius", "0.025"))
+                        length = float(child.findtext("length", "0.125"))
+                        m = trimesh.creation.capsule(height=length, radius=rad, count=[8, 8])
+                    elif tag == "box":
+                        sz_str = child.findtext("size", "0.1 0.1 0.1")
+                        sz = [float(x) for x in sz_str.strip().split()]
+                        m = trimesh.creation.box(extents=sz)
+                    elif tag == "cylinder":
+                        rad = float(child.findtext("radius", "0.025"))
+                        length = float(child.findtext("length", "0.125"))
+                        m = trimesh.creation.cylinder(radius=rad, height=length, sections=16)
+                    elif tag == "sphere":
+                        rad = float(child.findtext("radius", "0.025"))
+                        m = trimesh.creation.icosphere(subdivisions=2, radius=rad)
+                    elif tag == "mesh":
+                        uri = child.findtext("uri", "")
+                        mesh_file = op.join(sdf_dir, uri) if not op.isabs(uri) else uri
+                        if op.exists(mesh_file):
+                            m = trimesh.load(mesh_file, process=False)
+                            scale_str = child.findtext("scale")
+                            if scale_str:
+                                scale = [float(x) for x in scale_str.strip().split()]
+                                m.apply_scale(scale)
+
+                    if m is not None:
+                        m.apply_transform(T)
+                        sub_meshes.append(m)
+
+        if sub_meshes:
+            if len(sub_meshes) == 1:
+                return sub_meshes[0]
+            return trimesh.util.concatenate(sub_meshes)
+    except Exception as e:
+        print(f"[Warning] Failed to construct mesh from SDF {sdf_path}: {e}")
+    return None
+
+
+def load_object_meshes(object_contexts):
+    """Preloads 3D triangle data from OBJ meshes or SDF collision geometries for distance queries.
+    
+    Returns:
+        dict mapping object_index -> {
+            'name': object_name,
+            'v0': (N, 3) ndarray,
+            'v1': (N, 3) ndarray,
+            'v2': (N, 3) ndarray,
+        }
+    """
+    meshes = {}
+    for ctx in object_contexts:
+        idx = ctx.get("object_index")
+        name = ctx.get("object_name", f"object_{idx}")
+        rel_obj = ctx.get("obj_path")
+        m = None
+
+        # 1. Try loading from OBJ file
+        if rel_obj and rel_obj != "N/A":
+            abs_obj = op.join(DAIRLIB_DIR, rel_obj) if not op.isabs(rel_obj) else rel_obj
+            if op.exists(abs_obj):
+                try:
+                    if trimesh is not None:
+                        m = trimesh.load(abs_obj, process=False)
+                    else:
+                        v0, v1, v2 = fallback_parse_obj(abs_obj)
+                        meshes[idx] = {
+                            "name": name,
+                            "v0": v0,
+                            "v1": v1,
+                            "v2": v2,
+                        }
+                        print(f"[Mesh] Loaded 3D geometry for Object {idx} ({name}) via fallback: {len(v0)} triangular faces.")
+                        continue
+                except Exception as e:
+                    print(f"[Warning] Could not load mesh for Object {idx} from {abs_obj}: {e}")
+            else:
+                print(f"[Warning] OBJ file not found for mesh distance: {abs_obj}")
+
+        # 2. If no OBJ mesh loaded, try constructing mesh from SDF collision primitives
+        if m is None and ctx.get("sdf_path"):
+            abs_sdf = op.join(DAIRLIB_DIR, ctx["sdf_path"]) if not op.isabs(ctx["sdf_path"]) else ctx["sdf_path"]
+            m = sdf_to_trimesh(abs_sdf)
+
+        if m is not None:
+            faces = np.array(m.faces, dtype=np.int32)
+            vertices = np.array(m.vertices, dtype=np.float64)
+            v0 = vertices[faces[:, 0]]
+            v1 = vertices[faces[:, 1]]
+            v2 = vertices[faces[:, 2]]
+            meshes[idx] = {
+                "name": name,
+                "v0": v0,
+                "v1": v1,
+                "v2": v2,
+            }
+            print(f"[Mesh] Loaded 3D geometry for Object {idx} ({name}): {len(v0)} triangular faces.")
+    return meshes
+
+
+def point_segment_distance(P, A, B):
+    """Vectorized distance from point P to line segments A-B."""
+    AB = B - A
+    AP = P - A
+    AB_dot_AB = np.sum(AB * AB, axis=-1)
+    AB_dot_AB = np.maximum(AB_dot_AB, 1e-12)
+    t = np.clip(np.sum(AP * AB, axis=-1) / AB_dot_AB, 0.0, 1.0)
+    closest = A + t[:, None] * AB
+    diff = P - closest
+    return np.sqrt(np.sum(diff * diff, axis=-1))
+
+
+def point_mesh_distance(P, v0, v1, v2):
+    """Computes exact minimum Euclidean distance from 3D point P to triangular mesh faces (v0, v1, v2)."""
+    if len(v0) == 0:
+        return float("inf")
+
+    # Fast AABB filtering if mesh has many triangles
+    if len(v0) > 200:
+        tri_min = np.minimum(v0, np.minimum(v1, v2))
+        tri_max = np.maximum(v0, np.maximum(v1, v2))
+        d_box = np.maximum(0.0, np.maximum(tri_min - P, P - tri_max))
+        d_box_dist = np.linalg.norm(d_box, axis=-1)
+        min_box = np.min(d_box_dist)
+        mask = d_box_dist <= min_box + 0.05
+        v0, v1, v2 = v0[mask], v1[mask], v2[mask]
+
+    e0 = v1 - v0
+    e1 = v2 - v0
+    n = np.cross(e0, e1)
+    n_len = np.linalg.norm(n, axis=-1, keepdims=True)
+    valid = (n_len.squeeze(-1) > 1e-10)
+    n_unit = np.where(n_len > 1e-10, n / np.maximum(n_len, 1e-12), 0.0)
+
+    w = P - v0
+    dist_plane = np.sum(w * n_unit, axis=-1)
+    P_proj = P - dist_plane[:, None] * n_unit
+
+    c0 = np.cross(v1 - v0, P_proj - v0)
+    c1 = np.cross(v2 - v1, P_proj - v1)
+    c2 = np.cross(v0 - v2, P_proj - v2)
+
+    in0 = np.sum(c0 * n, axis=-1) >= -1e-10
+    in1 = np.sum(c1 * n, axis=-1) >= -1e-10
+    in2 = np.sum(c2 * n, axis=-1) >= -1e-10
+    inside = in0 & in1 & in2 & valid
+
+    d_seg0 = point_segment_distance(P, v0, v1)
+    d_seg1 = point_segment_distance(P, v1, v2)
+    d_seg2 = point_segment_distance(P, v2, v0)
+    d_boundary = np.minimum(d_seg0, np.minimum(d_seg1, d_seg2))
+
+    dist = np.where(inside, np.abs(dist_plane), d_boundary)
+    return float(np.min(dist))
+
+
+def validate_sample_clearance(sample_xyz, object_poses, object_meshes, min_clearance=0.03):
+    """Validates that sample_xyz is at least min_clearance away from any object face.
+    
+    Args:
+        sample_xyz: list or array [x, y, z] of proposed sample
+        object_poses: list of dicts with 'object_index', 'position_xyz', 'quaternion_wxyz'
+        object_meshes: dict mapping object_index -> {'name': str, 'v0': array, 'v1': array, 'v2': array}
+        min_clearance: float, minimum distance in meters (default 0.03 = 30mm)
+        
+    Returns:
+        (is_valid: bool, violation_reason: str, min_observed_dist: float)
+    """
+    if not object_poses or not object_meshes:
+        return True, "", float("inf")
+
+    sample_pt = np.array(sample_xyz, dtype=np.float64)
+    min_dist_overall = float("inf")
+    worst_reason = ""
+
+    for obj in object_poses:
+        idx = obj.get("object_index")
+        mesh_data = object_meshes.get(idx)
+        if mesh_data is None:
+            continue
+        p = np.array(obj.get("position_xyz", [0, 0, 0]), dtype=np.float64)
+        q = np.array(obj.get("quaternion_wxyz", [1, 0, 0, 0]), dtype=np.float64)
+
+        R = quat_to_rot_matrix(q)
+        # Transform sample point to object's local body frame: P_body = R.T @ (sample_pt - p)
+        P_body = R.T @ (sample_pt - p)
+        d = point_mesh_distance(P_body, mesh_data["v0"], mesh_data["v1"], mesh_data["v2"])
+
+        if d < min_dist_overall:
+            min_dist_overall = d
+            name = mesh_data.get("name", f"object_{idx}")
+            worst_reason = (
+                f"distance to Object {idx} ({name}) face is {d:.4f}m, "
+                f"which is less than the required minimum clearance of {min_clearance:.4f}m (30mm)"
+            )
+
+    if min_dist_overall < min_clearance - 1e-6:
+        return False, worst_reason, min_dist_overall
+
+    return True, "", min_dist_overall
 
 
 def load_env_file(env_path=None):
@@ -570,75 +1283,405 @@ def resolve_openai_api_key(api_key=None, api_key_file=None):
     return None
 
 
+# ==============================================================================
+# Helper Class: Token Logger & Cost Tracker
+# ==============================================================================
+
+# Current OpenAI API Pricing (USD per 1,000,000 tokens):
+# Standard and Fast mode pricing (Fast mode has a 2x rate multiplier).
+# Cached prompt tokens receive a 90% discount (billed at 10% of the input rate).
+OPENAI_MODEL_PRICING = {
+    "gpt-6.1-sol": {
+        "standard": (2.00, 0.20, 10.00),
+        "fast": (4.00, 0.40, 20.00),
+    },
+    "gpt-6-luna": {
+        "standard": (0.10, 0.01, 0.50),
+        "fast": (0.20, 0.02, 1.00),
+    },
+    "gpt-6-sol": {
+        "standard": (2.00, 0.20, 10.00),
+        "fast": (4.00, 0.40, 20.00),
+    },
+    "gpt-6-astra": {
+        "standard": (10.00, 1.00, 50.00),
+        "fast": (20.00, 2.00, 100.00),
+    },
+    "gpt-5.6-luna": {
+        "standard": (0.20, 0.02, 1.20),
+        "fast": (0.40, 0.04, 2.40),
+    },
+    "gpt-5.6-terra": {
+        "standard": (2.00, 0.20, 12.00),
+        "fast": (4.00, 0.40, 24.00),
+    },
+    "gpt-5.6-sol": {
+        "standard": (4.00, 0.40, 20.00),
+        "fast": (8.00, 0.80, 40.00),
+    },
+}
+
+
+def normalize_model_name(model_str):
+    """Normalizes model names and aliases (e.g., 'gpt 6.1 sol' -> 'gpt-6.1-sol')."""
+    if not model_str:
+        return model_str
+    raw = model_str.strip()
+    cleaned = re.sub(r'[\s_]+', '-', raw.lower())
+    # Handle gpt-6.1 aliases
+    if cleaned in ["gpt-6.1-sol", "gpt-6.1", "gpt-6-1-sol", "gpt-6-1", "gpt6.1-sol", "gpt6.1", "gpt6-1-sol"]:
+        return "gpt-6.1-sol"
+    # Handle gpt-6 aliases
+    if cleaned in ["gpt-6-sol", "gpt6-sol"]:
+        return "gpt-6-sol"
+    if cleaned in ["gpt-6-luna", "gpt6-luna"]:
+        return "gpt-6-luna"
+    if cleaned in ["gpt-6-astra", "gpt6-astra"]:
+        return "gpt-6-astra"
+    # Handle gpt-5.6 aliases
+    if cleaned in ["gpt-5.6-sol", "gpt5.6-sol"]:
+        return "gpt-5.6-sol"
+    if cleaned in ["gpt-5.6-luna", "gpt5.6-luna"]:
+        return "gpt-5.6-luna"
+    if cleaned in ["gpt-5.6-terra", "gpt5.6-terra"]:
+        return "gpt-5.6-terra"
+    if cleaned.startswith("gpt-"):
+        return cleaned
+    return raw
+
+
+def estimate_prompt_cost(provider, model, prompt_tokens, completion_tokens, cached_tokens=0, service_tier="standard"):
+    """Computes estimated cost in USD for a query attempt based on model pricing, cached prompt tokens, and service tier."""
+    if not provider or provider.lower() != "openai":
+        return 0.0
+    model_normalized = normalize_model_name(model).lower().strip().replace(" ", "-")
+    tier_key = "fast" if service_tier and service_tier.lower() in ["fast", "priority"] else "standard"
+    tier_mult = 2.0 if tier_key == "fast" else 1.0
+
+    # Ensure cached tokens do not exceed total prompt tokens
+    cached_tokens = max(0, min(cached_tokens, prompt_tokens))
+    uncached_tokens = max(0, prompt_tokens - cached_tokens)
+
+    for known_model, pricing in OPENAI_MODEL_PRICING.items():
+        if known_model in model_normalized:
+            if isinstance(pricing, dict):
+                in_price, cached_price, out_price = pricing.get(tier_key, pricing.get("standard"))
+            elif len(pricing) == 3:
+                in_price, cached_price, out_price = pricing[0] * tier_mult, pricing[1] * tier_mult, pricing[2] * tier_mult
+            else:
+                in_price, out_price = pricing[0] * tier_mult, pricing[1] * tier_mult
+                cached_price = in_price * 0.10
+            return (uncached_tokens * in_price + cached_tokens * cached_price + completion_tokens * out_price) / 1e6
+
+    # Default fallback rate if unknown model (using gpt-6-luna baseline)
+    in_price = 0.10 * tier_mult
+    cached_price = 0.01 * tier_mult
+    out_price = 0.50 * tier_mult
+    return (uncached_tokens * in_price + cached_tokens * cached_price + completion_tokens * out_price) / 1e6
+
+
+class TokenLogger:
+    """Tracks and logs per-prompt and session-cumulative token usage and dollar costs to console and CSV."""
+
+    def __init__(self, log_file=None):
+        self.log_file = log_file if log_file else None
+        self.session_prompt_tokens = 0
+        self.session_cached_tokens = 0
+        self.session_completion_tokens = 0
+        self.session_reasoning_tokens = 0
+        self.session_total_tokens = 0
+        self.session_cost_usd = 0.0
+        self.query_count = 0
+        self._lock = threading.Lock()
+
+        if self.log_file:
+            log_dir = op.dirname(self.log_file)
+            if log_dir and not op.exists(log_dir):
+                os.makedirs(log_dir, exist_ok=True)
+            if not op.exists(self.log_file) or os.path.getsize(self.log_file) == 0:
+                try:
+                    with open(self.log_file, "w", newline="") as f:
+                        writer = csv.writer(f)
+                        writer.writerow([
+                            "timestamp", "event_index", "attempt", "provider", "model",
+                            "service_tier", "reasoning_effort", "prompt_tokens", "cached_tokens",
+                            "completion_tokens", "reasoning_tokens", "total_tokens",
+                            "wall_time_sec", "cost_usd", "success"
+                        ])
+                except Exception as e:
+                    print(f"[TokenLogger Warning] Could not initialize CSV file {self.log_file}: {e}")
+
+    def log_attempt(
+        self,
+        event_idx,
+        attempt,
+        provider,
+        model,
+        reasoning_effort,
+        prompt_tokens,
+        completion_tokens,
+        reasoning_tokens,
+        total_tokens,
+        wall_time_sec,
+        success,
+        cached_tokens=0,
+        service_tier="standard",
+    ):
+        with self._lock:
+            self.query_count += 1
+            self.session_prompt_tokens += prompt_tokens
+            self.session_cached_tokens += cached_tokens
+            self.session_completion_tokens += completion_tokens
+            self.session_reasoning_tokens += reasoning_tokens
+            self.session_total_tokens += total_tokens
+
+            cost_usd = estimate_prompt_cost(
+                provider, model, prompt_tokens, completion_tokens,
+                cached_tokens=cached_tokens, service_tier=service_tier
+            )
+            self.session_cost_usd += cost_usd
+
+            tok_speed = f"{completion_tokens / wall_time_sec:.1f} tok/s" if wall_time_sec > 0 and completion_tokens > 0 else "N/A"
+            reason_info = f" (Reasoning: {reasoning_tokens:,})" if reasoning_tokens > 0 else ""
+            cached_info = f" (Cached: {cached_tokens:,}, Uncached: {max(0, prompt_tokens - cached_tokens):,})" if cached_tokens > 0 else ""
+            tier_info = f" | Tier: {service_tier}" if service_tier else ""
+            cost_str = f"${cost_usd:.5f}" if cost_usd > 0 else "Free / Local"
+            session_cost_str = f" (${self.session_cost_usd:.4f} total)" if self.session_cost_usd > 0 else ""
+
+            print("-" * 60)
+            print(f"[Token Log] Event #{event_idx} | Attempt {attempt} ({provider.upper()}: {model}{tier_info}):")
+            print(f"  - Prompt Tokens:       {prompt_tokens:,}{cached_info}")
+            print(f"  - Completion Tokens:   {completion_tokens:,}{reason_info} @ {tok_speed}")
+            print(f"  - Attempt Total:       {total_tokens:,} tokens in {wall_time_sec:.2f}s | Cost: {cost_str}")
+            cached_session_info = f" [{self.session_cached_tokens:,} cached]" if self.session_cached_tokens > 0 else ""
+            print(f"  - Cumulative Session:  {self.session_total_tokens:,} tokens{session_cost_str} "
+                  f"({self.session_prompt_tokens:,} prompt{cached_session_info}, {self.session_completion_tokens:,} completion "
+                  f"across {self.query_count} query attempt(s))")
+            print("-" * 60)
+
+            if self.log_file:
+                try:
+                    now_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
+                    with open(self.log_file, "a", newline="") as f:
+                        writer = csv.writer(f)
+                        writer.writerow([
+                            now_str, event_idx, attempt, provider, model,
+                            service_tier, reasoning_effort, prompt_tokens, cached_tokens,
+                            completion_tokens, reasoning_tokens, total_tokens,
+                            f"{wall_time_sec:.3f}", f"{cost_usd:.6f}", success
+                        ])
+                except Exception as e:
+                    print(f"[TokenLogger Warning] Failed to write to {self.log_file}: {e}")
+
+            return cost_usd
+
+
+def extract_response_content(resp_data):
+    """Extracts text content from either OpenAI Responses API or Chat Completions API response."""
+    if not resp_data or not isinstance(resp_data, dict):
+        return ""
+    # 1. Responses API output array (items with type == 'message')
+    output_items = resp_data.get("output", [])
+    if isinstance(output_items, list):
+        for item in output_items:
+            if isinstance(item, dict) and item.get("type") == "message" and item.get("role", "assistant") == "assistant":
+                content_parts = item.get("content", [])
+                if isinstance(content_parts, list):
+                    texts = [part.get("text", "") for part in content_parts if isinstance(part, dict) and part.get("text")]
+                    if texts:
+                        return "".join(texts).strip()
+                elif isinstance(content_parts, str):
+                    return content_parts.strip()
+    # 2. Top-level output_text or text
+    if resp_data.get("output_text"):
+        return str(resp_data["output_text"]).strip()
+    if resp_data.get("text"):
+        return str(resp_data["text"]).strip()
+    # 3. Chat Completions choices array
+    choices = resp_data.get("choices", [])
+    if isinstance(choices, list) and len(choices) > 0:
+        msg = choices[0].get("message", {})
+        if msg.get("content"):
+            return str(msg["content"]).strip()
+    return ""
+
+
+def _responses_content_to_chat(content):
+    """Converts Responses API multimodal content to Chat Completions content.
+
+    Plain string prompts are returned unchanged. This keeps the text-only
+    query path compatible while allowing callers to supply ``input_text`` and
+    ``input_image`` parts.
+    """
+    if not isinstance(content, list):
+        return content
+
+    converted = []
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+        part_type = part.get("type")
+        if part_type == "input_text":
+            converted.append({"type": "text", "text": part.get("text", "")})
+        elif part_type == "input_image":
+            image_url = part.get("image_url")
+            if image_url:
+                chat_part = {
+                    "type": "image_url",
+                    "image_url": {"url": image_url},
+                }
+                detail = part.get("detail")
+                if detail:
+                    chat_part["image_url"]["detail"] = detail
+                converted.append(chat_part)
+        else:
+            converted.append(part)
+    return converted
+
+
+def _responses_message_to_chat(message):
+    """Returns a Chat Completions-compatible copy of a Responses message."""
+    converted = dict(message)
+    converted["content"] = _responses_content_to_chat(message.get("content"))
+    return converted
+
+
 def query_openai_with_reprompt(
     api_key,
     model,
     system_context,
     user_prompt,
+    conversation_history=None,
+    last_response_id=None,
+    service_tier="standard",
     api_base="https://api.openai.com/v1",
     num_objects=2,
     max_reprompts=1,
     temperature=0.2,
     max_tokens=4096,
-    reasoning_effort="medium",
+    reasoning_effort="low",
+    event_idx=1,
+    token_logger=None,
+    workspace_limits=None,
+    robot_radius_limits=None,
+    z_height=0.002,
+    include_obj=True,
+    object_poses=None,
+    object_meshes=None,
+    min_sample_clearance=0.03,
+    prompt_type="anything",
 ):
-    """Queries OpenAI Chat Completions API with a fresh independent context per prompt and retries if needed."""
-    endpoint = f"{api_base.rstrip('/')}/chat/completions"
+    """Queries OpenAI Responses API (with reasoning persistence via previous_response_id and all_turns context),
+    falling back to Chat Completions API if the endpoint does not support /responses."""
+    base = api_base.rstrip('/')
+    if base.endswith("/chat/completions"):
+        base = base[:-17].rstrip('/')
+    elif base.endswith("/responses"):
+        base = base[:-10].rstrip('/')
+    responses_endpoint = f"{base}/responses"
+    completions_endpoint = f"{base}/chat/completions"
 
     headers = {
         "Content-Type": "application/json",
         "Authorization": f"Bearer {api_key}",
     }
 
-    is_reasoning_model = any(m in model.lower() for m in ["o1", "o3", "o4", "reasoning", "luna", "gpt-6"])
+    model = normalize_model_name(model)
+    is_reasoning_model = any(m in model.lower() for m in ["o1", "o3", "o4", "reasoning", "luna", "gpt-6", "sol", "astra"])
     t_query_total = time.time()
+    last_reprompt_feedback = ""
+    call_total_tokens = 0
+    call_prompt_tokens = 0
+    call_completion_tokens = 0
+
+    # Start from existing conversation history or establish initial system/developer context.
+    # The mesh geometry established in Turn 1 is permanently retained in turn_messages[0]
+    # throughout the context window and is NEVER erased or overwritten.
+    turn_messages = list(conversation_history) if conversation_history else []
+    if len(turn_messages) == 0:
+        turn_messages.append({"role": "system", "content": system_context})
+
+    current_response_id = last_response_id
 
     for attempt in range(max_reprompts + 1):
-        # Ensure a brand-new, independent context is used for every prompt attempt.
-        # Each prompt is completely independent of the ones before it, avoiding
-        # token waste from accumulating failed previous attempts and assistant outputs.
-        current_prompt = user_prompt
-        if attempt > 0:
-            current_prompt = (
-                f"{user_prompt}\n\n"
-                f"[IMPORTANT FORMAT REMINDER]: Previous attempt failed to parse. "
-                f"Output ONLY the {1 + 2 * num_objects} lines in the exact format required, "
-                f"with no markdown, explanations, or commentary."
-            )
+        if attempt == 0:
+            turn_messages.append({"role": "user", "content": user_prompt})
+        else:
+            # Multi-turn conversational correction within the current turn
+            turn_messages.append({"role": "assistant", "content": content})
+            turn_messages.append({"role": "user", "content": last_reprompt_feedback})
 
-        messages = [
-            {"role": "system", "content": system_context},
-            {"role": "user", "content": current_prompt},
-        ]
+        # Prepare messages adapting system to developer role for reasoning models if needed
+        adapted_messages = []
+        for m in turn_messages:
+            if is_reasoning_model and m["role"] == "system":
+                adapted = {"role": "developer", "content": m["content"]}
+            elif not is_reasoning_model and m["role"] == "developer":
+                adapted = {"role": "system", "content": m["content"]}
+            else:
+                adapted = m
+            adapted_messages.append(_responses_message_to_chat(adapted))
 
+        # Build Responses API payload to persist reasoning across prompts per:
+        # https://developers.openai.com/api/docs/guides/reasoning?api-mode=responses
         payload = {
             "model": model,
-            "messages": messages,
         }
+        # OpenAI API service_tier accepts: 'auto', 'default', 'fast', 'flex', 'priority'.
+        if service_tier:
+            st = str(service_tier).lower().strip()
+            if st in ["fast", "priority", "flex", "auto"]:
+                payload["service_tier"] = st
+            elif st == "default":
+                payload["service_tier"] = "default"
+            # If 'standard', omit payload["service_tier"] to avoid HTTP 400 error while retaining standard tier pricing
 
         if is_reasoning_model:
-            adapted_messages = []
-            for m in messages:
-                if m["role"] == "system":
-                    adapted_messages.append({"role": "developer", "content": m["content"]})
-                else:
-                    adapted_messages.append(m)
-            payload["messages"] = adapted_messages
-            if max_tokens is not None and max_tokens > 0:
-                payload["max_completion_tokens"] = max_tokens
+            reasoning_cfg = {
+                # Persist compatible reasoning items from earlier turns into the next sample
+                "context": "all_turns",
+            }
             if reasoning_effort and reasoning_effort.lower() != "none":
-                payload["reasoning_effort"] = reasoning_effort.lower()
+                reasoning_cfg["effort"] = reasoning_effort.lower()
+            payload["reasoning"] = reasoning_cfg
         else:
             payload["temperature"] = temperature
-            if max_tokens is not None and max_tokens > 0:
-                payload["max_tokens"] = max_tokens
+
+        if max_tokens is not None and max_tokens > 0:
+            payload["max_output_tokens"] = max_tokens
+
+        # If previous_response_id is available, pass it to continue reasoning & context state seamlessly.
+        # This keeps the mesh geometry from Turn 1 in context without re-sending it.
+        if current_response_id:
+            payload["previous_response_id"] = current_response_id
+            if attempt == 0:
+                payload["input"] = [{"role": "user", "content": user_prompt}]
+            else:
+                payload["input"] = [{"role": "user", "content": last_reprompt_feedback}]
+        else:
+            if attempt == 0:
+                # Turn 1: provide initial developer context (with mesh geometry) and initial user prompt
+                payload["input"] = [
+                    {"role": "developer" if is_reasoning_model else "system", "content": system_context},
+                    {"role": "user", "content": user_prompt},
+                ]
+            else:
+                # If no previous response ID is available (e.g. mock or stateless), replay full messages in input
+                payload["input"] = [
+                    {"role": "developer" if is_reasoning_model and m["role"] == "system" else m["role"], "content": m["content"]}
+                    for m in turn_messages
+                ]
 
         reason_info = f", reasoning_effort={reasoning_effort}" if is_reasoning_model and reasoning_effort else ""
-        print(f"\n[OpenAI] Sending request to {model} (attempt {attempt + 1}/{max_reprompts + 1}{reason_info}, independent context)...")
+        tier_info = f", tier={service_tier}" if service_tier else ""
+        ctx_info = f", context={len(turn_messages)} msgs"
+        prev_info = f", prev_resp={current_response_id[:16]}..." if current_response_id else ", initial"
+        obj_info = ", obj_geom=yes" if include_obj else ", obj_geom=retained"
+        print(f"\n[OpenAI Responses] Sending request to {model} (attempt {attempt + 1}/{max_reprompts + 1}{reason_info}{tier_info}{ctx_info}{prev_info}{obj_info})...")
         t0 = time.time()
 
         req = urllib.request.Request(
-            endpoint,
+            responses_endpoint,
             data=json.dumps(payload).encode("utf-8"),
             headers=headers,
         )
@@ -648,28 +1691,41 @@ def query_openai_with_reprompt(
                 resp_data = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", errors="ignore")
-            print(f"[OpenAI Error] HTTP Error {e.code} ({e.reason}): {err_body}")
-            if e.code == 401:
-                print("[OpenAI Error] Invalid or unauthorized API key! Please check your OPENAI_API_KEY.")
-                raise
-            # If model doesn't support system message or temperature, adapt messages:
-            if not is_reasoning_model and ("system" in err_body.lower() or "developer" in err_body.lower() or "temperature" in err_body.lower()):
-                print("[OpenAI] Retrying with developer role adaptation...")
-                adapted_messages = []
-                for m in messages:
-                    if m["role"] == "system":
-                        adapted_messages.append({"role": "developer", "content": m["content"]})
-                    else:
-                        adapted_messages.append(m)
-                payload["messages"] = adapted_messages
-                payload.pop("temperature", None)
-                payload.pop("max_tokens", None)
-                if max_tokens is not None and max_tokens > 0:
-                    payload["max_completion_tokens"] = max_tokens
-                if is_reasoning_model and reasoning_effort and reasoning_effort.lower() != "none":
-                    payload["reasoning_effort"] = reasoning_effort.lower()
+            # If responses endpoint returns 404, fallback to chat/completions endpoint
+            if e.code == 404:
+                print(f"[OpenAI Warning] /responses endpoint not found (404), falling back to /chat/completions...")
+                cc_payload = {
+                    "model": model,
+                    "messages": adapted_messages,
+                }
+                if "service_tier" in payload:
+                    cc_payload["service_tier"] = payload["service_tier"]
+                if is_reasoning_model:
+                    if max_tokens is not None and max_tokens > 0:
+                        cc_payload["max_completion_tokens"] = max_tokens
+                    if reasoning_effort and reasoning_effort.lower() != "none":
+                        cc_payload["reasoning_effort"] = reasoning_effort.lower()
+                else:
+                    cc_payload["temperature"] = temperature
+                    if max_tokens is not None and max_tokens > 0:
+                        cc_payload["max_tokens"] = max_tokens
                 req = urllib.request.Request(
-                    endpoint,
+                    completions_endpoint,
+                    data=json.dumps(cc_payload).encode("utf-8"),
+                    headers=headers,
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=120) as resp:
+                        resp_data = json.loads(resp.read().decode("utf-8"))
+                except Exception as cc_err:
+                    print(f"[OpenAI Error] Fallback /chat/completions failed: {cc_err}")
+                    raise
+            # If service_tier is rejected by an endpoint/model, retry without it
+            elif "service_tier" in err_body.lower() and "service_tier" in payload:
+                print("[OpenAI Warning] Endpoint rejected 'service_tier'. Retrying without service_tier...")
+                payload.pop("service_tier", None)
+                req = urllib.request.Request(
+                    responses_endpoint,
                     data=json.dumps(payload).encode("utf-8"),
                     headers=headers,
                 )
@@ -677,45 +1733,202 @@ def query_openai_with_reprompt(
                     with urllib.request.urlopen(req, timeout=120) as resp:
                         resp_data = json.loads(resp.read().decode("utf-8"))
                 except Exception as retry_err:
-                    print(f"[OpenAI Error] Retry failed: {retry_err}")
+                    print(f"[OpenAI Error] Retry without service_tier failed: {retry_err}")
                     raise
             else:
+                print(f"[OpenAI Error] HTTP Error {e.code} ({e.reason}): {err_body}")
+                if e.code == 401:
+                    print("[OpenAI Error] Invalid or unauthorized API key! Please check your OPENAI_API_KEY.")
                 raise
         except urllib.error.URLError as e:
-            print(f"[OpenAI Error] Could not connect to OpenAI at {endpoint}: {e}")
+            print(f"[OpenAI Error] Could not connect to OpenAI at {responses_endpoint}: {e}")
             raise
 
         elapsed = time.time() - t0
-        choice = resp_data.get("choices", [{}])[0]
-        content = choice.get("message", {}).get("content", "").strip()
+        content = extract_response_content(resp_data)
+        new_response_id = resp_data.get("id")
+        if new_response_id:
+            current_response_id = new_response_id
 
         usage = resp_data.get("usage", {})
-        prompt_tokens = usage.get("prompt_tokens", 0)
-        completion_tokens = usage.get("completion_tokens", 0)
-        total_tokens = usage.get("total_tokens", 0)
-        tok_speed = f"{completion_tokens / elapsed:.1f} tok/s" if elapsed > 0 and completion_tokens > 0 else "N/A"
+        prompt_tokens = usage.get("input_tokens", usage.get("prompt_tokens", 0))
+        completion_tokens = usage.get("output_tokens", usage.get("completion_tokens", 0))
+        total_tokens = usage.get("total_tokens", prompt_tokens + completion_tokens)
+        call_total_tokens += total_tokens
+        call_prompt_tokens += prompt_tokens
+        call_completion_tokens += completion_tokens
+        prompt_details = (usage.get("input_tokens_details") or usage.get("prompt_tokens_details") or {})
+        cached_tokens = prompt_details.get("cached_tokens", 0)
+        details = (usage.get("output_tokens_details") or usage.get("completion_tokens_details") or {})
+        reasoning_tokens = details.get("reasoning_tokens", 0)
 
-        print(f"\n[Timing] Attempt {attempt + 1} Prompt & Generation took {elapsed:.2f}s (wall-clock):")
-        print(f"  - Prompt Tokens:       {prompt_tokens}")
-        print(f"  - Completion Tokens:   {completion_tokens} @ {tok_speed}")
-        print(f"  - Total Tokens:        {total_tokens}")
+        parsed = parse_llm_response(content, num_objects=num_objects, prompt_type=prompt_type)
+        limit_violation = None
+        clearance_violation = None
+        format_violation = None
+        sample_disp = None
+        if parsed is not None:
+            sample_xy = parsed["sample_xy"]
+            sample_z = parsed.get("sample_z")
+            if prompt_type == "jacktoy":
+                if sample_z is None:
+                    print(f"[OpenAI Warning] Attempt {attempt + 1}: Jacktoy sample requires 3D coordinates [x, y, z], but only 2D was returned.")
+                    parsed = None
+                    format_violation = "Sample location for jack must be 3D [x, y, z] including height z coordinate."
+                else:
+                    sample_xyz = [sample_xy[0], sample_xy[1], sample_z]
+            else:
+                sample_xyz = [sample_xy[0], sample_xy[1], sample_z if sample_z is not None else z_height]
+
+            if parsed is not None:
+                sample_disp = sample_xyz if sample_z is not None else sample_xy
+                is_valid_limits, limit_violation = validate_sample_limits(
+                    sample_xyz,
+                    workspace_limits=workspace_limits,
+                    robot_radius_limits=robot_radius_limits,
+                )
+                if not is_valid_limits:
+                    print(f"[OpenAI Warning] Attempt {attempt + 1}: Sample {sample_disp} violates workspace limits: {limit_violation}")
+                    parsed = None
+                elif object_meshes:
+                    is_valid_clearance, clearance_violation, min_d = validate_sample_clearance(
+                        sample_xyz,
+                        object_poses=object_poses,
+                        object_meshes=object_meshes,
+                        min_clearance=min_sample_clearance,
+                    )
+                    if not is_valid_clearance:
+                        print(f"[OpenAI Warning] Attempt {attempt + 1}: Sample {sample_disp} violates object clearance: {clearance_violation}")
+                        parsed = None
+                    else:
+                        print(f"[Clearance] Sample {sample_disp} satisfies object clearance (closest face: {min_d:.4f}m >= {min_sample_clearance:.4f}m)")
+
+        success = parsed is not None
+
+        cost_usd = 0.0
+        if token_logger is not None:
+            cost_usd = token_logger.log_attempt(
+                event_idx=event_idx,
+                attempt=attempt + 1,
+                provider="openai",
+                model=model,
+                reasoning_effort=reasoning_effort,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                reasoning_tokens=reasoning_tokens,
+                total_tokens=total_tokens,
+                wall_time_sec=elapsed,
+                success=success,
+                cached_tokens=cached_tokens,
+                service_tier=service_tier,
+            )
+        else:
+            cost_usd = estimate_prompt_cost(
+                "openai", model, prompt_tokens, completion_tokens,
+                cached_tokens=cached_tokens, service_tier=service_tier
+            )
+            tok_speed = f"{completion_tokens / elapsed:.1f} tok/s" if elapsed > 0 and completion_tokens > 0 else "N/A"
+            reason_str = f" (Reasoning: {reasoning_tokens:,})" if reasoning_tokens > 0 else ""
+            cached_str = f" (Cached: {cached_tokens:,})" if cached_tokens > 0 else ""
+            cost_str = f"${cost_usd:.5f}" if cost_usd > 0 else "Free / Local"
+            tier_str = f" (Tier: {service_tier})" if service_tier else ""
+            print(f"\n[Token Log] Attempt {attempt + 1} Prompt & Generation took {elapsed:.2f}s (wall-clock){tier_str}:")
+            print(f"  - Prompt Tokens:       {prompt_tokens:,}{cached_str}")
+            print(f"  - Completion Tokens:   {completion_tokens:,}{reason_str} @ {tok_speed}")
+            print(f"  - Total Tokens:        {total_tokens:,} | Cost: {cost_str}")
+
         print("--------------------------------------------------")
-        print("[OpenAI] Response Content:")
+        print("[OpenAI Responses] Response Content:")
         print("--------------------------------------------------")
         print(content)
         print("--------------------------------------------------")
 
-        parsed = parse_llm_response(content, num_objects=num_objects)
         if parsed is not None:
             t_total_prompt = time.time() - t_query_total
             print(f"[Timing] Total prompt time: {t_total_prompt:.2f}s (verified valid output on attempt {attempt + 1})")
-            print("[OpenAI] Successfully verified output format!")
+            print("[OpenAI Responses] Successfully verified output format, workspace limits, and object clearance!")
+            # Append final successful assistant answer to context history
+            turn_messages.append({"role": "assistant", "content": content})
+            parsed["updated_history"] = turn_messages
+            parsed["response_id"] = current_response_id
+            parsed["context_tokens"] = total_tokens
+            parsed["call_total_tokens"] = call_total_tokens
+            parsed["call_prompt_tokens"] = call_prompt_tokens
+            parsed["call_completion_tokens"] = call_completion_tokens
+            parsed["active_prompt_tokens"] = prompt_tokens
+            parsed["token_usage"] = {
+                "prompt_tokens": prompt_tokens,
+                "cached_tokens": cached_tokens,
+                "completion_tokens": completion_tokens,
+                "reasoning_tokens": reasoning_tokens,
+                "total_tokens": total_tokens,
+                "call_total_tokens": call_total_tokens,
+                "service_tier": service_tier,
+                "wall_time_sec": elapsed,
+                "cost_usd": cost_usd,
+            }
             return parsed
 
         if attempt < max_reprompts:
-            print(f"[OpenAI] Output did not match required format. Retrying with fresh, independent prompt context...")
+            sample_fmt = "[x, y, z]" if prompt_type == "jacktoy" else "[x, y]"
+            disp = sample_disp if sample_disp else "sample"
+            if prompt_type == "jacktoy":
+                format_template_str = (
+                    "sample location: [x, y, z]\n"
+                    "jack goal orientation: [w, x, y, z]\n"
+                    "jack goal position: [x, y, z]"
+                )
+                num_lines_str = "3 lines"
+            else:
+                lines = [f"sample location: {sample_fmt}"]
+                for i in range(num_objects):
+                    lines.append(f"object {i} goal orientation: [w{i}, x{i}, y{i}, z{i}]")
+                    lines.append(f"object {i} goal position: [x{i}, y{i}, z{i}]")
+                format_template_str = "\n".join(lines)
+                num_lines_str = f"{1 + 2 * num_objects} lines"
+
+            if clearance_violation:
+                print(f"[OpenAI] Rejecting attempt {attempt + 1} due to object face clearance violation. Reprompting with constraint reminder...")
+                last_reprompt_feedback = (
+                    f"[IMPORTANT CORRECTION]: Previous proposed sample location {disp} was REJECTED because it is too close to an object face:\n"
+                    f"  - {clearance_violation}\n"
+                    f"The end-effector sample MUST have at least {min_sample_clearance:.3g}m (30mm) clearance away from ALL object faces, "
+                    f"measured from the center of the spherical end-effector.\n"
+                    f"Please choose a different sample location {sample_fmt} that maintains at least {min_sample_clearance:.3g}m clearance from every object surface."
+                )
+            elif limit_violation:
+                print(f"[OpenAI] Rejecting attempt {attempt + 1} due to workspace limit violation. Reprompting with constraint reminder...")
+                last_reprompt_feedback = (
+                    f"[IMPORTANT CORRECTION]: Previous proposed sample location {disp} was REJECTED because it violated workspace limits:\n"
+                    f"  - {limit_violation}\n"
+                    f"Please choose a different sample location {sample_fmt} that strictly obeys all workspace and radius limits:\n"
+                    f"{format_limits_summary(workspace_limits, robot_radius_limits)}"
+                )
+            elif format_violation:
+                print(f"[OpenAI] Rejecting attempt {attempt + 1} due to format error: {format_violation}. Retrying with format correction...")
+                last_reprompt_feedback = (
+                    f"[IMPORTANT FORMAT REMINDER]: {format_violation}\n"
+                    f"Output ONLY the {num_lines_str} in the exact format required:\n"
+                    f"{format_template_str}\n"
+                    f"with no markdown, explanations, or commentary."
+                )
+            else:
+                print(f"[OpenAI] Output did not match required format. Retrying with format correction...")
+                last_reprompt_feedback = (
+                    f"[IMPORTANT FORMAT REMINDER]: Previous attempt failed to parse.\n"
+                    f"Output ONLY the {num_lines_str} in the exact format required:\n"
+                    f"{format_template_str}\n"
+                    f"with no markdown, explanations, or commentary."
+                )
         else:
-            print(f"[OpenAI Error] Exceeded max reprompts ({max_reprompts}).")
+            if clearance_violation:
+                print(f"[OpenAI Error] Exceeded max reprompts ({max_reprompts}). Last attempt rejected due to object clearance: {clearance_violation}")
+            elif limit_violation:
+                print(f"[OpenAI Error] Exceeded max reprompts ({max_reprompts}). Last attempt rejected due to workspace limits: {limit_violation}")
+            elif format_violation:
+                print(f"[OpenAI Error] Exceeded max reprompts ({max_reprompts}). Last attempt rejected due to format error: {format_violation}")
+            else:
+                print(f"[OpenAI Error] Exceeded max reprompts ({max_reprompts}). Output did not match required format.")
             return None
 
     return None
@@ -726,33 +1939,42 @@ def query_ollama_with_reprompt(
     model,
     system_context,
     user_prompt,
+    conversation_history=None,
     num_objects=2,
     max_reprompts=5,
     num_ctx=None,
     num_gpu=None,
     max_tokens=4096,
+    event_idx=1,
+    token_logger=None,
+    workspace_limits=None,
+    robot_radius_limits=None,
+    z_height=0.002,
+    include_obj=True,
+    object_poses=None,
+    object_meshes=None,
+    min_sample_clearance=0.03,
+    prompt_type="anything",
 ):
-    """Queries Ollama chat API with a fresh independent context per prompt and retries if needed."""
+    """Queries Ollama chat API, retaining multi-turn context and reprompting if needed."""
     endpoint = f"{ollama_url.rstrip('/')}/api/chat"
 
     t_query_total = time.time()
-    for attempt in range(max_reprompts + 1):
-        # Ensure a brand-new, independent context is used for every prompt attempt.
-        # Each prompt is completely independent of the ones before it, avoiding
-        # token waste from accumulating failed previous attempts and assistant outputs.
-        current_prompt = user_prompt
-        if attempt > 0:
-            current_prompt = (
-                f"{user_prompt}\n\n"
-                f"[IMPORTANT FORMAT REMINDER]: Previous attempt failed to parse. "
-                f"Output ONLY the {1 + 2 * num_objects} lines in the exact format required, "
-                f"with no markdown, explanations, or commentary."
-            )
+    last_reprompt_feedback = ""
+    call_total_tokens = 0
+    call_prompt_tokens = 0
+    call_completion_tokens = 0
 
-        messages = [
-            {"role": "system", "content": system_context},
-            {"role": "user", "content": current_prompt},
-        ]
+    turn_messages = list(conversation_history) if conversation_history else []
+    if len(turn_messages) == 0:
+        turn_messages.append({"role": "system", "content": system_context})
+
+    for attempt in range(max_reprompts + 1):
+        if attempt == 0:
+            turn_messages.append({"role": "user", "content": user_prompt})
+        else:
+            turn_messages.append({"role": "assistant", "content": content})
+            turn_messages.append({"role": "user", "content": last_reprompt_feedback})
 
         options = {}
         if num_ctx is not None:
@@ -764,13 +1986,15 @@ def query_ollama_with_reprompt(
 
         payload = {
             "model": model,
-            "messages": messages,
+            "messages": turn_messages,
             "stream": False,
             "options": options,
         }
 
         gpu_info = f", num_gpu={num_gpu}" if num_gpu is not None else ", GPU: auto"
-        print(f"\n[Ollama] Sending request to {model} (attempt {attempt + 1}/{max_reprompts + 1}, independent context, num_ctx={num_ctx}{gpu_info})...")
+        ctx_info = f", context={len(turn_messages)} msgs"
+        obj_info = ", obj_geom=yes" if include_obj else ", obj_geom=no"
+        print(f"\n[Ollama] Sending request to {model} (attempt {attempt + 1}/{max_reprompts + 1}{ctx_info}{obj_info}, num_ctx={num_ctx}{gpu_info})...")
         t0 = time.time()
 
         req = urllib.request.Request(
@@ -804,41 +2028,175 @@ def query_ollama_with_reprompt(
         elapsed = time.time() - t0
         content = resp_data.get("message", {}).get("content", "").strip()
 
-        # Extract timing metrics from Ollama response
+        # Extract timing and token metrics from Ollama response
+        prompt_tokens = resp_data.get("prompt_eval_count", 0)
+        completion_tokens = resp_data.get("eval_count", 0)
+        total_tokens = prompt_tokens + completion_tokens
+        call_total_tokens += total_tokens
+        call_prompt_tokens += prompt_tokens
+        call_completion_tokens += completion_tokens
+        reasoning_tokens = 0
         total_dur = resp_data.get("total_duration", 0) / 1e9
         load_dur = resp_data.get("load_duration", 0) / 1e9
         prompt_eval_dur = resp_data.get("prompt_eval_duration", 0) / 1e9
-        prompt_eval_cnt = resp_data.get("prompt_eval_count", 0)
         eval_dur = resp_data.get("eval_duration", 0) / 1e9
-        eval_cnt = resp_data.get("eval_count", 0)
 
-        prompt_speed = f"{prompt_eval_cnt / prompt_eval_dur:.1f} tok/s" if prompt_eval_dur > 0 else "N/A"
-        eval_speed = f"{eval_cnt / eval_dur:.1f} tok/s" if eval_dur > 0 else "N/A"
+        parsed = parse_llm_response(content, num_objects=num_objects, prompt_type=prompt_type)
+        limit_violation = None
+        clearance_violation = None
+        format_violation = None
+        sample_disp = None
+        if parsed is not None:
+            sample_xy = parsed["sample_xy"]
+            sample_z = parsed.get("sample_z")
+            if prompt_type == "jacktoy":
+                if sample_z is None:
+                    print(f"[Ollama Warning] Attempt {attempt + 1}: Jacktoy sample requires 3D coordinates [x, y, z], but only 2D was returned.")
+                    parsed = None
+                    format_violation = "Sample location for jack must be 3D [x, y, z] including height z coordinate."
+                else:
+                    sample_xyz = [sample_xy[0], sample_xy[1], sample_z]
+            else:
+                sample_xyz = [sample_xy[0], sample_xy[1], sample_z if sample_z is not None else z_height]
 
-        print(f"\n[Timing] Attempt {attempt + 1} Prompt & Generation took {elapsed:.2f}s (wall-clock):")
-        if total_dur > 0:
-            print(f"  - Prompt Evaluation:   {prompt_eval_dur:.2f}s ({prompt_eval_cnt} tokens @ {prompt_speed})")
-            print(f"  - Response Generation: {eval_dur:.2f}s ({eval_cnt} tokens @ {eval_speed})")
-            if load_dur > 0.05:
-                print(f"  - Model Load Time:     {load_dur:.2f}s")
-            print(f"  - Ollama Total Time:   {total_dur:.2f}s")
+            if parsed is not None:
+                sample_disp = sample_xyz if sample_z is not None else sample_xy
+                is_valid_limits, limit_violation = validate_sample_limits(
+                    sample_xyz,
+                    workspace_limits=workspace_limits,
+                    robot_radius_limits=robot_radius_limits,
+                )
+                if not is_valid_limits:
+                    print(f"[Ollama Warning] Attempt {attempt + 1}: Sample {sample_disp} violates workspace limits: {limit_violation}")
+                    parsed = None
+                elif object_meshes:
+                    is_valid_clearance, clearance_violation, min_d = validate_sample_clearance(
+                        sample_xyz,
+                        object_poses=object_poses,
+                        object_meshes=object_meshes,
+                        min_clearance=min_sample_clearance,
+                    )
+                    if not is_valid_clearance:
+                        print(f"[Ollama Warning] Attempt {attempt + 1}: Sample {sample_disp} violates object clearance: {clearance_violation}")
+                        parsed = None
+                    else:
+                        print(f"[Clearance] Sample {sample_disp} satisfies object clearance (closest face: {min_d:.4f}m >= {min_sample_clearance:.4f}m)")
+
+        success = parsed is not None
+
+        if token_logger is not None:
+            token_logger.log_attempt(
+                event_idx=event_idx,
+                attempt=attempt + 1,
+                provider="ollama",
+                model=model,
+                reasoning_effort="none",
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                reasoning_tokens=reasoning_tokens,
+                total_tokens=total_tokens,
+                wall_time_sec=elapsed,
+                success=success,
+                cached_tokens=0,
+                service_tier="local",
+            )
+        else:
+            prompt_speed = f"{prompt_tokens / prompt_eval_dur:.1f} tok/s" if prompt_eval_dur > 0 else "N/A"
+            eval_speed = f"{completion_tokens / eval_dur:.1f} tok/s" if eval_dur > 0 else "N/A"
+            print(f"\n[Token Log] Attempt {attempt + 1} Prompt & Generation took {elapsed:.2f}s (wall-clock):")
+            print(f"  - Prompt Evaluation:   {prompt_eval_dur:.2f}s ({prompt_tokens:,} tokens @ {prompt_speed})")
+            print(f"  - Response Generation: {eval_dur:.2f}s ({completion_tokens:,} tokens @ {eval_speed})")
+            print(f"  - Total Tokens:        {total_tokens:,}")
+
         print("--------------------------------------------------")
         print("[Ollama] Response Content:")
         print("--------------------------------------------------")
         print(content)
         print("--------------------------------------------------")
 
-        parsed = parse_llm_response(content, num_objects=num_objects)
         if parsed is not None:
             t_total_prompt = time.time() - t_query_total
             print(f"[Timing] Total prompt time: {t_total_prompt:.2f}s (verified valid output on attempt {attempt + 1})")
-            print("[Ollama] Successfully verified output format!")
+            print("[Ollama] Successfully verified output format, workspace limits, and object clearance!")
+            turn_messages.append({"role": "assistant", "content": content})
+            parsed["updated_history"] = turn_messages
+            parsed["context_tokens"] = total_tokens
+            parsed["call_total_tokens"] = call_total_tokens
+            parsed["call_prompt_tokens"] = call_prompt_tokens
+            parsed["call_completion_tokens"] = call_completion_tokens
+            parsed["active_prompt_tokens"] = prompt_tokens
+            parsed["token_usage"] = {
+                "prompt_tokens": prompt_tokens,
+                "cached_tokens": 0,
+                "completion_tokens": completion_tokens,
+                "reasoning_tokens": reasoning_tokens,
+                "total_tokens": total_tokens,
+                "call_total_tokens": call_total_tokens,
+                "service_tier": "local",
+                "wall_time_sec": elapsed,
+            }
             return parsed
 
         if attempt < max_reprompts:
-            print(f"[Ollama] Output did not match required format. Retrying with fresh, independent prompt context...")
+            sample_fmt = "[x, y, z]" if prompt_type == "jacktoy" else "[x, y]"
+            disp = sample_disp if sample_disp else "sample"
+            if prompt_type == "jacktoy":
+                format_template_str = (
+                    "sample location: [x, y, z]\n"
+                    "jack goal orientation: [w, x, y, z]\n"
+                    "jack goal position: [x, y, z]"
+                )
+                num_lines_str = "3 lines"
+            else:
+                lines = [f"sample location: {sample_fmt}"]
+                for i in range(num_objects):
+                    lines.append(f"object {i} goal orientation: [w{i}, x{i}, y{i}, z{i}]")
+                    lines.append(f"object {i} goal position: [x{i}, y{i}, z{i}]")
+                format_template_str = "\n".join(lines)
+                num_lines_str = f"{1 + 2 * num_objects} lines"
+
+            if clearance_violation:
+                print(f"[Ollama] Rejecting attempt {attempt + 1} due to object face clearance violation. Reprompting with constraint reminder...")
+                last_reprompt_feedback = (
+                    f"[IMPORTANT CORRECTION]: Previous proposed sample location {disp} was REJECTED because it is too close to an object face:\n"
+                    f"  - {clearance_violation}\n"
+                    f"The end-effector sample MUST have at least {min_sample_clearance:.3g}m (30mm) clearance away from ALL object faces, "
+                    f"measured from the center of the spherical end-effector.\n"
+                    f"Please choose a different sample location {sample_fmt} that maintains at least {min_sample_clearance:.3g}m clearance from every object surface."
+                )
+            elif limit_violation:
+                print(f"[Ollama] Rejecting attempt {attempt + 1} due to workspace limit violation. Reprompting with constraint reminder...")
+                last_reprompt_feedback = (
+                    f"[IMPORTANT CORRECTION]: Previous proposed sample location {disp} was REJECTED because it violated workspace limits:\n"
+                    f"  - {limit_violation}\n"
+                    f"Please choose a different sample location {sample_fmt} that strictly obeys all workspace and radius limits:\n"
+                    f"{format_limits_summary(workspace_limits, robot_radius_limits)}"
+                )
+            elif format_violation:
+                print(f"[Ollama] Rejecting attempt {attempt + 1} due to format error: {format_violation}. Retrying with format correction...")
+                last_reprompt_feedback = (
+                    f"[IMPORTANT FORMAT REMINDER]: {format_violation}\n"
+                    f"Output ONLY the {num_lines_str} in the exact format required:\n"
+                    f"{format_template_str}\n"
+                    f"with no markdown, explanations, or commentary."
+                )
+            else:
+                print(f"[Ollama] Output did not match required format. Retrying with format correction...")
+                last_reprompt_feedback = (
+                    f"[IMPORTANT FORMAT REMINDER]: Previous attempt failed to parse.\n"
+                    f"Output ONLY the {num_lines_str} in the exact format required:\n"
+                    f"{format_template_str}\n"
+                    f"with no markdown, explanations, or commentary."
+                )
         else:
-            print(f"[Ollama Error] Exceeded max reprompts ({max_reprompts}).")
+            if clearance_violation:
+                print(f"[Ollama Error] Exceeded max reprompts ({max_reprompts}). Last attempt rejected due to object clearance: {clearance_violation}")
+            elif limit_violation:
+                print(f"[Ollama Error] Exceeded max reprompts ({max_reprompts}). Last attempt rejected due to workspace limits: {limit_violation}")
+            elif format_violation:
+                print(f"[Ollama Error] Exceeded max reprompts ({max_reprompts}). Last attempt rejected due to format error: {format_violation}")
+            else:
+                print(f"[Ollama Error] Exceeded max reprompts ({max_reprompts}). Output did not match required format.")
             return None
 
     return None
@@ -944,13 +2302,32 @@ class LLMQueryController:
         self.subgoal_channel = args.subgoal_channel or channels_cfg.get("LLM_subgoal", "LLM_SUBGOAL")
 
         # 2. Load Sampling Parameters (z_height)
-        sampling_params_path = op.join(params_dir, "sampling_params.yaml")
-        self.z_height = 0.002
-        if op.exists(sampling_params_path):
-            with open(sampling_params_path, "r") as f:
-                samp_cfg = yaml.safe_load(f)
-                self.z_height = float(samp_cfg.get("z_height", 0.002))
-        print(f"[Config] Using sample z_height: {self.z_height:.4f}")
+        self.sampling_params_path = (
+            getattr(args, "sampling_params_file", None)
+            or op.join(params_dir, "sampling_params.yaml")
+        )
+        self.z_height = self.load_sampling_z_height()
+        print(f"[Config] Using sample z_height: {self.z_height:.4f} (from {self.sampling_params_path})")
+
+        # 2b. Load Workspace & Robot Radius Limits
+        self.workspace_buffer = getattr(args, "workspace_buffer", 0.01)
+        c3plus_opt_path = getattr(args, "c3plus_options_file", None)
+        if not c3plus_opt_path:
+            c3plus_candidate = op.join(params_dir, "sampling_c3plus_options.yaml")
+            c3_candidate = op.join(params_dir, "sampling_c3_options.yaml")
+            if op.exists(c3plus_candidate):
+                c3plus_opt_path = c3plus_candidate
+            elif op.exists(c3_candidate):
+                c3plus_opt_path = c3_candidate
+            else:
+                c3plus_opt_path = c3plus_candidate
+        self.c3plus_options_path = c3plus_opt_path
+        self.workspace_limits, self.robot_radius_limits = self.load_c3_limits()
+        print(f"[Config] Loaded workspace & radius limits from: {self.c3plus_options_path} (inward buffer: {self.workspace_buffer * 100:.1f} cm)")
+        if self.workspace_limits:
+            print(f"  workspace_limits: {self.workspace_limits}")
+        if self.robot_radius_limits:
+            print(f"  robot_radius_limits: {self.robot_radius_limits}")
 
         # 3. Load Simulation Parameters (Object models)
         sim_params_path = op.join(params_dir, "sim_params.yaml")
@@ -960,6 +2337,10 @@ class LLMQueryController:
         print(f"[Config] Found {self.num_objects} object model(s) in sim_params:")
         for ctx in self.object_contexts:
             print(f"  Object {ctx['object_index']}: {ctx['object_name']} (SDF: {ctx['sdf_path']}, OBJ: {ctx['obj_path']})")
+
+        self.min_sample_clearance = getattr(args, "min_sample_clearance", 0.03)
+        self.object_meshes = load_object_meshes(self.object_contexts)
+        print(f"[Config] Object face clearance check: min {self.min_sample_clearance * 1000:.1f}mm clearance across {len(self.object_meshes)} object mesh(es).")
 
         # 4. Fallback goal parameters
         goal_params_path = op.join(params_dir, "goal_params.yaml")
@@ -972,28 +2353,91 @@ class LLMQueryController:
                     "orientations": goal_cfg.get("fixed_target_orientations", []),
                 }
 
-        # 5. Load Prompt Template
-        prompt_file = args.prompt_file
-        if not op.exists(prompt_file):
-            prompt_file = op.join(DAIRLIB_DIR, "examples", "sampling_c3", "model_prompt.txt")
-        if op.exists(prompt_file):
-            with open(prompt_file, "r") as f:
-                self.prompt_template = f.read()
-            print(f"[Config] Loaded prompt template from: {prompt_file}")
+        # 5. Load Prompt Templates (Base and Update)
+        self.prompt_type = getattr(args, "prompt_type", None)
+        if not self.prompt_type:
+            if "jack" in self.demo_name.lower():
+                self.prompt_type = "jacktoy"
+            else:
+                self.prompt_type = "anything"
+        print(f"[Config] Prompt template type: '{self.prompt_type}' (demo: '{self.demo_name}')")
+
+        prompt_base_path = getattr(args, "prompt_base_file", None)
+        if not prompt_base_path or not op.exists(prompt_base_path):
+            if self.prompt_type == "jacktoy":
+                candidates = [
+                    op.join(DAIRLIB_DIR, "examples", "sampling_c3", "jacktoy", "model_prompt_base.txt"),
+                    op.join(DAIRLIB_DIR, "examples", "sampling_c3", "model_prompt_base_jacktoy.txt"),
+                    getattr(args, "prompt_file", None),
+                    op.join(DAIRLIB_DIR, "examples", "sampling_c3", "model_prompt_base.txt"),
+                ]
+            else:
+                candidates = [
+                    op.join(DAIRLIB_DIR, "examples", "sampling_c3", "anything", "model_prompt_base.txt"),
+                    op.join(DAIRLIB_DIR, "examples", "sampling_c3", "model_prompt_base.txt"),
+                    getattr(args, "prompt_file", None),
+                    op.join(DAIRLIB_DIR, "examples", "sampling_c3", "model_prompt.txt"),
+                ]
+            for c in candidates:
+                if c and op.exists(c):
+                    prompt_base_path = c
+                    break
+
+        if prompt_base_path and op.exists(prompt_base_path):
+            with open(prompt_base_path, "r") as f:
+                self.prompt_base_template = f.read()
+            print(f"[Config] Loaded base prompt template from: {prompt_base_path}")
         else:
-            self.prompt_template = DEFAULT_PROMPT_SKELETON
-            print(f"[Config] Using default prompt skeleton.")
+            self.prompt_base_template = DEFAULT_PROMPT_SKELETON
+            print(f"[Config] Using default base prompt skeleton.")
+
+        prompt_update_path = getattr(args, "prompt_update_file", None)
+        if not prompt_update_path or not op.exists(prompt_update_path):
+            if self.prompt_type == "jacktoy":
+                candidates = [
+                    op.join(DAIRLIB_DIR, "examples", "sampling_c3", "jacktoy", "model_prompt_update.txt"),
+                    op.join(DAIRLIB_DIR, "examples", "sampling_c3", "model_prompt_update_jacktoy.txt"),
+                    op.join(DAIRLIB_DIR, "examples", "sampling_c3", "model_prompt_update.txt"),
+                ]
+            else:
+                candidates = [
+                    op.join(DAIRLIB_DIR, "examples", "sampling_c3", "anything", "model_prompt_update.txt"),
+                    op.join(DAIRLIB_DIR, "examples", "sampling_c3", "model_prompt_update.txt"),
+                ]
+            for c in candidates:
+                if c and op.exists(c):
+                    prompt_update_path = c
+                    break
+
+        if prompt_update_path and op.exists(prompt_update_path):
+            with open(prompt_update_path, "r") as f:
+                self.prompt_update_template = f.read()
+            print(f"[Config] Loaded update prompt template from: {prompt_update_path}")
+        else:
+            self.prompt_update_template = self.prompt_base_template
+            print(f"[Config] Using base prompt template for updates.")
+
+        # Context Window Management & Service Tier
+        self.conversation_history = []
+        self.last_response_id = None
+        self.context_token_count = 0
+        self.context_start_session_tokens = 0
+        self.active_context_tokens = 0
+        self.context_limit_tokens = getattr(args, "context_limit_tokens", 250000)
+        self.service_tier = getattr(args, "service_tier", "standard")
+        print(f"[Config] Context limit: {self.context_limit_tokens:,} tokens | Service tier: {self.service_tier}")
 
         # 6. LLM Provider & Model Setup
         self.provider = getattr(args, "provider", "openai").lower()
-        self.reasoning_effort = getattr(args, "reasoning_effort", "medium")
+        self.reasoning_effort = getattr(args, "reasoning_effort", "low")
         if self.provider == "openai":
             self.api_key = resolve_openai_api_key(
                 getattr(args, "api_key", None), getattr(args, "api_key_file", None)
             )
             self.api_base = getattr(args, "api_base", "https://api.openai.com/v1")
-            self.model = args.model if args.model else "gpt-6-luna"
-            print(f"[Config] LLM Provider: OpenAI (model: {self.model}, reasoning_effort: {self.reasoning_effort}, API base: {self.api_base})")
+            raw_model = args.model if args.model else "gpt-6-luna"
+            self.model = normalize_model_name(raw_model)
+            print(f"[Config] LLM Provider: OpenAI (model: {self.model}, service_tier: {self.service_tier}, reasoning_effort: {self.reasoning_effort}, API base: {self.api_base})")
             if self.api_key:
                 masked = self.api_key[:7] + "..." + self.api_key[-4:] if len(self.api_key) > 12 else "***"
                 print(f"[Config] OpenAI API Key: {masked}")
@@ -1017,6 +2461,15 @@ class LLMQueryController:
             rate_hz=args.publish_rate,
         )
 
+        # 7. Token Logger
+        self.token_log_file = getattr(args, "token_log_file", None)
+        if self.token_log_file is None:
+            self.token_log_file = op.join(DAIRLIB_DIR, "examples", "sampling_c3", "llm_tokens.csv")
+        self.token_logger = TokenLogger(self.token_log_file if self.token_log_file else None)
+        self.event_count = 0
+        if self.token_log_file:
+            print(f"[Config] Token Usage Logging to: {self.token_log_file}")
+
         # State storage
         self.lc = lcm.LCM(self.lcm_url) if self.lcm_url else lcm.LCM()
         self.latest_actual_msg = None
@@ -1027,6 +2480,40 @@ class LLMQueryController:
         self._running = False
         self._reposition_trigger_event = threading.Event()
         self.handled_repositioning = False
+
+    def load_sampling_z_height(self):
+        """Loads z_height from sampling_params.yaml, defaulting to 0.002 if missing."""
+        z = 0.002
+        if self.sampling_params_path and op.exists(self.sampling_params_path):
+            try:
+                with open(self.sampling_params_path, "r") as f:
+                    samp_cfg = yaml.safe_load(f)
+                    if samp_cfg and "z_height" in samp_cfg:
+                        z = float(samp_cfg["z_height"])
+            except Exception as e:
+                print(f"[Warning] Error reading {self.sampling_params_path}: {e}")
+        return z
+
+    def load_c3_limits(self):
+        """Loads workspace_limits and robot_radius_limits from sampling_c3plus_options.yaml,
+        applying inward workspace_buffer (default 0.01m = 1cm)."""
+        workspace_limits = None
+        robot_radius_limits = None
+        if self.c3plus_options_path and op.exists(self.c3plus_options_path):
+            try:
+                with open(self.c3plus_options_path, "r") as f:
+                    cfg = yaml.safe_load(f)
+                    if cfg:
+                        workspace_limits = cfg.get("workspace_limits", None)
+                        robot_radius_limits = cfg.get("robot_radius_limits", None)
+            except Exception as e:
+                print(f"[Warning] Error reading limits from {self.c3plus_options_path}: {e}")
+        buffer = getattr(self, "workspace_buffer", 0.01)
+        if buffer:
+            workspace_limits, robot_radius_limits = apply_limits_buffer(
+                workspace_limits, robot_radius_limits, buffer=buffer
+            )
+        return workspace_limits, robot_radius_limits
 
     def _on_debug(self, channel, data):
         msg = dairlib.lcmt_sampling_c3_debug.decode(data)
@@ -1058,9 +2545,31 @@ class LLMQueryController:
         with self._lock:
             self.latest_final_target_msg = msg
 
-    def build_prompt(self, actual_parsed, final_parsed):
+    def reset_context(self, reason=""):
+        """Resets the conversation context window and token count."""
+        with self._lock:
+            if reason:
+                print("\n" + "=" * 60)
+                print(f"[Context Reset] {reason}. Resetting conversation context window.")
+                print("=" * 60 + "\n")
+            else:
+                print("\n[Context Reset] Resetting conversation context window.\n")
+            self.conversation_history = []
+            self.last_response_id = None
+            self.context_token_count = 0
+            self.active_context_tokens = 0
+            if hasattr(self, "token_logger") and self.token_logger:
+                self.context_start_session_tokens = self.token_logger.session_total_tokens
+
+    def build_prompt(self, template_or_actual, actual_or_final=None, final_parsed=None):
         """Populates the prompt template with current object poses and final goals."""
-        prompt = self.prompt_template
+        if isinstance(template_or_actual, str):
+            prompt = template_or_actual
+            actual_parsed = actual_or_final
+        else:
+            prompt = self.prompt_base_template
+            actual_parsed = template_or_actual
+            final_parsed = actual_or_final
 
         # Populate object names and poses
         for i in range(self.num_objects):
@@ -1103,6 +2612,46 @@ class LLMQueryController:
                 f"{{object {i} final position goal}}",
                 f"[{p_goal[0]:.4f}, {p_goal[1]:.4f}, {p_goal[2]:.4f}]"
             )
+
+        # Populate Jacktoy-specific placeholders
+        jack_objs = actual_parsed.get("objects", []) if actual_parsed else []
+        if len(jack_objs) > 0:
+            q_jack_act = jack_objs[0]["quaternion_wxyz"]
+            p_jack_act = jack_objs[0]["position_xyz"]
+        else:
+            q_jack_act = [1.0, 0.0, 0.0, 0.0]
+            p_jack_act = [0.4, 0.3, 0.03]
+
+        if final_parsed and len(final_parsed.get("objects", [])) > 0:
+            q_jack_goal = final_parsed["objects"][0]["quaternion_wxyz"]
+            p_jack_goal = final_parsed["objects"][0]["position_xyz"]
+        elif self.fallback_goals and len(self.fallback_goals.get("positions", [])) > 0:
+            p_jack_goal = self.fallback_goals["positions"][0]
+            q_jack_goal = self.fallback_goals["orientations"][0] if len(self.fallback_goals.get("orientations", [])) > 0 else [1.0, 0.0, 0.0, 0.0]
+        else:
+            q_jack_goal = [1.0, 0.0, 0.0, 0.0]
+            p_jack_goal = [0.45, 0.2, 0.032]
+
+        prompt = prompt.replace(
+            "{jack orientation}",
+            f"[{q_jack_act[0]:.4f}, {q_jack_act[1]:.4f}, {q_jack_act[2]:.4f}, {q_jack_act[3]:.4f}]"
+        )
+        prompt = prompt.replace(
+            "{jack position}",
+            f"[{p_jack_act[0]:.4f}, {p_jack_act[1]:.4f}, {p_jack_act[2]:.4f}]"
+        )
+        prompt = prompt.replace(
+            "{jack final orientation goal}",
+            f"[{q_jack_goal[0]:.4f}, {q_jack_goal[1]:.4f}, {q_jack_goal[2]:.4f}, {q_jack_goal[3]:.4f}]"
+        )
+        prompt = prompt.replace(
+            "{jack final position goal}",
+            f"[{p_jack_goal[0]:.4f}, {p_jack_goal[1]:.4f}, {p_jack_goal[2]:.4f}]"
+        )
+        prompt = prompt.replace(
+            "jack final position goal}",
+            f"[{p_jack_goal[0]:.4f}, {p_jack_goal[1]:.4f}, {p_jack_goal[2]:.4f}]"
+        )
 
         return prompt
 
@@ -1153,15 +2702,36 @@ class LLMQueryController:
         else:
             print("[Query] Final target channel message not yet received; using fallback configuration.")
 
-        # 3. Construct prompt & object files context
+        # 3. Context Window Management: check context limits & pick prompt template
+        if hasattr(self, "token_logger") and self.token_logger:
+            self.context_token_count = self.token_logger.session_total_tokens - self.context_start_session_tokens
+
+        if self.context_token_count >= self.context_limit_tokens or self.active_context_tokens >= self.context_limit_tokens:
+            self.reset_context(
+                f"Context accumulated {self.context_token_count:,} tokens (>= {self.context_limit_tokens:,} limit)"
+            )
+
+        is_first_prompt = (len(self.conversation_history) == 0 and self.last_response_id is None)
+        selected_template = self.prompt_base_template if is_first_prompt else self.prompt_update_template
+        prompt_type = "model_prompt_base" if is_first_prompt else "model_prompt_update"
+        is_base = (prompt_type == "model_prompt_base")
+        resp_chain_str = f", previous_response_id: {self.last_response_id[:16]}..." if self.last_response_id else ", initial prompt"
+        print(f"[Context] Repositioning event #{self.event_count + 1}: prompt type = {prompt_type} "
+              f"(active history: {len(self.conversation_history)} msgs, current context tokens: {self.context_token_count:,}{resp_chain_str}, "
+              f"OBJ files: {'included in context' if is_base else 'retained in context (not re-sent)'})")
+
+        self.event_count += 1
         t_prompt_build_start = time.time()
-        context_str = format_object_files_context_str(self.object_contexts)
-        task_prompt = self.build_prompt(actual_parsed, final_parsed)
+        context_str = format_object_files_context_str(self.object_contexts, include_obj=is_base)
+        task_prompt = self.build_prompt(selected_template, actual_parsed, final_parsed)
         t_prompt_build = time.time() - t_prompt_build_start
 
-        # 4. Query LLM with reprompting
+        # 4. Query LLM with reprompting and context retention
         t_query_start = time.time()
         max_tokens = getattr(self.args, "max_tokens", 4096)
+        # Reload limits and z_height dynamically so updates in parameter YAMLs take effect immediately
+        self.workspace_limits, self.robot_radius_limits = self.load_c3_limits()
+        self.z_height = self.load_sampling_z_height()
         if self.provider == "openai":
             if not self.api_key:
                 self.api_key = resolve_openai_api_key(
@@ -1175,11 +2745,24 @@ class LLMQueryController:
                 model=self.model,
                 system_context=context_str,
                 user_prompt=task_prompt,
+                conversation_history=self.conversation_history,
+                last_response_id=self.last_response_id,
+                service_tier=self.service_tier,
                 api_base=self.api_base,
                 num_objects=self.num_objects,
                 max_reprompts=self.args.max_reprompts,
                 max_tokens=max_tokens,
                 reasoning_effort=self.reasoning_effort,
+                event_idx=self.event_count,
+                token_logger=self.token_logger,
+                workspace_limits=self.workspace_limits,
+                robot_radius_limits=self.robot_radius_limits,
+                z_height=self.z_height,
+                include_obj=is_base,
+                object_poses=actual_parsed.get("objects", []),
+                object_meshes=self.object_meshes,
+                min_sample_clearance=self.min_sample_clearance,
+                prompt_type=self.prompt_type,
             )
         else:
             parsed_llm = query_ollama_with_reprompt(
@@ -1187,31 +2770,76 @@ class LLMQueryController:
                 model=self.model,
                 system_context=context_str,
                 user_prompt=task_prompt,
+                conversation_history=self.conversation_history,
                 num_objects=self.num_objects,
                 max_reprompts=self.args.max_reprompts,
                 num_ctx=self.args.num_ctx,
                 num_gpu=getattr(self.args, "num_gpu", None),
                 max_tokens=max_tokens,
+                event_idx=self.event_count,
+                token_logger=self.token_logger,
+                workspace_limits=self.workspace_limits,
+                robot_radius_limits=self.robot_radius_limits,
+                z_height=self.z_height,
+                include_obj=is_base,
+                object_poses=actual_parsed.get("objects", []),
+                object_meshes=self.object_meshes,
+                min_sample_clearance=self.min_sample_clearance,
+                prompt_type=self.prompt_type,
             )
         t_query = time.time() - t_query_start
 
         if parsed_llm is None:
             print("[Error] Failed to obtain valid format from LLM.")
+            if hasattr(self, "token_logger") and self.token_logger:
+                self.context_token_count = self.token_logger.session_total_tokens - self.context_start_session_tokens
             return
 
+        # Update conversation context history, last response ID, and context token count
+        self.conversation_history = parsed_llm.get("updated_history", self.conversation_history)
+        self.last_response_id = parsed_llm.get("response_id", self.last_response_id)
+
+        # Track cumulative tokens in current context and active prompt tokens
+        if hasattr(self, "token_logger") and self.token_logger:
+            self.context_token_count = self.token_logger.session_total_tokens - self.context_start_session_tokens
+        else:
+            self.context_token_count += parsed_llm.get("call_total_tokens", parsed_llm.get("context_tokens", 0))
+
+        usage = parsed_llm.get("token_usage", {})
+        self.active_context_tokens = usage.get("prompt_tokens", parsed_llm.get("context_tokens", 0))
+
+        print(f"[Context] Updated context window: {len(self.conversation_history)} messages, "
+              f"active prompt: {self.active_context_tokens:,} tokens | "
+              f"accumulated in context: {self.context_token_count:,} tokens (limit: {self.context_limit_tokens:,})")
+
+        # Check if context window has reached or exceeded token limit
+        if self.context_token_count >= self.context_limit_tokens or self.active_context_tokens >= self.context_limit_tokens:
+            self.reset_context(
+                f"Context accumulated {self.context_token_count:,} tokens (>= {self.context_limit_tokens:,} limit)"
+            )
+
         sample_xy = parsed_llm["sample_xy"]
+        sample_z = parsed_llm.get("sample_z")
         objects_pos = parsed_llm["objects_pos"]
         objects_quat = parsed_llm["objects_quat"]
 
         # 5. Build LCM messages matching publish_llm_subgoal_and_sample.py
-        # The z coordinate of the sample matches sampling_params.yaml's z_height
-        sample_3d = [sample_xy[0], sample_xy[1], self.z_height]
+        # For jacktoy, use model-returned z (do not fall back to z_height); for anything, use self.z_height if z not returned
+        if self.prompt_type == "jacktoy":
+            if sample_z is None:
+                raise ValueError("Jacktoy requires a 3D sample location [x, y, z] returned by the model")
+            sample_3d = [sample_xy[0], sample_xy[1], sample_z]
+            z_source = f"model-returned z={sample_z:.4f}"
+        else:
+            sample_3d = [sample_xy[0], sample_xy[1], sample_z if sample_z is not None else self.z_height]
+            z_source = f"model-returned z={sample_z:.4f}" if sample_z is not None else f"sampling_params.z_height={self.z_height:.4f}"
+
         sample_msg = create_sample_message(sample_3d)
         subgoal_msg = create_subgoal_message(objects_pos=objects_pos, objects_quat=objects_quat)
 
         print("\n" + "=" * 50)
         print("[Query] Generated LCM Messages:")
-        print(f"  Sample Target [x, y, z]: {sample_msg.state}")
+        print(f"  Sample Target [x, y, z]: {sample_msg.state} ({z_source})")
         print(f"  Subgoal EE Pos [x, y, z]: {subgoal_msg.state[0:3]}")
         for i in range(len(objects_pos)):
             q = subgoal_msg.state[3 + 7*i : 3 + 7*i + 4]
@@ -1223,7 +2851,12 @@ class LLMQueryController:
         self.broadcaster.start_broadcasting(sample_msg, subgoal_msg)
 
         t_event_total = time.time() - t_event_start
-        print(f"[Timing] Repositioning event complete in {t_event_total:.2f}s (Prompt query: {t_query:.2f}s, Prompt build: {t_prompt_build:.3f}s)")
+        print(f"[Timing] Repositioning event #{self.event_count} complete in {t_event_total:.2f}s (Prompt query: {t_query:.2f}s, Prompt build: {t_prompt_build:.3f}s)")
+        session_cost_str = f" (${self.token_logger.session_cost_usd:.4f})" if self.token_logger.session_cost_usd > 0 else ""
+        cached_summary = f" [{self.token_logger.session_cached_tokens:,} cached]" if self.token_logger.session_cached_tokens > 0 else ""
+        print(f"[Token Summary] Cumulative Session Tokens: {self.token_logger.session_total_tokens:,}{session_cost_str} "
+              f"({self.token_logger.session_prompt_tokens:,} prompt{cached_summary}, {self.token_logger.session_completion_tokens:,} completion) "
+              f"across {self.token_logger.query_count} query attempt(s)\n")
 
     def run(self):
         """Continuously monitors LCM traffic and reacts to repositioning triggers."""
@@ -1267,7 +2900,7 @@ class LLMQueryController:
 # CLI Entrypoint
 # ==============================================================================
 
-def main():
+def main(controller_cls=LLMQueryController, configure_parser=None):
     parser = argparse.ArgumentParser(
         description="Query LLM (OpenAI API or Ollama) to guide LLM_c3_controller in repositioning mode."
     )
@@ -1300,14 +2933,14 @@ def main():
         "--model",
         type=str,
         default=None,
-        help="LLM model name (default: 'gpt-6-luna' for openai, 'deepseek-r1:32b' for ollama)",
+        help="LLM model name (e.g. 'gpt-6.1-sol', 'gpt-6-sol', 'gpt-6-luna' for openai, 'deepseek-r1:32b' for ollama)",
     )
     parser.add_argument(
         "--reasoning-effort", "--reasoning_effort",
         type=str,
-        default="medium",
+        default="low",
         choices=["none", "low", "medium", "high", "xhigh", "max"],
-        help="Reasoning effort for OpenAI reasoning models (default: medium)",
+        help="Reasoning effort for OpenAI reasoning models (default: low)",
     )
     parser.add_argument(
         "--demo-name", "--demo_name",
@@ -1328,10 +2961,42 @@ def main():
         help="Ollama server URL (default: http://localhost:11434)",
     )
     parser.add_argument(
+        "--prompt-type", "--prompt_type",
+        type=str,
+        default=None,
+        choices=["anything", "jacktoy"],
+        help="Prompt template type: 'anything' (planar multi-object) or 'jacktoy' (3D tumbling jack). If not specified, inferred from --demo-name (default: anything)",
+    )
+    parser.add_argument(
+        "--prompt-base-file", "--prompt_base_file",
+        type=str,
+        default=None,
+        help="Path to initial/base prompt template file (default: resolved based on --prompt-type / --demo-name)",
+    )
+    parser.add_argument(
+        "--prompt-update-file", "--prompt_update_file",
+        type=str,
+        default=None,
+        help="Path to subsequent update prompt template file (default: resolved based on --prompt-type / --demo-name)",
+    )
+    parser.add_argument(
         "--prompt-file",
         type=str,
-        default=op.join(DAIRLIB_DIR, "examples", "sampling_c3", "model_prompt.txt"),
-        help="Path to prompt template file (default: examples/sampling_c3/model_prompt.txt)",
+        default=None,
+        help="Path to prompt template file (fallback/legacy; default: model_prompt_base.txt)",
+    )
+    parser.add_argument(
+        "--context-limit-tokens", "--context_limit_tokens",
+        type=int,
+        default=250000,
+        help="Context window token limit before resetting conversation context (default: 250000)",
+    )
+    parser.add_argument(
+        "--service-tier", "--service_tier",
+        type=str,
+        default="default",
+        choices=["fast", "priority", "standard", "auto", "default", "flex"],
+        help="OpenAI API service tier: 'standard' (default, standard pricing), 'fast' (low-latency 2x pricing), 'default', 'auto', 'flex', or 'priority'",
     )
     parser.add_argument(
         "--publish-rate",
@@ -1354,13 +3019,13 @@ def main():
     parser.add_argument(
         "--max-obj-lines",
         type=int,
-        default=50,
+        default=100,
         help="Maximum unique vertices of OBJ geometry to include in context to minimize tokens (default: 50)",
     )
     parser.add_argument(
         "--max-tokens",
         type=int,
-        default=4096,
+        default=8192,
         help="Maximum generation/completion tokens for LLM response, allowing ample room for reasoning (default: 4096; use -1 for unlimited)",
     )
     parser.add_argument(
@@ -1368,6 +3033,36 @@ def main():
         type=int,
         default=5,
         help="Maximum reprompt attempts if output format doesn't match (default: 5)",
+    )
+    parser.add_argument(
+        "--token-log-file",
+        type=str,
+        default=op.join(DAIRLIB_DIR, "examples", "sampling_c3", "llm_tokens.csv"),
+        help="Path to CSV file to log per-prompt token usage (default: examples/sampling_c3/llm_tokens.csv; pass '' to disable file logging)",
+    )
+    parser.add_argument(
+        "--sampling-params-file",
+        type=str,
+        default=None,
+        help="Path to sampling_params.yaml to read z_height (default: examples/sampling_c3/<demo_name>/parameters/sampling_params.yaml)",
+    )
+    parser.add_argument(
+        "--c3plus-options-file", "--c3-options-file",
+        type=str,
+        default=None,
+        help="Path to sampling_c3plus_options.yaml or sampling_c3_options.yaml to read workspace and radius limits (default: examples/sampling_c3/<demo_name>/parameters/sampling_c3plus_options.yaml)",
+    )
+    parser.add_argument(
+        "--workspace-buffer", "--workspace_buffer",
+        type=float,
+        default=0.01,
+        help="Inward safety buffer in meters applied to workspace and radius limits (default: 0.01 = 1cm)",
+    )
+    parser.add_argument(
+        "--min-sample-clearance", "--min_sample_clearance",
+        type=float,
+        default=0.03,
+        help="Minimum clearance in meters between end-effector sample and any object face (default: 0.03 = 30mm)",
     )
     parser.add_argument(
         "--hardware",
@@ -1380,9 +3075,12 @@ def main():
     parser.add_argument("--sample-channel", type=str, default=None, help="Override sample channel")
     parser.add_argument("--subgoal-channel", type=str, default=None, help="Override subgoal channel")
 
+    if configure_parser is not None:
+        configure_parser(parser)
+
     args = parser.parse_args()
 
-    controller = LLMQueryController(args)
+    controller = controller_cls(args)
     controller.run()
 
 

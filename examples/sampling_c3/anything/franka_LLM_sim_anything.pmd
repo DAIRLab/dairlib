@@ -30,6 +30,10 @@ group "operator" {
         exec = "python3 examples/sampling_c3/query_LLM.py";
         host = "localhost";
     }
+    cmd "query_LLM_vision" {
+        exec = "python3 examples/sampling_c3/query_LLM_vision.py";
+        host = "localhost";
+    }
     cmd "generate_files" {
         exec = "python3 examples/sampling_c3/sampling_generation/full_script.py";
         host = "localhost";
@@ -94,7 +98,6 @@ script "start_experiment_no_logs"{
     wait ms 1000;
     restart cmd "franka_sim";
     restart cmd "franka_osc";
-    restart cmd "visualizer";
     wait ms 50;
     restart cmd "LLM_c3";
 }

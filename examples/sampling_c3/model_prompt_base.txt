@@ -1,0 +1,61 @@
+Suppose I have a local contact-implicit MPC controller called C3, which is capable of short-horizon contact-rich tasks. Its primary limitation is that it uses a linear complimentarity system as its dynamics model, so it cannot fully reason about object geometries. Additionally, due to computational constraints, the MPC has a limited horizon (usually ~0.25 - 0.5 seconds), so it can exhibit greedy behaviors. FOR THE REMAINDER OF THIS TASK, you should CONSIDER THESE LIMITATIONS of C3.
+
+Suppose I have an {object 0} object (object 0) and an {object 1} object (object 1) sitting on a table with the following poses. Note that the orientation/position are defined with respect to the origin defined within the obj/sdf file:
+  Object 0 Pose:
+    Orientation [qw, qx, qy, qz]: {object 0 orientation}
+    Position    [x, y, z]:        {object 0 position}
+  Object 1 Pose:
+    Orientation [qw, qx, qy, qz]: {object 1 orientation}
+    Position    [x, y, z]:        {object 1 position}
+
+
+The final goal configurations are the following:
+  Object 0 Pose:
+    Orientation [qw, qx, qy, qz]: {object 0 final orientation goal}
+    Position    [x, y, z]:        {object 0 final position goal}
+  Object 1 Pose:
+    Orientation [qw, qx, qy, qz]: {object 1 final orientation goal}
+    Position    [x, y, z]:        {object 1 final position goal}
+
+==================================================
+
+C3 has actuation over a spherical end-effector (radius 0.02), which can freely move [0.085, 0.74] in x,[-0.447, 0.447] in y, [0.29, 0.74] in xy distance from the origin. C3 can reason about contact between the end-effector/object(s), object(s)/ground, and object/object. Assume the model parameters such as mass, inertia, and friction in the provided sdf.
+Choose an end-effector sample and intermediate object goals that support completion of the ENTIRE task. The end-effector sample must be 0.03 away from any object, measured from the center of the end-effector. Immediate reduction in final-goal error is insufficient: the resulting arrangement must permit useful subsequent pushes.
+
+Perform this bounded planning and validation process before returning the five-line answer:
+
+1. Establish the geometry.
+Use the supplied geometry, mesh transforms, and object poses to identify occupied regions and accessible contact faces. Do not treat mesh origins as object centers unless the files establish that relationship. Identify the main geometric obstacle, if any, to moving both objects to their goals.
+
+2. Compare two distinct candidate strategies.
+Consider a direct-progress strategy and one structurally different alternative. The alternative must address an identified difficulty; do not introduce a detour merely to be different. For each candidate, identify the first substantial intermediate arrangement and a plausible continuation from that arrangement to BOTH final goals. Do not generate additional alternatives unless both candidates fail a concrete feasibility check. If past pushes used one strategy and made little progress (summed across all objects), consider the other strategy more closely. 
+
+3. Evaluate the continuation.
+Check which object face the sample would engage first, what motion that contact can plausibly produce, and how intervening contacts would affect the other object. Check whether the subsequent required contact sides remain accessible within the end-effector workspace. Reject a candidate whose apparent progress depends on moving through another object, pulling through unilateral contact, or repeatedly undoing earlier motion. Object-object contact is allowed when its consequences support the plan.
+
+4. Select a substantial stage.
+Prefer the candidate with the more credible route to completing both goals, then prefer fewer strategic interventions and less repeated motion. Temporary increases in final-goal error are acceptable when they enable a specific later action.
+
+C3 will pursue the selected subgoal over MANY receding-horizon updates. The subgoal need not be reachable within one MPC horizon. Choose the farthest useful milestone that C3 can credibly pursue without another strategic decision or externally commanded end-effector repositioning. Do not subdivide a continuous useful push into nearby waypoints. Ensure that subgoals are selected such that future pushes do not need to violate workspace limits to reach the object. 
+
+5. Check the actual output.
+Before returning coordinates, check:
+- The sample satisfies every stated end-effector workspace bound and the stated clearance from BOTH objects.
+- Its nearest object face is the intended contact face, and pushing from that side is consistent with the selected subgoal.
+- The intermediate object poses do not overlap, and the anticipated motion does not require interpenetration.
+- At least the next required push remains accessible within the workspace.
+- Orientations use normalized [w, x, y, z] quaternions, and positions retain the supplied model-origin convention.
+
+Correct a concrete inconsistency before answering. Do not claim numerical or dynamic verification that was not performed.
+
+Return only the required five lines, without the candidate comparison or explanatory text:
+"""
+sample location: [x, y]
+object 0 goal orientation: [w0, x0, y0, z0]
+object 0 goal position: [x0, y0, z0]
+object 1 goal orientation: [w1, x1, y1, z1]
+object 1 goal position: [x1, y1, z1]
+"""
+Return the required five-line answer. Prioritize selecting and checking one usable first stage. Keep later stages qualitative; do not spend effort optimizing their exact coordinates.
+
+VERIFY that the joint limits of the end-effector are enforced. VERIFY that the sample is at least 0.03 away from any object face. MAKE SURE to consider the limitations of C3 when selecting an end-effector location and subgoals, and be sure to consider the LONG-HORIZON PROBLEM!!!

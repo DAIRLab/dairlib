@@ -23,6 +23,7 @@
 #include "examples/sampling_c3/parameter_headers/reposition_params.h"
 #include "examples/sampling_c3/parameter_headers/sampling_c3_controller_params.h"
 #include "examples/sampling_c3/parameter_headers/sampling_c3_options.h"
+#include "examples/sampling_c3/parameter_headers/sampling_params.h"
 #include "lcm/lcm_trajectory.h"
 #include "systems/framework/timestamped_vector.h"
 
@@ -256,6 +257,7 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
   const SamplingC3RepositionParams reposition_params_;
   const SamplingC3ProgressParams progress_params_;
   const SamplingC3GoalParams goal_params_;
+  const SamplingParams sampling_params_;
   drake::solvers::SolverOptions solver_options_ =
       drake::yaml::LoadYamlFile<c3::SolverOptionsFromYaml>(
           "solvers/osqp_options_default.yaml")
@@ -329,7 +331,7 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
   mutable int detected_goal_changes_ = -1;
   mutable bool achieved_fixed_goal_ = false;
 
-  mutable bool is_doing_c3_ = true;
+  mutable bool is_doing_c3_ = false;
   mutable bool prev_is_doing_c3_ = false;
   mutable bool finished_reposition_flag_ = false;
   mutable bool crossed_cost_switching_threshold_ = false;

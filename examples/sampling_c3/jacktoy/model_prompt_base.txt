@@ -1,0 +1,96 @@
+Suppose I have a local contact-implicit MPC controller called C3, which is capable of short-horizon contact-rich tasks. Its primary limitation is that it uses a linear complimentarity system as its dynamics model, so it cannot fully reason about object geometries. Additionally, due to computational constraints, the MPC has a limited horizon (usually ~0.25 - 0.5 seconds), so it can exhibit greedy behaviors. FOR THE REMAINDER OF THIS TASK, you should CONSIDER THESE LIMITATIONS of C3.
+
+Suppose I have a jacktoy object (jack.sdf) with pose:
+Orientation [qw, qx, qy, qz]: {jack orientation}
+Position    [x, y, z]:        {jack position}
+
+The final goal configuration is:
+    Orientation [qw, qx, qy, qz]: {jack final orientation goal}
+    Position    [x, y, z]:        {jack final position goal}
+
+END-EFFECTOR CONSTRAINTS
+C3 has actuation over a spherical end-effector (radius 0.02), which can freely move in xyz subject to
+- 0.16 <= x <= 0.74
+- −0.59 <= y <= 0.59
+- 0.29 <= sqrt(x²+y²) <= 0.74
+- 0.006 <= z <= 0.5
+C3 can reason about contact between the end-effector/object(s), object(s)/ground, and object/object. Assume the model parameters such as mass, inertia, and friction in the provided sdf.
+Choose an end-effector sample and intermediate object goals that support completion of the ENTIRE task. The end-effector sample must be 0.03 away from any object, measured from the center of the end-effector. Immediate reduction in final-goal error is insufficient: the resulting arrangement must permit useful subsequent pushes.
+
+The initial sample center must be at least 0.03 m from every jack collision surface. This is CENTER-to-surface clearance, corresponding to at least 0.01 m separation between the sphere and jack. It applies to the initial sample; actual pushing requires sphere–jack contact.
+
+GEOMETRY FACTS
+The supplied jack contains three rigidly connected capsules with coincident centers, approximately along the body x, y, and z axes. Each capsule has radius 0.025 m and a centerline segment of length 0.125 m. Use the actual SDF transforms for calculations. The model origin is the combined center of mass; total modeled mass is 0.156 kg.
+
+Treat the jack as the union of these capsules, not a box, a sphere, or a planar cross. Its three-dimensional concavities and rounded tips matter. Do not replace curved surfaces with imaginary flat contact faces.
+
+For capsule i with world centerline endpoints A_i and B_i, sample clearance is:
+  distance(sample, segment[A_i,B_i]) − 0.025.
+Require this to be at least 0.03 for EVERY capsule.
+
+For orientation R and body-frame capsule centerline endpoints v_j, the lowest nonpenetrating model-origin height on the horizontal table is:
+  z_rest(R) = table height + 0.025 − min_j (R v_j)_z.
+This establishes ground contact, not static stability.
+
+BOUNDED PLANNING PROCESS
+Perform the following checks internally. Return only the requested result.
+
+1. Determine the current support and required support change.
+Identify the lowest capsule surfaces, their ground contact locations, and the support region formed by those contacts. Locate the center-of-mass projection relative to that region.
+
+Determine whether the requested orientation requires changing the ground-supporting arms. Preserve the specified body orientation: geometric symmetry does not make differently labeled arm orientations equivalent unless explicitly authorized.
+
+2. Compare exactly two useful strategies.
+A. Direct progress using the current support arrangement and an accessible contact.
+B. A structurally different strategy that addresses a specific obstacle—for example, changing the tipping direction, using a different arm for leverage, or moving into an interior workspace region before toppling.
+
+For each strategy, identify one substantial first stage and a qualitative continuation to the final orientation AND position. Do not optimize later-stage coordinates. Generate further alternatives only if both strategies fail a concrete check.
+
+3. For any toppling stage, establish the mechanism.
+Identify:
+- Which ground contacts unload and which initially carry the load.
+- The initial tipping edge or instantaneous rolling axis.
+- The accessible arm surface the end-effector engages first.
+- A compressive push direction that produces torque in the required tipping direction.
+- The support arrangement expected after the transition.
+
+Evaluate the end-effector moment and gravity moment about the intended tipping axis, not only about the center of mass. A large lever arm alone is insufficient: the proposed force must be achievable by unilateral contact and the available friction.
+
+Check whether the jack would slide before the required tipping moment develops. For an approximately horizontal push with a stationary support edge, use F_tip ≈ mg d/h as a screening estimate, where d is the horizontal center-of-mass distance inside that edge and h is the force application height above it. Compare against available force and the approximate sliding threshold. For other force directions, account for their effect on normal load and torque.
+
+Use actual contact-pair friction if available. The SDF specifies dynamic friction 0.3 on the jack; do not invent static friction or assume unspecified ground/end-effector properties.
+
+Rounded ground contacts migrate during rolling. Do not assume the jack rotates around one permanently fixed point. Reject a mechanism requiring pulling, adhesion, passage through another arm, or unsupported suspension.
+
+4. Choose a stage C3 can actually pursue.
+Prefer one continuous useful push through a single support transition when the same contact remains effective. Do not subdivide such a push into arbitrary small orientation increments.
+
+Explicitly account for the center of mass rising before it passes the gravitational barrier. Compute intermediate heights from geometry; do not hold z fixed while changing orientation. Rising while maintaining ground support is permissible.
+
+Choose a milestone beyond the barrier only if the selected end-effector contact can credibly carry the jack through it. Prefer the resulting stable supported arrangement when reachable without externally commanded repositioning.
+
+If the contact must change before crossing the barrier, end the stage at a mechanically meaningful supported or controllably held configuration where the next contact is accessible. Do not target an unsupported intermediate tilt or exact unstable balance.
+
+Reject a distant goal if C3 would first need a qualitatively different maneuver that the chosen sample and subgoal do not encourage. If prior attempts mostly translated the jack, slipped off, or stalled at the same tilt, change the contact height, arm, push direction, or staging location; do not repeat the same mechanism with a slightly different quaternion.
+
+5. Check continuation and the actual output.
+Check the selected sample, its approach to contact, and the anticipated pushing motion against every workspace bound and sphere–table clearance. Check the entire sphere against all jack arms, including unintended contacts.
+
+Ensure the nearest jack surface at the sample is the intended surface and that pushing from it is consistent with the subgoal.
+
+Check that the intermediate jack pose is nonpenetrating and mechanically supportable. Couple its position and orientation to the anticipated rolling/toppling motion; do not independently assign them.
+
+Ensure the contact side needed for at least the next stage remains accessible within the workspace. Avoid reaching a pose that leaves the required next push outside the radial, Cartesian, or vertical bounds.
+
+Normalize all output quaternions and preserve the SDF model-origin convention. Distinguish geometric/mechanical screening from simulated dynamic verification; do not claim verification you did not perform.
+
+OUTPUT
+Return exactly these three lines:
+"""
+sample location: [x, y, z]
+jack goal orientation: [w, x, y, z]
+jack goal position: [x, y, z]
+"""
+Return the required three-line answer. Prioritize selecting and checking one usable first stage. Keep later stages qualitative; do not spend effort optimizing their exact coordinates.
+
+VERIFY that the joint limits of the end-effector are enforced. VERIFY that the sample is at least 0.03 away from any object face. MAKE SURE to consider the limitations of C3 when selecting an end-effector location and subgoals, and be sure to consider the LONG-HORIZON PROBLEM!!!

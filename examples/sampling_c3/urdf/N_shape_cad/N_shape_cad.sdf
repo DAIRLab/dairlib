@@ -7,12 +7,12 @@
         <pose>0 0 0 0 0 0</pose>
         <mass>0.05</mass>
         <inertia>
-          <ixx>8.2026326e-05</ixx>
-          <iyy>9.2846718e-05</iyy>
-          <izz>0.00017153971</izz>
-          <ixy>1.3905144e-05</ixy>
-          <ixz>2.0038422e-23</ixz>
-          <iyz>5.5889772e-23</iyz>
+          <ixx>8.8250291e-05</ixx>
+          <iyy>9.9103985e-05</iyy>
+          <izz>0.00017402094</izz>
+          <ixy>5.5803155e-06</ixy>
+          <ixz>1.7482644e-22</ixz>
+          <iyz>1.7482644e-22</iyz>
         </inertia>
       </inertial>
       <visual name="convex_0">

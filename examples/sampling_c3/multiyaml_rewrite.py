@@ -121,6 +121,7 @@ def process_obj(
     samp_c3_options_yaml_path: str,
     index: int,
     force_recreate_sdf: bool = False,
+    volume_shrinkage: float = 1.0,
 ):
     print(f"\nProcessing object: {base_name}")
     output_dir = os.path.join(urdf_dir, base_name)
@@ -152,7 +153,7 @@ def process_obj(
     obj_file = os.path.join(output_dir, f"{base_name}.obj")
 
     # Generate SDFs
-    obj_to_drake_sdf(obj_file, output_dir, j=index)
+    obj_to_drake_sdf(obj_file, output_dir, j=index, volume_shrinkage=volume_shrinkage)
     make_sdf(obj_file, controller_sdf_path)
 
     # Get min/max z-heights
@@ -162,7 +163,7 @@ def process_obj(
     print(f"✅ Finished processing {base_name}\n")
 
 
-def set_object_paths(index, base_name, output_dir, controller_yaml, vis_yaml, sim_yaml):
+def set_object_paths(index, base_name, output_dir, controller_yaml, vis_yaml, sim_yaml=None):
 
     controller_sdf_path = os.path.join(output_dir, f"{base_name}_controller.sdf")
     combined_sdf_path = os.path.join(output_dir, f"{base_name}.sdf")
@@ -174,7 +175,8 @@ def set_object_paths(index, base_name, output_dir, controller_yaml, vis_yaml, si
 
     vis_yaml["object_vis_models"][index] = combined_sdf_path
 
-    sim_yaml["object_models"][index] = combined_sdf_path
+    if sim_yaml is not None and "object_models" in sim_yaml:
+        sim_yaml["object_models"][index] = combined_sdf_path
 
 
 def build_mu_per_pair_type(num_objects: int, include_walls: int) -> list:
@@ -473,7 +475,126 @@ def update_progress_params(progress_yaml: dict):
     )
 
 
-def main(force_recreate_sdf: bool = False):
+NUM_WORDS = {
+    1: "one", 2: "two", 3: "three", 4: "four", 5: "five",
+    6: "six", 7: "seven", 8: "eight", 9: "nine", 10: "ten",
+    11: "eleven", 12: "twelve", 13: "thirteen", 14: "fourteen",
+    15: "fifteen", 16: "sixteen", 17: "seventeen", 18: "eighteen",
+    19: "nineteen", 20: "twenty", 21: "twenty-one", 23: "twenty-three",
+    25: "twenty-five", 27: "twenty-seven", 29: "twenty-nine",
+    31: "thirty-one", 33: "thirty-three", 35: "thirty-five",
+    37: "thirty-seven", 39: "thirty-nine", 41: "forty-one",
+}
+
+
+def update_prompt_text(text: str, num_objects: int) -> str:
+    """Updates prompt template text for the specified number of objects.
+
+    Clones the object pose definitions, final goal configurations,
+    output format template, and updates the expected line counts.
+    """
+    if num_objects == 1:
+        obj_intro = (
+            "Suppose I have an {object 0} object (object 0) sitting on a table with "
+            "the following pose. Note that the orientation/position are defined with "
+            "respect to the origin defined within the obj/sdf file:"
+        )
+        goal_intro = "The final goal configuration is the following:"
+    elif num_objects == 2:
+        obj_intro = (
+            "Suppose I have an {object 0} object (object 0) and an {object 1} object "
+            "(object 1) sitting on a table with the following poses. Note that the "
+            "orientation/position are defined with respect to the origin defined within "
+            "the obj/sdf file:"
+        )
+        goal_intro = "The final goal configurations are the following:"
+    else:
+        names_str = ", ".join(f"an {{object {i}}} object (object {i})" for i in range(num_objects - 1))
+        names_str += f", and an {{object {num_objects - 1}}} object (object {num_objects - 1})"
+        obj_intro = (
+            f"Suppose I have {names_str} sitting on a table with the following poses. "
+            f"Note that the orientation/position are defined with respect to the origin "
+            f"defined within the obj/sdf file:"
+        )
+        goal_intro = "The final goal configurations are the following:"
+
+    poses_lines = []
+    for i in range(num_objects):
+        poses_lines.append(f"  Object {i} Pose:")
+        poses_lines.append(f"    Orientation [qw, qx, qy, qz]: {{object {i} orientation}}")
+        poses_lines.append(f"    Position    [x, y, z]:        {{object {i} position}}")
+
+    goals_lines = []
+    for i in range(num_objects):
+        goals_lines.append(f"  Object {i} Pose:")
+        goals_lines.append(f"    Orientation [qw, qx, qy, qz]: {{object {i} final orientation goal}}")
+        goals_lines.append(f"    Position    [x, y, z]:        {{object {i} final position goal}}")
+
+    section1_replacement = (
+        obj_intro + "\n"
+        + "\n".join(poses_lines) + "\n\n\n"
+        + goal_intro + "\n"
+        + "\n".join(goals_lines) + "\n\n"
+        + "=================================================="
+    )
+
+    text = re.sub(
+        r"Suppose I have (?:an? \{object 0\}|[\w\s,{}()]+?) sitting on a table[\s\S]*?={20,}",
+        section1_replacement,
+        text,
+    )
+
+    # Output format block
+    quotes = chr(34) * 3
+    format_lines = [quotes, "sample location: [x, y]"]
+    for i in range(num_objects):
+        format_lines.append(f"object {i} goal orientation: [w{i}, x{i}, y{i}, z{i}]")
+        format_lines.append(f"object {i} goal position: [x{i}, y{i}, z{i}]")
+    format_lines.append(quotes)
+    section2_replacement = "\n".join(format_lines)
+
+    text = re.sub(r'"""\s*sample location:[\s\S]*?"""', section2_replacement, text)
+
+    # Line count updates
+    total_lines = 1 + 2 * num_objects
+    line_word = NUM_WORDS.get(total_lines, str(total_lines))
+    text = re.sub(r"\b\w+-line answer\b", f"{line_word}-line answer", text)
+    text = re.sub(
+        r"Return only the required \w+ lines",
+        f"Return only the required {line_word} lines",
+        text,
+        flags=re.IGNORECASE,
+    )
+
+    return text
+
+
+def update_anything_prompts(num_objects: int):
+    """Updates the anything prompt files (base and update) based on num_objects."""
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    prompt_files = [
+        os.path.join(script_dir, "model_prompt_base.txt"),
+        os.path.join(script_dir, "model_prompt_update.txt"),
+        os.path.join(script_dir, "anything", "model_prompt_base.txt"),
+        os.path.join(script_dir, "anything", "model_prompt_update.txt"),
+    ]
+    for path in prompt_files:
+        if os.path.isfile(path):
+            with open(path, "r") as f:
+                content = f.read()
+            new_content = update_prompt_text(content, num_objects)
+            if new_content != content:
+                with open(path, "w") as f:
+                    f.write(new_content)
+                print(f"Updated prompt file {path} for {num_objects} objects.")
+
+
+def main(
+    force_recreate_sdf: bool = False,
+    volume_shrinkage: float = 1.0,
+    update_goal_params: bool = False,
+    update_sim_params: bool = False,
+):
     # Config paths
     controller_yaml_path = (
         "examples/sampling_c3/anything/parameters/sampling_c3_controller_params.yaml"
@@ -515,21 +636,27 @@ def main(force_recreate_sdf: bool = False):
             samp_c3_options_yaml_path,
             i,
             force_recreate_sdf,
+            volume_shrinkage=volume_shrinkage,
         )
 
     # Load YAMLs once to pre-size vectors
     controller_yaml = load_yaml(controller_yaml_path)
     vis_yaml = load_yaml(vis_yaml_path)
-    sim_yaml = load_yaml(sim_yaml_path)
+    sim_yaml = load_yaml(sim_yaml_path) if update_sim_params else None
     lcm_sim_yaml = load_yaml(lcm_sim_yaml_path)
     lcm_hardware_yaml = load_yaml(lcm_hardware_yaml_path)
-    goal_yaml = load_yaml(goal_yaml_path)
+    goal_yaml = load_yaml(goal_yaml_path) if update_goal_params else None
     repos_yaml = load_yaml(repos_yaml_path)
     sampling_yaml = load_yaml(sampling_yaml_path)
-    progress_yaml = load_yaml(progress_yaml_path)
+    should_update_progress = bool(
+        progress_yaml_path and "progress_params_c3plus" not in progress_yaml_path
+    )
+    if should_update_progress:
+        progress_yaml = load_yaml(progress_yaml_path)
     controller_yaml["object_models"] = [""] * num_objects
     vis_yaml["object_vis_models"] = [""] * num_objects
-    sim_yaml["object_models"] = [""] * num_objects
+    if update_sim_params and sim_yaml is not None:
+        sim_yaml["object_models"] = [""] * num_objects
 
     for i in range(num_objects):
         output_dir = os.path.join(urdf_dir, base_names[i])
@@ -558,13 +685,14 @@ def main(force_recreate_sdf: bool = False):
         z_height[i] = -0.029 - min_zs[i]
 
     # set init and goal poses
-    sim_yaml["q_init_objects"] = [
-        [0.393, 0, 0, 0.92, 0.4 + (0.02 * index), -0.3 + (0.2 * index), 0.0]
-        for index in range(num_objects)
-    ]
-    set_goal_poses(goal_yaml, z_height, base_names)
-
-    goal_yaml["resting_object_heights"] = z_height.copy()
+    if update_sim_params and sim_yaml is not None:
+        sim_yaml["q_init_objects"] = [
+            [0.393, 0, 0, 0.92, 0.4 + (0.02 * index), -0.3 + (0.2 * index), 0.0]
+            for index in range(num_objects)
+        ]
+    if update_goal_params and goal_yaml is not None:
+        set_goal_poses(goal_yaml, z_height, base_names)
+        goal_yaml["resting_object_heights"] = z_height.copy()
     max_z = max(max_zs)
     min_z = min(min_zs)
     repos_yaml["pwl_waypoint_height"] = float(-0.029 + (max_z - min_z) + 0.05)
@@ -583,18 +711,32 @@ def main(force_recreate_sdf: bool = False):
     print(f"is_c3_plus: {is_c3_plus}")
 
     update_sampling_params(sampling_yaml)
-    update_progress_params(progress_yaml)
+    if should_update_progress:
+        update_progress_params(progress_yaml)
 
     # Save pre-sized YAMLs
     save_yaml(controller_yaml_path, controller_yaml)
     save_yaml(vis_yaml_path, vis_yaml)
-    save_yaml(sim_yaml_path, sim_yaml)
+    if update_sim_params and sim_yaml is not None:
+        save_yaml(sim_yaml_path, sim_yaml)
+    else:
+        print(f"Skipping overwrite of sim params file: {sim_yaml_path}")
     save_yaml(lcm_sim_yaml_path, lcm_sim_yaml)
     save_yaml(lcm_hardware_yaml_path, lcm_hardware_yaml)
     save_yaml(repos_yaml_path, repos_yaml)
-    save_yaml(goal_yaml_path, goal_yaml)
+    if update_goal_params and goal_yaml is not None:
+        save_yaml(goal_yaml_path, goal_yaml)
+    else:
+        print(f"Skipping overwrite of goal params file: {goal_yaml_path}")
     save_yaml(sampling_yaml_path, sampling_yaml)
-    save_yaml(progress_yaml_path, progress_yaml)
+    if should_update_progress:
+        save_yaml(progress_yaml_path, progress_yaml)
+    else:
+        print(f"Skipping overwrite of progress params file: {progress_yaml_path}")
+
+    # Update anything model prompts to match num_objects
+    update_anything_prompts(num_objects)
+
     print("🎉 All objects processed successfully.")
 
 
@@ -607,5 +749,26 @@ if __name__ == "__main__":
         action="store_true",
         help="Regenerate OBJ and SDF files even if they already exist",
     )
+    parser.add_argument(
+        "--volume-shrinkage",
+        type=float,
+        default=1.0,
+        help="Volume shrinkage parameter for convex pieces (default: 1.0)",
+    )
+    parser.add_argument(
+        "--update-goal-params",
+        action="store_true",
+        help="Update goal parameters file (default: False)",
+    )
+    parser.add_argument(
+        "--update-sim-params",
+        action="store_true",
+        help="Update sim parameters file (default: False)",
+    )
     args = parser.parse_args()
-    main(force_recreate_sdf=args.recreate_sdf)
+    main(
+        force_recreate_sdf=args.recreate_sdf,
+        volume_shrinkage=args.volume_shrinkage,
+        update_goal_params=args.update_goal_params,
+        update_sim_params=args.update_sim_params,
+    )

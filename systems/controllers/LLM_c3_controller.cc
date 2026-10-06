@@ -73,6 +73,7 @@ LLMC3Controller::LLMC3Controller(
       reposition_params_(controller_params_.reposition_params),
       progress_params_(controller_params_.progress_params),
       goal_params_(controller_params_.goal_params),
+      sampling_params_(controller_params_.sampling_params),
       adaptive_ee_tilt_(controller_params_.include_end_effector_orientation),
       G_(vector<MatrixXd>(sampling_c3_options_.N, sampling_c3_options_.G)),
       U_(vector<MatrixXd>(sampling_c3_options_.N, sampling_c3_options_.U)),
@@ -373,6 +374,7 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
     dt_ = sampling_c3_options_.planning_dt_position;
     x_final_target_ = x_lcs_final_des.value();
     detected_goal_changes_++;
+    achieved_fixed_goal_ = false;
   }
 
   // If the object is close to desired XY location, track its full pose.
@@ -406,14 +408,19 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
   // Update the cost matrices: Q_, R_, G_, and U_.
   UpdateCostMatrices(x_lcs_curr, x_lcs_des, c3_options);
 
-  // Detect if all goals have been reached.
+  // Detect if all final goals have been reached.
   bool all_reached = true;
   for (int i = 0; i < controller_params_.num_objects; i++) {
-    double object_position_error = (x_lcs_curr.segment(7 + 7 * i, 2) -
-                                    x_lcs_des.get_value().segment(7 + 7 * i, 2))
-                                       .norm();
-    Quaterniond q_des(x_lcs_des.get_value().segment<4>(3 + 7 * i));
-    Quaterniond q_curr(x_lcs_curr.segment<4>(3 + 7 * i));
+    double object_position_error =
+        (x_lcs_curr.segment(7 + 7 * i, 2) -
+         x_lcs_final_des.get_value().segment(7 + 7 * i, 2))
+            .norm();
+    Quaterniond q_des(x_lcs_final_des.get_value()[3 + 7 * i],
+                      x_lcs_final_des.get_value()[4 + 7 * i],
+                      x_lcs_final_des.get_value()[5 + 7 * i],
+                      x_lcs_final_des.get_value()[6 + 7 * i]);
+    Quaterniond q_curr(x_lcs_curr[3 + 7 * i], x_lcs_curr[4 + 7 * i],
+                       x_lcs_curr[5 + 7 * i], x_lcs_curr[6 + 7 * i]);
 
     AngleAxisd angle_axis_diff(q_des * q_curr.inverse());
     double object_angular_error = angle_axis_diff.angle();
@@ -426,8 +433,10 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
          (object_position_error < goal_params_.position_success_threshold));
     all_reached = all_reached && object_on_target;
   }
-  if (all_reached && goal_params_.goal_mode == GoalMode::kFixedGoal) {
-    achieved_fixed_goal_ = true;
+  if (goal_params_.goal_mode == GoalMode::kFixedGoal) {
+    achieved_fixed_goal_ = all_reached;
+  } else {
+    achieved_fixed_goal_ = false;
   }
 
   // Mode switching logic between C3 mode and repositioning mode.
@@ -714,20 +723,71 @@ void LLMC3Controller::ClampEndEffectorAcceleration(
 
 void LLMC3Controller::CheckForWorkspaceLimitViolations(
     const TimestampedVector<double>* lcs_x_curr) const {
+  bool violated = false;
+  std::string reason = "";
+
+  Vector3d ee_pos = lcs_x_curr->get_data().segment(0, 3);
   for (int i = 0; i < sampling_c3_options_.workspace_limits.size(); ++i) {
-    DRAKE_DEMAND(lcs_x_curr->get_data().segment(0, 3).transpose() *
-                     sampling_c3_options_.workspace_limits[i].segment(0, 3) >
-                 sampling_c3_options_.workspace_limits[i][3]);
-    DRAKE_DEMAND(lcs_x_curr->get_data().segment(0, 3).transpose() *
-                     sampling_c3_options_.workspace_limits[i].segment(0, 3) <
-                 sampling_c3_options_.workspace_limits[i][4]);
+    double val = ee_pos.dot(sampling_c3_options_.workspace_limits[i].segment(0, 3));
+    double lb = sampling_c3_options_.workspace_limits[i][3];
+    double ub = sampling_c3_options_.workspace_limits[i][4];
+    if (val <= lb || val >= ub) {
+      violated = true;
+      reason += "  Current EE position [" + std::to_string(ee_pos(0)) + ", " +
+                std::to_string(ee_pos(1)) + ", " + std::to_string(ee_pos(2)) +
+                "] projection=" + std::to_string(val) + " is outside [" +
+                std::to_string(lb) + ", " + std::to_string(ub) + "]\n";
+    }
   }
-  DRAKE_DEMAND(std::pow(lcs_x_curr->get_data()[0], 2) +
-                   std::pow(lcs_x_curr->get_data()[1], 2) >
-               std::pow(sampling_c3_options_.robot_radius_limits[0], 2));
-  DRAKE_DEMAND(std::pow(lcs_x_curr->get_data()[0], 2) +
-                   std::pow(lcs_x_curr->get_data()[1], 2) <
-               std::pow(sampling_c3_options_.robot_radius_limits[1], 2));
+
+  double r2 = std::pow(ee_pos[0], 2) + std::pow(ee_pos[1], 2);
+  double r_min2 = std::pow(sampling_c3_options_.robot_radius_limits[0], 2);
+  double r_max2 = std::pow(sampling_c3_options_.robot_radius_limits[1], 2);
+  if (r2 <= r_min2 || r2 >= r_max2) {
+    violated = true;
+    reason += "  Current EE radius " + std::to_string(std::sqrt(r2)) +
+              " is outside [" + std::to_string(sampling_c3_options_.robot_radius_limits[0]) +
+              ", " + std::to_string(sampling_c3_options_.robot_radius_limits[1]) + "]\n";
+  }
+
+  // Also check sample location if valid
+  if (llm_sample_is_valid_) {
+    for (int i = 0; i < sampling_c3_options_.workspace_limits.size(); ++i) {
+      double val = reposition_target_.dot(sampling_c3_options_.workspace_limits[i].segment(0, 3));
+      double lb = sampling_c3_options_.workspace_limits[i][3];
+      double ub = sampling_c3_options_.workspace_limits[i][4];
+      if (val <= lb || val >= ub) {
+        violated = true;
+        reason += "  Sample location [" + std::to_string(reposition_target_(0)) + ", " +
+                  std::to_string(reposition_target_(1)) + ", " + std::to_string(reposition_target_(2)) +
+                  "] projection=" + std::to_string(val) + " is outside [" +
+                  std::to_string(lb) + ", " + std::to_string(ub) + "]\n";
+      }
+    }
+    double r_sample2 = std::pow(reposition_target_[0], 2) + std::pow(reposition_target_[1], 2);
+    if (r_sample2 <= r_min2 || r_sample2 >= r_max2) {
+      violated = true;
+      reason += "  Sample location radius " + std::to_string(std::sqrt(r_sample2)) +
+                " is outside [" + std::to_string(sampling_c3_options_.robot_radius_limits[0]) +
+                ", " + std::to_string(sampling_c3_options_.robot_radius_limits[1]) + "]\n";
+    }
+  }
+
+  if (violated) {
+    std::cout << "\n======================================================\n"
+              << "[LLMC3Controller] Workspace limit violation detected!\n";
+    if (llm_sample_is_valid_) {
+      std::cout << "Sample location: [" << reposition_target_(0) << ", "
+                << reposition_target_(1) << ", " << reposition_target_(2) << "]\n";
+    } else {
+      std::cout << "Sample location: [None / invalid]\n";
+    }
+    std::cout << "Current EE position: [" << ee_pos(0) << ", " << ee_pos(1) << ", " << ee_pos(2) << "]\n"
+              << "Violation details:\n" << reason
+              << "======================================================\n"
+              << std::endl;
+    DRAKE_DEMAND(!violated);
+  }
 }
 
 void LLMC3Controller::UpdateCostMatrices(
@@ -835,12 +895,34 @@ void LLMC3Controller::UpdateC3ExecutionTrajectory(
     }
   }
 
+  double wall_offset = 0;
+
+  if (sampling_c3_options_.include_walls && sampling_params_.sample_on_wall) {
+    double x_min = sampling_c3_options_.workspace_limits[0][3];
+    double x_max = sampling_c3_options_.workspace_limits[0][4];
+    double y_min = sampling_c3_options_.workspace_limits[1][3];
+    double y_max = sampling_c3_options_.workspace_limits[1][4];
+
+    // if ee is close to wall, raise z_height
+    if ((x_sol[0][0] <= x_min + 0.05 &&
+         x_sol[0][0] >= x_min - sampling_c3_options_.workspace_margins) ||
+        (x_sol[0][0] >= x_max - 0.05 &&
+         x_sol[0][0] <= x_max + sampling_c3_options_.workspace_margins) ||
+        (x_sol[0][1] <= y_min + 0.05 &&
+         x_sol[0][1] >= y_min - sampling_c3_options_.workspace_margins) ||
+        (x_sol[0][1] >= y_max - 0.05 &&
+         x_sol[0][1] <= y_max + sampling_c3_options_.workspace_margins)) {
+      wall_offset = 0.01;
+    }
+  }
+
   // For planar demos, overwrite the C3 plan to keep the EE height constant and
   // EE velocity zero.
   if (sampling_c3_options_.planar_demo) {
     for (int i = 0; i < N_; i++) {
-      knots(2, i) = x_lcs[2];    // keep ee height constant
-      knots(n_q_ + 2, i) = 0;    // keep ee z-velocity zero
+      knots(2, i) =
+          sampling_params_.z_height + wall_offset;  // keep ee height constant
+      knots(n_q_ + 2, i) = 0;                       // keep ee z-velocity zero
     }
   }
 

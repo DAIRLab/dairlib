@@ -11,7 +11,7 @@ position_success_threshold: 0.02
 orientation_success_threshold: 0.1  # 0.1 rad = 5.7 degrees
 only_use_xy_position: true
 
-resting_object_heights: [-0.019000000000000003, -0.019000000000000003]                                                                                  # in world frame
+resting_object_heights: [-0.009000000000000001, -0.009000000000000001]                                                                                  # in world frame
 ee_target_z_offset_above_object: 0.06   # defines EE goal w.r.t. object position
 
 # Lookahead parameters to define a sub-goal for C3.
@@ -28,9 +28,10 @@ angle_hysteresis: 0.4
 angle_err_to_vel_factor: 0
 
 # Initial goal (and only goal for fixed goal mode).
-fixed_target_positions: [[0.5, 0.1, -0.0054033100000000014], [0.5, -0.1, -0.004627030000000001]]
-fixed_target_orientations: [[0.707, 0, 0, 0.707], [0.707, 0, 0, 0.707]]
-
+# fixed_target_positions: [[0.5, 0.12, -0.0054033100000000014], [0.5, -0.12, -0.004627030000000001]]
+# fixed_target_orientations: [[0.707, 0, 0, 0.707], [0.707, 0, 0, 0.707]]
+fixed_target_positions: [[0.5, 0.12, -0.0054033100000000014], [0.5, -0.12, -0.004627030000000001]]
+fixed_target_orientations: [[1, 0, 0, 0], [0, 0, 0, 1]]
 
 # Random-specific parameters.
 random_goal_x_limits: [0.5, 0.51]  # for small object use [0.45, 0.55], big object [0.5, 0.51]

@@ -17,7 +17,7 @@ num_friction_directions: 2
 planar_normal_direction: [0, 0, 1]  # If treating as planar contact, this is the normal direction.
 spring_stiffness: 0.0  # Not used in C3+.
 
-N: 5
+N: 7
 gamma: 1.0  # discount factor on MPC costs
 
 # As alpha -> 0, any complimentarity constraint error in QP projection -> 0.
@@ -31,9 +31,9 @@ workspace_limits: [[1, 0, 0, 0.15, 0.75],
                    [0, 0, 1, -0.01, 0.3]]
 robot_radius_limits: [0.25, 0.75]
 workspace_margins: 0.02
-u_horizontal_limits: [-50, 50]
-u_vertical_limits: [-50, 50]
-ee_velocity_limits: [-0.5, 0.5]
+u_horizontal_limits: [-5, 5]
+u_vertical_limits: [-5, 5]
+ee_velocity_limits: [-0.3, 0.3]
 
 ### Whether to use a predicted EE location for each mode.
 use_predicted_x0_c3: true
@@ -82,7 +82,7 @@ Kd_for_ee_pd_rollout: [0.5, 0.5, 0.5]
 # Matrix scaling
 w_Q: 45
 w_R: 1
-w_G: 0.03
+w_G: 0.05
 w_U: 0.26
 
 q_vector: [0.01, 0.01, 0.01,    # EE position

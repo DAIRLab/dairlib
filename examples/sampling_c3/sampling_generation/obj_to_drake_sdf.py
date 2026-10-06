@@ -7,7 +7,20 @@ import os
 import trimesh
 from lxml import etree as ET
 
-def main(obj_file, output_dir=None, model_name=None, density=1000.0, resolution=400000, max_hulls=10, j=0):
+def main(
+    obj_file,
+    output_dir=None,
+    model_name=None,
+    density=1000.0,
+    resolution=400000,
+    max_hulls=10,
+    j=0,
+    volume_shrinkage=1.0,
+    scale=None,
+):
+    if scale is not None:
+        volume_shrinkage = scale
+
     # Normalize input paths
     obj_file = os.path.abspath(obj_file)
     if output_dir is None:
@@ -42,12 +55,13 @@ def main(obj_file, output_dir=None, model_name=None, density=1000.0, resolution=
     convex_paths = []
     for i, m in enumerate(convex_meshes):
         out_path = os.path.join(output_dir, f"{obj_name}_convex_{i}.obj")
-        # Translate to origin, rescale vertices, then translate back.
-        T = np.eye(4)
-        T[:3, 3] = -1 * m.centroid
-        m.apply_transform(T)
-        m = m.apply_scale(0.7)
-        m.apply_transform(np.linalg.inv(T))
+        # Translate to origin, rescale vertices, then translate back if volume_shrinkage != 1.0.
+        if volume_shrinkage is not None and volume_shrinkage != 1.0 and volume_shrinkage != 1:
+            T = np.eye(4)
+            T[:3, 3] = -1 * m.centroid
+            m.apply_transform(T)
+            m = m.apply_scale(volume_shrinkage)
+            m.apply_transform(np.linalg.inv(T))
 
         m.vertex_normals  # include this call to ensure vn lines in obj
         m.export(out_path)
@@ -121,8 +135,9 @@ def main(obj_file, output_dir=None, model_name=None, density=1000.0, resolution=
 if __name__ == "__main__":
     import sys
     if len(sys.argv) < 2:
-        print("Usage: python obj_to_drake_sdf.py path/to/model.obj [output_dir]")
+        print("Usage: python obj_to_drake_sdf.py path/to/model.obj [output_dir] [volume_shrinkage]")
         exit(1)
     obj_path = sys.argv[1]
     out_dir = sys.argv[2] if len(sys.argv) > 2 else None
-    main(obj_path, out_dir)
+    vol_shrink = float(sys.argv[3]) if len(sys.argv) > 3 else 1.0
+    main(obj_path, out_dir, volume_shrinkage=vol_shrink)

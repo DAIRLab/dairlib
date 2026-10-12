@@ -46,3 +46,4 @@ radio_channel: SAMPLING_C3_RADIO                # lcmt_radio_out
 franka_target_joint_position_channel: FRANKA_TARGET_JOINT_POSITION  # lcmt_franka_target_joint_position
 LLM_sample: LLM_SAMPLE                          # lcmt_c3_state
 LLM_subgoal: LLM_SUBGOAL                        # lcmt_c3_state
+LLM_ee_trajectory: LLM_ee_trajectory            # lcmt_saved_traj

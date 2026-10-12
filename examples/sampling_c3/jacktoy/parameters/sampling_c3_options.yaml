@@ -66,6 +66,7 @@ nominal_ee_accel: 10
 
 include_walls: false
 include_back_wall: false # if include_walls is true, then include_back_wall is ignored
+include_fixed_environment: false
 
 ### Cost parameters
 ### If list of lists, then index into them with num_contact_index(_for_cost).

@@ -18,6 +18,7 @@ cc_library(
         "world_point_evaluator.h",
     ],
     deps = [
+        "//multibody:safe_normalize",
         "//multibody:view_frame",
         "//solvers:constraint_factory",
         "@drake//:drake_shared_library",

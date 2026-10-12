@@ -144,10 +144,14 @@ int DoMain(int argc, char* argv[]) {
   DiagramBuilder<double> plant_lcs_builder;
   auto [plant_lcs, scene_graph] =
       AddMultibodyPlantSceneGraph(&plant_lcs_builder, 0.0);
+  const bool is_3d_printer_demo = FLAGS_demo_name == "3d_printer";
   std::vector<ModelInstanceIndex> object_indices_lcs = AddLCSModelsToPlant(
       &plant_lcs, &scene_graph, controller_params.object_models,
       controller_params.include_end_effector_orientation,
-      sampling_c3_options.include_walls);
+      sampling_c3_options.include_walls && !is_3d_printer_demo);
+  if (is_3d_printer_demo) {
+    Add3DPrinterRampToFrankaPlant(&plant_lcs, &scene_graph);
+  }
   plant_lcs.Finalize();
 
   std::unique_ptr<MultibodyPlant<drake::AutoDiffXd>> plant_lcs_autodiff =
@@ -169,7 +173,12 @@ int DoMain(int argc, char* argv[]) {
   std::vector<SortedPair<GeometryId>> ground_object_contact_pairs;
   std::unordered_map<std::string, drake::geometry::GeometryId> contact_geoms;
 
-  // All demos include the end effector and ground.
+  if (is_3d_printer_demo) {
+    contact_pairs =
+        Build3DPrinterConeContactPairs(plant_lcs, controller_params.base_names);
+  }
+
+  // All other demos include the end effector and ground.
   drake::geometry::GeometryId ee_contact_points =
       plant_lcs.GetCollisionGeometriesForBody(
           plant_lcs.GetBodyByName("end_effector_simple"))[0];
@@ -186,7 +195,10 @@ int DoMain(int argc, char* argv[]) {
   std::vector<std::vector<SortedPair<GeometryId>>> object_object_contact_pairs;
   std::vector<std::vector<SortedPair<GeometryId>>> wall_object_contact_pairs;
 
-  if (FLAGS_demo_name == "jacktoy") {
+  if (is_3d_printer_demo) {
+    // Contact groups were constructed above because this demo replaces the
+    // generic bin walls with the fixed ramp environment.
+  } else if (FLAGS_demo_name == "jacktoy") {
     drake::geometry::GeometryId capsule1_geoms =
         plant_lcs.GetCollisionGeometriesForBody(
             plant_lcs.GetBodyByName("capsule_1"))[0];
@@ -387,15 +399,17 @@ int DoMain(int argc, char* argv[]) {
   } else {
     throw std::runtime_error("Unknown --demo_name value: " + FLAGS_demo_name);
   }
-  // Order:  EE-ground, EE-object, object-ground, object-object
-  contact_pairs.push_back(ee_ground_contact);
-  contact_pairs.push_back(ee_contact_pairs);
-  contact_pairs.push_back(ground_object_contact_pairs);
-  for (const auto& obj_obj_pair : object_object_contact_pairs) {
-    contact_pairs.push_back(obj_obj_pair);
-  }
-  for (const auto& wall_obj_pair : wall_object_contact_pairs) {
-    contact_pairs.push_back(wall_obj_pair);
+  if (!is_3d_printer_demo) {
+    // Order: EE-ground, EE-object, object-ground, object-object, object-wall.
+    contact_pairs.push_back(ee_ground_contact);
+    contact_pairs.push_back(ee_contact_pairs);
+    contact_pairs.push_back(ground_object_contact_pairs);
+    for (const auto& obj_obj_pair : object_object_contact_pairs) {
+      contact_pairs.push_back(obj_obj_pair);
+    }
+    for (const auto& wall_obj_pair : wall_object_contact_pairs) {
+      contact_pairs.push_back(wall_obj_pair);
+    }
   }
 
   // Piece together the diagram.
@@ -442,7 +456,14 @@ int DoMain(int argc, char* argv[]) {
   } else if (FLAGS_demo_name == "anything") {
     target_generator = std::make_unique<systems::SamplingC3GoalGeneratorPlanar>(
         plant_object, controller_params.goal_params, object_indices);
-
+  } else if (is_3d_printer_demo) {
+    const Eigen::Vector4d& quat =
+        controller_params.goal_params.fixed_target_orientations.at(0);
+    std::vector<std::vector<Eigen::Quaterniond>> nominal_orientations{
+        {Eigen::Quaterniond(quat[0], quat[1], quat[2], quat[3])}};
+    target_generator = std::make_unique<systems::SamplingC3GoalGenerator>(
+        plant_object, controller_params.goal_params, nominal_orientations,
+        object_indices);
   } else {
     throw std::runtime_error("Unknown --demo_name value: " + FLAGS_demo_name);
   }

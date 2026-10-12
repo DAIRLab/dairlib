@@ -1,4 +1,5 @@
 #include "multibody/hydroelastic_geom_collider.h"
+#include "multibody/safe_normalize.h"
 
 #include <iostream>
 
@@ -231,7 +232,7 @@ std::vector<std::pair<T, MatrixX<T>>> HydroelasticGeomCollider<T>::DoEval(
                                                plant_.world_frame(), &Jv_WCb);
 
       const auto& R_WC = drake::math::RotationMatrix<T>::MakeFromOneVector(
-          signed_distance_pair.nhat_BA_W, 0);
+          SafeNormalizedVectorOrUnitZ(signed_distance_pair.nhat_BA_W), 0);
 
       // Standard case
       auto J = force_basis * R_WC.matrix().transpose() * (Jv_WCa - Jv_WCb);

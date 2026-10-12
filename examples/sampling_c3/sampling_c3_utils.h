@@ -22,6 +22,8 @@ static constexpr const char* kGroundModel =
     "examples/sampling_c3/urdf/ground.urdf";
 static constexpr const char* kPlatformModel =
     "examples/sampling_c3/urdf/platform.urdf";
+static constexpr const char* k3DPrinterRampModel =
+    "examples/sampling_c3/urdf/three_d_printer/ramp/new_ramp.urdf";
 
 static constexpr const char* kLeftWallModel =
     "examples/sampling_c3/urdf/wall_left.urdf";
@@ -39,6 +41,15 @@ static const Eigen::Vector3d kFrankaToPlatformOffset = {0, 0, -0.0145};
 static const Eigen::Vector3d kWorldToFrankaOffset = {0, 0, 0};
 static const Eigen::Vector3d kWorldToGroundOffset =
     kWorldToFrankaOffset + kFrankaToGroundOffset;
+
+/// The printer assets are translated into the Franka's reachable table
+/// workspace. This places the doubled ramp 10 cm closer to the Franka while
+/// keeping its base on the Franka ground plane.
+static const Eigen::Vector3d kFrankaRampAttachmentFrame = {0.5391, -0.1534,
+                                                           -0.0290};
+static const drake::math::RotationMatrix<double>
+    kFrankaRampAttachmentRotationMatrix(
+        drake::math::RollPitchYaw<double>(0, 0, -1.57079633));
 
 /// Bin wall constants.
 static const Eigen::Vector4d kWallColor = {0.7, 0.7, 0.7, 1.0};
@@ -80,6 +91,18 @@ drake::multibody::ModelInstanceIndex AddFrankaToPlant(
 void AddWallsToPlant(drake::multibody::MultibodyPlant<double>* plant,
                      drake::geometry::SceneGraph<double>* scene_graph = nullptr,
                      const bool& include_back_wall = true);
+
+/// Add the fixed 3D-printer ramp, positioned on the Franka's table.
+drake::multibody::ModelInstanceIndex Add3DPrinterRampToFrankaPlant(
+    drake::multibody::MultibodyPlant<double>* plant,
+    drake::geometry::SceneGraph<double>* scene_graph = nullptr);
+
+/// Build contact-pair groups for the cone-on-ramp task.  Groups are ordered as
+/// EE/environment, EE/cone, cone/ground, and cone/ramp.
+std::vector<std::vector<drake::SortedPair<drake::geometry::GeometryId>>>
+Build3DPrinterConeContactPairs(
+    const drake::multibody::MultibodyPlant<double>& plant_lcs,
+    const std::vector<std::string>& base_names);
 
 /// Add a box to a given multibody plant.
 /// @param plant a pointer to the MultibodyPlant

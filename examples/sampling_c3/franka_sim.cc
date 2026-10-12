@@ -80,8 +80,13 @@ int DoMain(int argc, char* argv[]) {
   DiagramBuilder<double> builder;
   double sim_dt = sim_params.dt;
   auto [plant, scene_graph] = AddMultibodyPlantSceneGraph(&builder, sim_dt);
+  const bool is_3d_printer_demo = FLAGS_demo_name == "3d_printer";
   ModelInstanceIndex franka_index = AddFrankaToPlant(
-      &plant, &scene_graph, true, true, sampling_c3_options.include_walls);
+      &plant, &scene_graph, true, true,
+      sampling_c3_options.include_walls && !is_3d_printer_demo);
+  if (is_3d_printer_demo) {
+    Add3DPrinterRampToFrankaPlant(&plant, &scene_graph);
+  }
 
   int num_objects = sim_params.object_models.size();
   std::vector<ModelInstanceIndex> object_indices =

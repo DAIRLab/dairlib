@@ -3,6 +3,22 @@
 package(default_visibility = ["//visibility:public"])
 
 cc_library(
+    name = "safe_normalize",
+    hdrs = ["safe_normalize.h"],
+    deps = ["@drake//:drake_shared_library"],
+)
+
+cc_test(
+    name = "safe_normalize_test",
+    size = "small",
+    srcs = ["test/safe_normalize_test.cc"],
+    deps = [
+        ":safe_normalize",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_library(
     name = "multibody_solvers",
     srcs = [
         "multibody_solvers.cc",
@@ -104,8 +120,11 @@ cc_library(
 cc_library(
     name = "geom_geom_collider",
     srcs = ["geom_geom_collider.cc"],
-    hdrs = ["geom_geom_collider.h"],
+    hdrs = [
+        "geom_geom_collider.h",
+    ],
     deps = [
+        ":safe_normalize",
         "@drake//:drake_shared_library",
     ],
 )
@@ -130,6 +149,7 @@ cc_library(
     ],
     deps = [
         ":utils",
+        ":safe_normalize",
         "//common",
         "@drake//:drake_shared_library",
     ],

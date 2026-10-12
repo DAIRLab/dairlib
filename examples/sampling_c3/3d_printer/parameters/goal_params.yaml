@@ -1,0 +1,25 @@
+# Fixed goal: the doubled cone is upside down in the doubled conical hole at
+# the ramp's high end. The goal is in the Franka world frame; the body +x axis
+# points down into the hole.
+goal_mode: 2
+
+position_success_threshold: 0.02
+orientation_success_threshold: 0.1
+only_use_xy_position: false
+
+resting_object_heights: [0.021]
+ee_target_z_offset_above_object: 0.12
+
+lookahead_step_size: 0.10
+lookahead_angle: 2.0
+angle_hysteresis: 0.4
+angle_err_to_vel_factor: 0
+
+fixed_target_positions: [[0.4791, -0.1028, 0.0710]]
+fixed_target_orientations: [[0.5, -0.5, 0.5, 0.5]]
+
+random_goal_x_limits: [0.35, 0.65]
+random_goal_y_limits: [-0.20, 0.20]
+random_goal_radius_limits: [0.28, 0.75]
+random_goal_gen_max_attempts: 100
+pairwise_goal_distance: 0.20

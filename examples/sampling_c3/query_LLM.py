@@ -12,8 +12,8 @@ Workflow:
   3. Queries OpenAI (default model: gpt-6-luna with medium reasoning) using an OpenAI API key and validates
      that the output matches the specified format. If not, reprompts until it does.
   4. Publishes LLM_SAMPLE and LLM_SUBGOAL LCM messages using the same format and
-     logic as publish_llm_subgoal_and_sample.py, with the sample z coordinate
-     matching sampling_params.yaml's z_height.
+     logic as publish_llm_subgoal_and_sample.py.  The planar ``anything`` demo
+     may use sampling_params.yaml's z_height; 3D demos use the LLM's z output.
   5. Continuously monitors LCM traffic until stopped.
 """
 
@@ -26,6 +26,7 @@ import os
 import os.path as op
 import re
 import signal
+import socket
 import sys
 import threading
 import time
@@ -108,6 +109,57 @@ object 1 goal position: [x1, y1, z1]
 
 ENSURE that the joint limits of the end-effector are enforced. MAKE SURE to consider the limitations of C3 when selecting an end-effector location and subgoals. ENSURE YOU REASON ABOUT THE LONG-HORIZON BEHAVIOR.
 """
+
+
+# Default Franka ramp attachment frame and orientation from sampling_c3_utils.h
+# kFrankaRampAttachmentFrame = {0.5391, -0.1534, -0.0290}
+# kFrankaRampAttachmentRotationMatrix = RollPitchYaw(0, 0, -1.57079633) -> yaw = -pi/2
+# Quaternion [qw, qx, qy, qz] = [cos(-pi/4), 0, 0, sin(-pi/4)] = [0.7071, 0.0, 0.0, -0.7071]
+DEFAULT_RAMP_POSITION = [0.5391, -0.1534, -0.0290]
+DEFAULT_RAMP_ORIENTATION = [0.7071, 0.0, 0.0, -0.7071]
+
+
+def populate_ramp_pose(prompt, ramp_position=None, ramp_orientation=None):
+    """Populates ramp link world orientation and position placeholders in prompt."""
+    if ramp_position is None:
+        ramp_position = DEFAULT_RAMP_POSITION
+    if ramp_orientation is None:
+        ramp_orientation = DEFAULT_RAMP_ORIENTATION
+
+    q_str = f"[{ramp_orientation[0]:.4f}, {ramp_orientation[1]:.4f}, {ramp_orientation[2]:.4f}, {ramp_orientation[3]:.4f}]"
+    p_str = f"[{ramp_position[0]:.4f}, {ramp_position[1]:.4f}, {ramp_position[2]:.4f}]"
+
+    prompt = re.sub(
+        r"\{ramp\s*(?:link)?\s*(?:world)?\s*orientation\}",
+        q_str,
+        prompt,
+        flags=re.IGNORECASE,
+    )
+    prompt = re.sub(
+        r"\{ramp\s*(?:link)?\s*(?:world)?\s*position\}",
+        p_str,
+        prompt,
+        flags=re.IGNORECASE,
+    )
+    return prompt
+
+
+DEFAULT_EE_POSITION = [0.3551, 0.1829, 0.0800]
+
+
+def populate_ee_pose(prompt, ee_position=None):
+    """Populates current end-effector position placeholders in prompt."""
+    if ee_position is None:
+        ee_position = DEFAULT_EE_POSITION
+
+    p_str = f"[{ee_position[0]:.4f}, {ee_position[1]:.4f}, {ee_position[2]:.4f}]"
+    prompt = re.sub(
+        r"\{(?:current\s+)?(?:end-effector|ee)\s*position\}",
+        p_str,
+        prompt,
+        flags=re.IGNORECASE,
+    )
+    return prompt
 
 
 # ==============================================================================
@@ -468,12 +520,12 @@ def compact_obj_content(lines, max_vertices=50):
 
 
 def load_object_files_context(sim_params_path, max_obj_lines=50):
-    """Loads compact text content of SDF and OBJ files referenced in sim_params.yaml.
+    """Loads full text content of SDF and OBJ files referenced in sim_params.yaml.
     
     Excludes convex collision pieces (*convex*) and controller SDFs (*controller*).
-    Extracts physical model parameters from SDF and bounding geometry with deduplicated
-    boundary vertices from OBJ to minimize token usage while preserving all physics information.
-    Returns list of dicts with keys: 'object_name', 'sdf_path', 'sdf_content',
+    DO NOT PRUNE OBJs: Loads the complete raw OBJ and SDF files so the LLM has
+    full geometric information (including all vertices and faces).
+    Returns list of dicts with keys: 'object_index', 'object_name', 'sdf_path', 'sdf_content',
     'obj_path', 'obj_content'.
     """
     if not op.exists(sim_params_path):
@@ -494,10 +546,10 @@ def load_object_files_context(sim_params_path, max_obj_lines=50):
         model_dir = op.dirname(sdf_path)
         obj_name = op.splitext(op.basename(sdf_path))[0]
 
-        # Read SDF content and compact to physical parameters
+        # Read SDF content without pruning
         with open(sdf_path, "r", errors="ignore") as f_sdf:
             raw_sdf = f_sdf.read()
-        sdf_content = compact_sdf_content(raw_sdf)
+        sdf_content = raw_sdf
 
         # Locate corresponding OBJ file (not convex, not controller)
         obj_content = ""
@@ -507,8 +559,7 @@ def load_object_files_context(sim_params_path, max_obj_lines=50):
                 if fname.endswith(".obj") and "convex" not in fname.lower() and "controller" not in fname.lower():
                     obj_path = op.join(model_dir, fname)
                     with open(obj_path, "r", errors="ignore") as f_obj:
-                        lines = f_obj.readlines()
-                    obj_content = compact_obj_content(lines, max_vertices=max_obj_lines)
+                        obj_content = f_obj.read()
                     break
 
         contexts.append({
@@ -523,11 +574,68 @@ def load_object_files_context(sim_params_path, max_obj_lines=50):
     return contexts
 
 
-def format_object_files_context_str(object_contexts, include_obj=True):
-    """Formats the object file contexts into a compact, token-efficient context section.
+def load_environment_files_context(demo_name):
+    """Loads complete text content of fixed environment URDF/SDF and OBJ files.
     
-    If include_obj is True, OBJ mesh geometries are included (when model_prompt_base is used).
-    If include_obj is False, OBJ mesh geometries are omitted (when model_prompt_update is used).
+    For 3d_printer, loads new_ramp.urdf and all 14 ramp OBJ files (ramp1.obj through ramp14.obj).
+    DO NOT PRUNE OBJs: Loads full vertices, normals, and faces.
+    """
+    env_contexts = []
+    if demo_name == "3d_printer":
+        ramp_dir = op.join(DAIRLIB_DIR, "examples", "sampling_c3", "urdf", "three_d_printer", "ramp")
+        urdf_path = op.join(ramp_dir, "new_ramp.urdf")
+        urdf_content = ""
+        if op.exists(urdf_path):
+            with open(urdf_path, "r", errors="ignore") as f:
+                urdf_content = f.read()
+
+        # The URDF is the source of truth for collision geometry.  Do not scan
+        # the directory: doing so can silently omit a referenced part or add an
+        # unrelated OBJ.  Every referenced ramp OBJ is passed through verbatim.
+        mesh_names = re.findall(
+            r'<mesh\s+[^>]*\bfilename\s*=\s*["\']([^"\']+\.obj)["\']',
+            urdf_content,
+            flags=re.IGNORECASE,
+        )
+        unique_mesh_names = []
+        for mesh_name in mesh_names:
+            if mesh_name not in unique_mesh_names:
+                unique_mesh_names.append(mesh_name)
+
+        ramp_objs = []
+        missing_meshes = []
+        for mesh_name in unique_mesh_names:
+            obj_path = op.join(ramp_dir, mesh_name)
+            if not op.isfile(obj_path):
+                missing_meshes.append(mesh_name)
+                continue
+            with open(obj_path, "r", errors="ignore") as f:
+                obj_text = f.read()
+            ramp_objs.append({
+                "name": mesh_name,
+                "path": op.relpath(obj_path, DAIRLIB_DIR),
+                "content": obj_text,
+            })
+
+        if missing_meshes:
+            raise FileNotFoundError(
+                "Ramp URDF references OBJ file(s) that could not be included in "
+                f"the LLM context: {', '.join(missing_meshes)}"
+            )
+
+        env_contexts.append({
+            "env_name": "ramp",
+            "urdf_path": op.relpath(urdf_path, DAIRLIB_DIR) if op.exists(urdf_path) else "new_ramp.urdf",
+            "urdf_content": urdf_content,
+            "objs": ramp_objs,
+        })
+    return env_contexts
+
+
+def format_object_files_context_str(object_contexts, include_obj=True, env_contexts=None):
+    """Formats the object file contexts into a context section.
+
+    Includes complete unpruned SDF and OBJ mesh geometries and fixed environment URDF/OBJs.
     """
     sections = []
     for ctx in object_contexts:
@@ -537,6 +645,17 @@ def format_object_files_context_str(object_contexts, include_obj=True):
         if include_obj and ctx.get("obj_content"):
             obj_sec.append(f"OBJ Geometry ({ctx['obj_path']}):\n{ctx['obj_content'].strip()}")
         sections.append("\n".join(obj_sec))
+
+    if env_contexts:
+        for env in env_contexts:
+            env_sec = [f"[Fixed Environment: {env['env_name']}]"]
+            if env.get("urdf_content"):
+                env_sec.append(f"URDF ({env['urdf_path']}):\n{env['urdf_content'].strip()}")
+            if include_obj and env.get("objs"):
+                for obj in env["objs"]:
+                    env_sec.append(f"OBJ Geometry ({obj['path']}):\n{obj['content'].strip()}")
+            sections.append("\n".join(env_sec))
+
     return "\n\n".join(sections)
 
 
@@ -573,7 +692,7 @@ def parse_llm_response(text, num_objects=2, prompt_type=None):
     if not text:
         return None
 
-    if prompt_type == "jacktoy" and num_objects is None:
+    if prompt_type in ("jacktoy", "3d_printer") and num_objects is None:
         num_objects = 1
 
     # 1. Strip think / reasoning tags
@@ -816,8 +935,8 @@ def parse_llm_response(text, num_objects=2, prompt_type=None):
                 "objects_pos": objects_pos,
             }
 
-    if num_objects is not None and num_objects > 1 and ("jack" in cleaned.lower() or prompt_type == "jacktoy"):
-        single_res = parse_llm_response(text, num_objects=1, prompt_type="jacktoy")
+    if num_objects is not None and num_objects > 1 and ("jack" in cleaned.lower() or prompt_type in ("jacktoy", "3d_printer")):
+        single_res = parse_llm_response(text, num_objects=1, prompt_type=prompt_type)
         if single_res is not None:
             return single_res
 
@@ -853,6 +972,78 @@ def apply_limits_buffer(workspace_limits=None, robot_radius_limits=None, buffer=
         buffered_radius = [round(r_min + buffer, 6), round(r_max - buffer, 6)]
 
     return buffered_ws, buffered_radius
+
+
+def extract_limits_from_prompt(prompt_text):
+    """Extracts workspace_limits and robot_radius_limits from prompt text if present.
+
+    Looks for constraints like:
+      - 0.23 <= x <= 0.75
+      - -0.40 <= y <= 0.40
+      - 0.28 <= sqrt(x^2+y^2) <= 0.75
+      - 0.006 <= z <= 0.50
+    or interval notation like [min, max] in x / y / z / xy.
+
+    Returns:
+        (workspace_limits, robot_radius_limits) or (None, None) if not found.
+    """
+    if not prompt_text:
+        return None, None
+
+    clean_text = (
+        prompt_text.replace("\u2212", "-")
+        .replace("\u2013", "-")
+        .replace("²", "^2")
+        .replace("≤", "<=")
+        .replace("≥", ">=")
+    )
+    clean_text = re.sub(r"(?m)^\s*[-*•]\s+", "", clean_text)
+
+    x_m = re.search(r"([-\d.]+)\s*<=?\s*x\s*<=?\s*([-\d.]+)", clean_text)
+    y_m = re.search(r"([-\d.]+)\s*<=?\s*y\s*<=?\s*([-\d.]+)", clean_text)
+    z_m = re.search(r"([-\d.]+)\s*<=?\s*z\s*<=?\s*([-\d.]+)", clean_text)
+    r_m = re.search(r"([-\d.]+)\s*<=?\s*(?:sqrt\([^\)]+\)|radius|xy|\br\b)\s*<=?\s*([-\d.]+)", clean_text)
+
+    if not x_m:
+        x_m = re.search(r"\[([-\d.]+),\s*([-\d.]+)\]\s*in\s*x", clean_text)
+    if not y_m:
+        y_m = re.search(r"\[([-\d.]+),\s*([-\d.]+)\]\s*in\s*y", clean_text)
+    if not z_m:
+        z_m = re.search(r"\[([-\d.]+),\s*([-\d.]+)\]\s*in\s*z", clean_text)
+    if not r_m:
+        r_m = re.search(r"\[([-\d.]+),\s*([-\d.]+)\]\s*in\s*(?:xy|radius)", clean_text)
+
+    if not (x_m or y_m or z_m or r_m):
+        return None, None
+
+    workspace_limits = []
+    if x_m:
+        workspace_limits.append([1, 0, 0, float(x_m.group(1)), float(x_m.group(2))])
+    if y_m:
+        workspace_limits.append([0, 1, 0, float(y_m.group(1)), float(y_m.group(2))])
+    if z_m:
+        workspace_limits.append([0, 0, 1, float(z_m.group(1)), float(z_m.group(2))])
+
+    robot_radius_limits = None
+    if r_m:
+        robot_radius_limits = [float(r_m.group(1)), float(r_m.group(2))]
+
+    return workspace_limits if workspace_limits else None, robot_radius_limits
+
+
+def extract_clearance_from_prompt(prompt_text):
+    """Extracts required minimum sample clearance from prompt text if specified, e.g. 0.035."""
+    if not prompt_text:
+        return None
+    m = re.search(r"at\s+least\s+([0-9]*\.?[0-9]+)\s*(?:away|m|\b)", prompt_text, re.IGNORECASE)
+    if m:
+        try:
+            val = float(m.group(1))
+            if 0.005 <= val <= 0.2:
+                return val
+        except ValueError:
+            pass
+    return None
 
 
 def validate_sample_limits(sample_xyz, workspace_limits=None, robot_radius_limits=None):
@@ -1111,6 +1302,69 @@ def load_object_meshes(object_contexts):
     return meshes
 
 
+def load_environment_meshes(env_contexts, ramp_position=None, ramp_orientation=None):
+    """Loads transformed 3D world-space triangle data for fixed environment geometry.
+
+    For 3d_printer, applies mesh scale (0.001), local roll (1.5708 rad), and ramp world pose.
+    Returns:
+        dict mapping env_name -> {
+            'name': env_name,
+            'v0': (N, 3) ndarray,
+            'v1': (N, 3) ndarray,
+            'v2': (N, 3) ndarray,
+        }
+    """
+    if not env_contexts:
+        return {}
+
+    if ramp_position is None:
+        ramp_position = DEFAULT_RAMP_POSITION
+    if ramp_orientation is None:
+        ramp_orientation = DEFAULT_RAMP_ORIENTATION
+
+    R_world = quat_to_rot_matrix(ramp_orientation)
+    roll = 1.5708
+    R_local = np.array([
+        [1.0, 0.0, 0.0],
+        [0.0, np.cos(roll), -np.sin(roll)],
+        [0.0, np.sin(roll), np.cos(roll)],
+    ])
+    R_comb = R_world @ R_local
+    p_world = np.array(ramp_position, dtype=np.float64)
+
+    env_meshes = {}
+    for env in env_contexts:
+        name = env.get("env_name", "environment")
+        objs = env.get("objs", [])
+        all_v0, all_v1, all_v2 = [], [], []
+
+        for obj in objs:
+            rel_path = obj.get("path")
+            abs_path = op.join(DAIRLIB_DIR, rel_path) if not op.isabs(rel_path) else rel_path
+            if not op.exists(abs_path):
+                continue
+            v0, v1, v2 = fallback_parse_obj(abs_path)
+            if len(v0) == 0:
+                continue
+            v0_w = (R_comb @ (v0 * 0.001).T).T + p_world
+            v1_w = (R_comb @ (v1 * 0.001).T).T + p_world
+            v2_w = (R_comb @ (v2 * 0.001).T).T + p_world
+            all_v0.append(v0_w)
+            all_v1.append(v1_w)
+            all_v2.append(v2_w)
+
+        if all_v0:
+            env_meshes[name] = {
+                "name": name,
+                "v0": np.vstack(all_v0),
+                "v1": np.vstack(all_v1),
+                "v2": np.vstack(all_v2),
+            }
+            print(f"[Mesh] Loaded fixed environment '{name}' with {len(env_meshes[name]['v0'])} triangular faces.")
+
+    return env_meshes
+
+
 def point_segment_distance(P, A, B):
     """Vectorized distance from point P to line segments A-B."""
     AB = B - A
@@ -1128,35 +1382,23 @@ def point_mesh_distance(P, v0, v1, v2):
     if len(v0) == 0:
         return float("inf")
 
-    # Fast AABB filtering if mesh has many triangles
-    if len(v0) > 200:
-        tri_min = np.minimum(v0, np.minimum(v1, v2))
-        tri_max = np.maximum(v0, np.maximum(v1, v2))
-        d_box = np.maximum(0.0, np.maximum(tri_min - P, P - tri_max))
-        d_box_dist = np.linalg.norm(d_box, axis=-1)
-        min_box = np.min(d_box_dist)
-        mask = d_box_dist <= min_box + 0.05
-        v0, v1, v2 = v0[mask], v1[mask], v2[mask]
-
     e0 = v1 - v0
     e1 = v2 - v0
     n = np.cross(e0, e1)
-    n_len = np.linalg.norm(n, axis=-1, keepdims=True)
-    valid = (n_len.squeeze(-1) > 1e-10)
-    n_unit = np.where(n_len > 1e-10, n / np.maximum(n_len, 1e-12), 0.0)
+    n_len_sq = np.sum(n * n, axis=-1)
+    valid = n_len_sq > 1e-18
+    n_len = np.sqrt(np.maximum(n_len_sq, 1e-18))
+    n_unit = np.where(valid[:, None], n / n_len[:, None], 0.0)
 
     w = P - v0
     dist_plane = np.sum(w * n_unit, axis=-1)
     P_proj = P - dist_plane[:, None] * n_unit
 
-    c0 = np.cross(v1 - v0, P_proj - v0)
-    c1 = np.cross(v2 - v1, P_proj - v1)
-    c2 = np.cross(v0 - v2, P_proj - v2)
-
-    in0 = np.sum(c0 * n, axis=-1) >= -1e-10
-    in1 = np.sum(c1 * n, axis=-1) >= -1e-10
-    in2 = np.sum(c2 * n, axis=-1) >= -1e-10
-    inside = in0 & in1 & in2 & valid
+    # Compute normalized barycentric coordinates of P_proj on triangle (v0, v1, v2)
+    b0 = np.sum(np.cross(v2 - v1, P_proj - v1) * n, axis=-1) / np.maximum(n_len_sq, 1e-18)
+    b1 = np.sum(np.cross(v0 - v2, P_proj - v2) * n, axis=-1) / np.maximum(n_len_sq, 1e-18)
+    b2 = np.sum(np.cross(v1 - v0, P_proj - v0) * n, axis=-1) / np.maximum(n_len_sq, 1e-18)
+    inside = (b0 >= -1e-5) & (b1 >= -1e-5) & (b2 >= -1e-5) & valid
 
     d_seg0 = point_segment_distance(P, v0, v1)
     d_seg1 = point_segment_distance(P, v1, v2)
@@ -1167,45 +1409,59 @@ def point_mesh_distance(P, v0, v1, v2):
     return float(np.min(dist))
 
 
-def validate_sample_clearance(sample_xyz, object_poses, object_meshes, min_clearance=0.03):
-    """Validates that sample_xyz is at least min_clearance away from any object face.
+def validate_sample_clearance(sample_xyz, object_poses, object_meshes, env_meshes=None, min_clearance=0.035):
+    """Validates that sample_xyz is at least min_clearance away from any object face or environment geometry.
     
     Args:
         sample_xyz: list or array [x, y, z] of proposed sample
         object_poses: list of dicts with 'object_index', 'position_xyz', 'quaternion_wxyz'
         object_meshes: dict mapping object_index -> {'name': str, 'v0': array, 'v1': array, 'v2': array}
-        min_clearance: float, minimum distance in meters (default 0.03 = 30mm)
+        env_meshes: optional dict mapping env_name -> {'name': str, 'v0': array, 'v1': array, 'v2': array}
+        min_clearance: float, minimum distance in meters (default 0.035 = 35mm)
         
     Returns:
         (is_valid: bool, violation_reason: str, min_observed_dist: float)
     """
-    if not object_poses or not object_meshes:
+    if (not object_poses or not object_meshes) and not env_meshes:
         return True, "", float("inf")
 
     sample_pt = np.array(sample_xyz, dtype=np.float64)
     min_dist_overall = float("inf")
     worst_reason = ""
 
-    for obj in object_poses:
-        idx = obj.get("object_index")
-        mesh_data = object_meshes.get(idx)
-        if mesh_data is None:
-            continue
-        p = np.array(obj.get("position_xyz", [0, 0, 0]), dtype=np.float64)
-        q = np.array(obj.get("quaternion_wxyz", [1, 0, 0, 0]), dtype=np.float64)
+    if object_poses and object_meshes:
+        for obj in object_poses:
+            idx = obj.get("object_index")
+            mesh_data = object_meshes.get(idx)
+            if mesh_data is None:
+                continue
+            p = np.array(obj.get("position_xyz", [0, 0, 0]), dtype=np.float64)
+            q = np.array(obj.get("quaternion_wxyz", [1, 0, 0, 0]), dtype=np.float64)
 
-        R = quat_to_rot_matrix(q)
-        # Transform sample point to object's local body frame: P_body = R.T @ (sample_pt - p)
-        P_body = R.T @ (sample_pt - p)
-        d = point_mesh_distance(P_body, mesh_data["v0"], mesh_data["v1"], mesh_data["v2"])
+            R = quat_to_rot_matrix(q)
+            # Transform sample point to object's local body frame: P_body = R.T @ (sample_pt - p)
+            P_body = R.T @ (sample_pt - p)
+            d = point_mesh_distance(P_body, mesh_data["v0"], mesh_data["v1"], mesh_data["v2"])
 
-        if d < min_dist_overall:
-            min_dist_overall = d
-            name = mesh_data.get("name", f"object_{idx}")
-            worst_reason = (
-                f"distance to Object {idx} ({name}) face is {d:.4f}m, "
-                f"which is less than the required minimum clearance of {min_clearance:.4f}m (30mm)"
-            )
+            if d < min_dist_overall:
+                min_dist_overall = d
+                name = mesh_data.get("name", f"object_{idx}")
+                worst_reason = (
+                    f"distance to Object {idx} ({name}) face is {d:.4f}m, "
+                    f"which is less than the required minimum clearance of {min_clearance:.4f}m ({min_clearance * 1000:.1f}mm)"
+                )
+
+    if env_meshes:
+        for env_name, mesh_data in env_meshes.items():
+            if mesh_data is None or len(mesh_data.get("v0", [])) == 0:
+                continue
+            d = point_mesh_distance(sample_pt, mesh_data["v0"], mesh_data["v1"], mesh_data["v2"])
+            if d < min_dist_overall:
+                min_dist_overall = d
+                worst_reason = (
+                    f"distance to fixed environment ({env_name}) geometry is {d:.4f}m, "
+                    f"which is less than the required minimum clearance of {min_clearance:.4f}m ({min_clearance * 1000:.1f}mm)"
+                )
 
     if min_dist_overall < min_clearance - 1e-6:
         return False, worst_reason, min_dist_overall
@@ -1546,6 +1802,21 @@ def _responses_message_to_chat(message):
     return converted
 
 
+def read_json_http_response(request, timeout_seconds, max_timeout_retries=1):
+    """Reads an HTTP JSON response, retrying transient socket read timeouts."""
+    for timeout_attempt in range(max_timeout_retries + 1):
+        try:
+            with urllib.request.urlopen(request, timeout=timeout_seconds) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except (TimeoutError, socket.timeout) as error:
+            if timeout_attempt >= max_timeout_retries:
+                raise
+            print(
+                f"[OpenAI Warning] Request timed out after {timeout_seconds}s "
+                f"({error}); retrying once ({timeout_attempt + 1}/{max_timeout_retries})..."
+            )
+
+
 def query_openai_with_reprompt(
     api_key,
     model,
@@ -1568,8 +1839,14 @@ def query_openai_with_reprompt(
     include_obj=True,
     object_poses=None,
     object_meshes=None,
-    min_sample_clearance=0.03,
+    env_meshes=None,
+    min_sample_clearance=0.035,
     prompt_type="anything",
+    state_from_images_only=False,
+    request_timeout=600,
+    max_timeout_retries=1,
+    response_parser=None,
+    response_format=None,
 ):
     """Queries OpenAI Responses API (with reasoning persistence via previous_response_id and all_turns context),
     falling back to Chat Completions API if the endpoint does not support /responses."""
@@ -1602,11 +1879,14 @@ def query_openai_with_reprompt(
         turn_messages.append({"role": "system", "content": system_context})
 
     current_response_id = last_response_id
+    retry_without_state_feedback = False
 
     for attempt in range(max_reprompts + 1):
+        is_state_private_retry = retry_without_state_feedback
+        retry_without_state_feedback = False
         if attempt == 0:
             turn_messages.append({"role": "user", "content": user_prompt})
-        else:
+        elif not is_state_private_retry:
             # Multi-turn conversational correction within the current turn
             turn_messages.append({"role": "assistant", "content": content})
             turn_messages.append({"role": "user", "content": last_reprompt_feedback})
@@ -1654,12 +1934,12 @@ def query_openai_with_reprompt(
         # This keeps the mesh geometry from Turn 1 in context without re-sending it.
         if current_response_id:
             payload["previous_response_id"] = current_response_id
-            if attempt == 0:
+            if attempt == 0 or is_state_private_retry:
                 payload["input"] = [{"role": "user", "content": user_prompt}]
             else:
                 payload["input"] = [{"role": "user", "content": last_reprompt_feedback}]
         else:
-            if attempt == 0:
+            if attempt == 0 or is_state_private_retry:
                 # Turn 1: provide initial developer context (with mesh geometry) and initial user prompt
                 payload["input"] = [
                     {"role": "developer" if is_reasoning_model else "system", "content": system_context},
@@ -1687,8 +1967,9 @@ def query_openai_with_reprompt(
         )
 
         try:
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                resp_data = json.loads(resp.read().decode("utf-8"))
+            resp_data = read_json_http_response(
+                req, request_timeout, max_timeout_retries
+            )
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", errors="ignore")
             # If responses endpoint returns 404, fallback to chat/completions endpoint
@@ -1715,8 +1996,9 @@ def query_openai_with_reprompt(
                     headers=headers,
                 )
                 try:
-                    with urllib.request.urlopen(req, timeout=120) as resp:
-                        resp_data = json.loads(resp.read().decode("utf-8"))
+                    resp_data = read_json_http_response(
+                        req, request_timeout, max_timeout_retries
+                    )
                 except Exception as cc_err:
                     print(f"[OpenAI Error] Fallback /chat/completions failed: {cc_err}")
                     raise
@@ -1730,8 +2012,9 @@ def query_openai_with_reprompt(
                     headers=headers,
                 )
                 try:
-                    with urllib.request.urlopen(req, timeout=120) as resp:
-                        resp_data = json.loads(resp.read().decode("utf-8"))
+                    resp_data = read_json_http_response(
+                        req, request_timeout, max_timeout_retries
+                    )
                 except Exception as retry_err:
                     print(f"[OpenAI Error] Retry without service_tier failed: {retry_err}")
                     raise
@@ -1743,6 +2026,13 @@ def query_openai_with_reprompt(
         except urllib.error.URLError as e:
             print(f"[OpenAI Error] Could not connect to OpenAI at {responses_endpoint}: {e}")
             raise
+        except (TimeoutError, socket.timeout) as e:
+            print(
+                f"[OpenAI Error] Request did not complete after "
+                f"{max_timeout_retries + 1} attempt(s) with a "
+                f"{request_timeout}s read timeout: {e}"
+            )
+            return None
 
         elapsed = time.time() - t0
         content = extract_response_content(resp_data)
@@ -1762,19 +2052,36 @@ def query_openai_with_reprompt(
         details = (usage.get("output_tokens_details") or usage.get("completion_tokens_details") or {})
         reasoning_tokens = details.get("reasoning_tokens", 0)
 
-        parsed = parse_llm_response(content, num_objects=num_objects, prompt_type=prompt_type)
+        parser_error = None
+        try:
+            parsed = (response_parser or parse_llm_response)(
+                content, num_objects=num_objects, prompt_type=prompt_type
+            )
+        except ValueError as error:
+            parsed = None
+            parser_error = str(error)
         limit_violation = None
         clearance_violation = None
-        format_violation = None
+        format_violation = parser_error
         sample_disp = None
+        if parsed is None and "null" in content.lower():
+            print(f"[OpenAI Warning] Attempt {attempt + 1}: LLM output contains null. Finite numeric coordinates are required.")
+            format_violation = (
+                "Do NOT return null. You are provided with the complete geometry and bounds to select a valid, "
+                "collision-free candidate. Return finite numeric coordinates [x, y, z] for all fields."
+            )
         if parsed is not None:
             sample_xy = parsed["sample_xy"]
             sample_z = parsed.get("sample_z")
-            if prompt_type == "jacktoy":
+            if prompt_type in ("jacktoy", "3d_printer"):
                 if sample_z is None:
-                    print(f"[OpenAI Warning] Attempt {attempt + 1}: Jacktoy sample requires 3D coordinates [x, y, z], but only 2D was returned.")
+                    print(
+                        f"[OpenAI Warning] Attempt {attempt + 1}: "
+                        f"{prompt_type} sample requires 3D coordinates "
+                        "[x, y, z], but only 2D was returned."
+                    )
                     parsed = None
-                    format_violation = "Sample location for jack must be 3D [x, y, z] including height z coordinate."
+                    format_violation = "Sample location must be 3D [x, y, z] including height z coordinate."
                 else:
                     sample_xyz = [sample_xy[0], sample_xy[1], sample_z]
             else:
@@ -1790,18 +2097,19 @@ def query_openai_with_reprompt(
                 if not is_valid_limits:
                     print(f"[OpenAI Warning] Attempt {attempt + 1}: Sample {sample_disp} violates workspace limits: {limit_violation}")
                     parsed = None
-                elif object_meshes:
+                elif object_meshes or env_meshes:
                     is_valid_clearance, clearance_violation, min_d = validate_sample_clearance(
                         sample_xyz,
                         object_poses=object_poses,
                         object_meshes=object_meshes,
+                        env_meshes=env_meshes,
                         min_clearance=min_sample_clearance,
                     )
                     if not is_valid_clearance:
-                        print(f"[OpenAI Warning] Attempt {attempt + 1}: Sample {sample_disp} violates object clearance: {clearance_violation}")
+                        print(f"[OpenAI Warning] Attempt {attempt + 1}: Sample {sample_disp} violates clearance: {clearance_violation}")
                         parsed = None
                     else:
-                        print(f"[Clearance] Sample {sample_disp} satisfies object clearance (closest face: {min_d:.4f}m >= {min_sample_clearance:.4f}m)")
+                        print(f"[Clearance] Sample {sample_disp} satisfies clearance (closest surface: {min_d:.4f}m >= {min_sample_clearance:.4f}m)")
 
         success = parsed is not None
 
@@ -1870,7 +2178,22 @@ def query_openai_with_reprompt(
             return parsed
 
         if attempt < max_reprompts:
-            sample_fmt = "[x, y, z]" if prompt_type == "jacktoy" else "[x, y]"
+            # A clearance result depends on the live object pose. In vision-only
+            # mode, retry the original image request independently rather than
+            # reveal the result or retain the rejected response in model context.
+            if clearance_violation and state_from_images_only:
+                print(
+                    "[OpenAI] Rejecting sample locally and resampling without "
+                    "state-derived feedback."
+                )
+                current_response_id = last_response_id
+                retry_without_state_feedback = True
+                continue
+            sample_fmt = (
+                "[x, y, z]"
+                if prompt_type in ("jacktoy", "3d_printer")
+                else "[x, y]"
+            )
             disp = sample_disp if sample_disp else "sample"
             if prompt_type == "jacktoy":
                 format_template_str = (
@@ -1886,15 +2209,18 @@ def query_openai_with_reprompt(
                     lines.append(f"object {i} goal position: [x{i}, y{i}, z{i}]")
                 format_template_str = "\n".join(lines)
                 num_lines_str = f"{1 + 2 * num_objects} lines"
+            if response_format:
+                format_template_str = response_format
+                num_lines_str = "requested sample, subgoals, and trajectory JSON"
 
             if clearance_violation:
-                print(f"[OpenAI] Rejecting attempt {attempt + 1} due to object face clearance violation. Reprompting with constraint reminder...")
+                print(f"[OpenAI] Rejecting attempt {attempt + 1} due to surface clearance violation. Reprompting with constraint reminder...")
                 last_reprompt_feedback = (
-                    f"[IMPORTANT CORRECTION]: Previous proposed sample location {disp} was REJECTED because it is too close to an object face:\n"
+                    f"[IMPORTANT CORRECTION]: Previous proposed sample location {disp} was REJECTED because it is too close to a surface:\n"
                     f"  - {clearance_violation}\n"
-                    f"The end-effector sample MUST have at least {min_sample_clearance:.3g}m (30mm) clearance away from ALL object faces, "
+                    f"The end-effector sample MUST have at least {min_sample_clearance:.3g}m ({min_sample_clearance * 1000:.1f}mm) clearance away from ALL object and ramp surfaces, "
                     f"measured from the center of the spherical end-effector.\n"
-                    f"Please choose a different sample location {sample_fmt} that maintains at least {min_sample_clearance:.3g}m clearance from every object surface."
+                    f"Please choose a different sample location {sample_fmt} that maintains at least {min_sample_clearance:.3g}m clearance from every surface."
                 )
             elif limit_violation:
                 print(f"[OpenAI] Rejecting attempt {attempt + 1} due to workspace limit violation. Reprompting with constraint reminder...")
@@ -1953,8 +2279,12 @@ def query_ollama_with_reprompt(
     include_obj=True,
     object_poses=None,
     object_meshes=None,
-    min_sample_clearance=0.03,
+    env_meshes=None,
+    min_sample_clearance=0.035,
     prompt_type="anything",
+    state_from_images_only=False,
+    response_parser=None,
+    response_format=None,
 ):
     """Queries Ollama chat API, retaining multi-turn context and reprompting if needed."""
     endpoint = f"{ollama_url.rstrip('/')}/api/chat"
@@ -1968,11 +2298,14 @@ def query_ollama_with_reprompt(
     turn_messages = list(conversation_history) if conversation_history else []
     if len(turn_messages) == 0:
         turn_messages.append({"role": "system", "content": system_context})
+    retry_without_state_feedback = False
 
     for attempt in range(max_reprompts + 1):
+        is_state_private_retry = retry_without_state_feedback
+        retry_without_state_feedback = False
         if attempt == 0:
             turn_messages.append({"role": "user", "content": user_prompt})
-        else:
+        elif not is_state_private_retry:
             turn_messages.append({"role": "assistant", "content": content})
             turn_messages.append({"role": "user", "content": last_reprompt_feedback})
 
@@ -2041,19 +2374,36 @@ def query_ollama_with_reprompt(
         prompt_eval_dur = resp_data.get("prompt_eval_duration", 0) / 1e9
         eval_dur = resp_data.get("eval_duration", 0) / 1e9
 
-        parsed = parse_llm_response(content, num_objects=num_objects, prompt_type=prompt_type)
+        parser_error = None
+        try:
+            parsed = (response_parser or parse_llm_response)(
+                content, num_objects=num_objects, prompt_type=prompt_type
+            )
+        except ValueError as error:
+            parsed = None
+            parser_error = str(error)
         limit_violation = None
         clearance_violation = None
-        format_violation = None
+        format_violation = parser_error
         sample_disp = None
+        if parsed is None and "null" in content.lower():
+            print(f"[Ollama Warning] Attempt {attempt + 1}: LLM output contains null. Finite numeric coordinates are required.")
+            format_violation = (
+                "Do NOT return null. You are provided with the complete geometry and bounds to select a valid, "
+                "collision-free candidate. Return finite numeric coordinates [x, y, z] for all fields."
+            )
         if parsed is not None:
             sample_xy = parsed["sample_xy"]
             sample_z = parsed.get("sample_z")
-            if prompt_type == "jacktoy":
+            if prompt_type in ("jacktoy", "3d_printer"):
                 if sample_z is None:
-                    print(f"[Ollama Warning] Attempt {attempt + 1}: Jacktoy sample requires 3D coordinates [x, y, z], but only 2D was returned.")
+                    print(
+                        f"[Ollama Warning] Attempt {attempt + 1}: "
+                        f"{prompt_type} sample requires 3D coordinates "
+                        "[x, y, z], but only 2D was returned."
+                    )
                     parsed = None
-                    format_violation = "Sample location for jack must be 3D [x, y, z] including height z coordinate."
+                    format_violation = "Sample location must be 3D [x, y, z] including height z coordinate."
                 else:
                     sample_xyz = [sample_xy[0], sample_xy[1], sample_z]
             else:
@@ -2069,18 +2419,19 @@ def query_ollama_with_reprompt(
                 if not is_valid_limits:
                     print(f"[Ollama Warning] Attempt {attempt + 1}: Sample {sample_disp} violates workspace limits: {limit_violation}")
                     parsed = None
-                elif object_meshes:
+                elif object_meshes or env_meshes:
                     is_valid_clearance, clearance_violation, min_d = validate_sample_clearance(
                         sample_xyz,
                         object_poses=object_poses,
                         object_meshes=object_meshes,
+                        env_meshes=env_meshes,
                         min_clearance=min_sample_clearance,
                     )
                     if not is_valid_clearance:
-                        print(f"[Ollama Warning] Attempt {attempt + 1}: Sample {sample_disp} violates object clearance: {clearance_violation}")
+                        print(f"[Ollama Warning] Attempt {attempt + 1}: Sample {sample_disp} violates clearance: {clearance_violation}")
                         parsed = None
                     else:
-                        print(f"[Clearance] Sample {sample_disp} satisfies object clearance (closest face: {min_d:.4f}m >= {min_sample_clearance:.4f}m)")
+                        print(f"[Clearance] Sample {sample_disp} satisfies clearance (closest surface: {min_d:.4f}m >= {min_sample_clearance:.4f}m)")
 
         success = parsed is not None
 
@@ -2138,7 +2489,18 @@ def query_ollama_with_reprompt(
             return parsed
 
         if attempt < max_reprompts:
-            sample_fmt = "[x, y, z]" if prompt_type == "jacktoy" else "[x, y]"
+            if clearance_violation and state_from_images_only:
+                print(
+                    "[Ollama] Rejecting sample locally and resampling without "
+                    "state-derived feedback."
+                )
+                retry_without_state_feedback = True
+                continue
+            sample_fmt = (
+                "[x, y, z]"
+                if prompt_type in ("jacktoy", "3d_printer")
+                else "[x, y]"
+            )
             disp = sample_disp if sample_disp else "sample"
             if prompt_type == "jacktoy":
                 format_template_str = (
@@ -2154,15 +2516,18 @@ def query_ollama_with_reprompt(
                     lines.append(f"object {i} goal position: [x{i}, y{i}, z{i}]")
                 format_template_str = "\n".join(lines)
                 num_lines_str = f"{1 + 2 * num_objects} lines"
+            if response_format:
+                format_template_str = response_format
+                num_lines_str = "requested sample, subgoals, and trajectory JSON"
 
             if clearance_violation:
-                print(f"[Ollama] Rejecting attempt {attempt + 1} due to object face clearance violation. Reprompting with constraint reminder...")
+                print(f"[Ollama] Rejecting attempt {attempt + 1} due to surface clearance violation. Reprompting with constraint reminder...")
                 last_reprompt_feedback = (
-                    f"[IMPORTANT CORRECTION]: Previous proposed sample location {disp} was REJECTED because it is too close to an object face:\n"
+                    f"[IMPORTANT CORRECTION]: Previous proposed sample location {disp} was REJECTED because it is too close to a surface:\n"
                     f"  - {clearance_violation}\n"
-                    f"The end-effector sample MUST have at least {min_sample_clearance:.3g}m (30mm) clearance away from ALL object faces, "
+                    f"The end-effector sample MUST have at least {min_sample_clearance:.3g}m ({min_sample_clearance * 1000:.1f}mm) clearance away from ALL object and ramp surfaces, "
                     f"measured from the center of the spherical end-effector.\n"
-                    f"Please choose a different sample location {sample_fmt} that maintains at least {min_sample_clearance:.3g}m clearance from every object surface."
+                    f"Please choose a different sample location {sample_fmt} that maintains at least {min_sample_clearance:.3g}m clearance from every surface."
                 )
             elif limit_violation:
                 print(f"[Ollama] Rejecting attempt {attempt + 1} due to workspace limit violation. Reprompting with constraint reminder...")
@@ -2301,13 +2666,13 @@ class LLMQueryController:
         self.sample_channel = args.sample_channel or channels_cfg.get("LLM_sample", "LLM_SAMPLE")
         self.subgoal_channel = args.subgoal_channel or channels_cfg.get("LLM_subgoal", "LLM_SUBGOAL")
 
-        # 2. Load Sampling Parameters (z_height)
+        # 2. Locate sampling parameters.  z_height is only a planar-anything
+        # fallback, never an override for an LLM-selected 3D sample height.
         self.sampling_params_path = (
             getattr(args, "sampling_params_file", None)
             or op.join(params_dir, "sampling_params.yaml")
         )
-        self.z_height = self.load_sampling_z_height()
-        print(f"[Config] Using sample z_height: {self.z_height:.4f} (from {self.sampling_params_path})")
+        self.z_height = None
 
         # 2b. Load Workspace & Robot Radius Limits
         self.workspace_buffer = getattr(args, "workspace_buffer", 0.01)
@@ -2322,12 +2687,6 @@ class LLMQueryController:
             else:
                 c3plus_opt_path = c3plus_candidate
         self.c3plus_options_path = c3plus_opt_path
-        self.workspace_limits, self.robot_radius_limits = self.load_c3_limits()
-        print(f"[Config] Loaded workspace & radius limits from: {self.c3plus_options_path} (inward buffer: {self.workspace_buffer * 100:.1f} cm)")
-        if self.workspace_limits:
-            print(f"  workspace_limits: {self.workspace_limits}")
-        if self.robot_radius_limits:
-            print(f"  robot_radius_limits: {self.robot_radius_limits}")
 
         # 3. Load Simulation Parameters (Object models)
         sim_params_path = op.join(params_dir, "sim_params.yaml")
@@ -2338,9 +2697,11 @@ class LLMQueryController:
         for ctx in self.object_contexts:
             print(f"  Object {ctx['object_index']}: {ctx['object_name']} (SDF: {ctx['sdf_path']}, OBJ: {ctx['obj_path']})")
 
-        self.min_sample_clearance = getattr(args, "min_sample_clearance", 0.03)
         self.object_meshes = load_object_meshes(self.object_contexts)
-        print(f"[Config] Object face clearance check: min {self.min_sample_clearance * 1000:.1f}mm clearance across {len(self.object_meshes)} object mesh(es).")
+        self.env_contexts = load_environment_files_context(self.demo_name)
+        if self.env_contexts:
+            for env in self.env_contexts:
+                print(f"[Config] Found fixed environment '{env['env_name']}': URDF {env['urdf_path']}, {len(env['objs'])} OBJ mesh(es)")
 
         # 4. Fallback goal parameters
         goal_params_path = op.join(params_dir, "goal_params.yaml")
@@ -2351,16 +2712,44 @@ class LLMQueryController:
                 self.fallback_goals = {
                     "positions": goal_cfg.get("fixed_target_positions", []),
                     "orientations": goal_cfg.get("fixed_target_orientations", []),
+                    "ramp_position": goal_cfg.get("ramp_position"),
+                    "ramp_orientation": goal_cfg.get("ramp_orientation"),
                 }
+
+        # Ramp pose configuration (for 3d_printer)
+        ramp_pos_arg = getattr(args, "ramp_position", None)
+        ramp_quat_arg = getattr(args, "ramp_orientation", None)
+        self.ramp_position = (
+            ramp_pos_arg
+            or (self.fallback_goals and self.fallback_goals.get("ramp_position"))
+            or DEFAULT_RAMP_POSITION
+        )
+        self.ramp_orientation = (
+            ramp_quat_arg
+            or (self.fallback_goals and self.fallback_goals.get("ramp_orientation"))
+            or DEFAULT_RAMP_ORIENTATION
+        )
+        self.env_meshes = load_environment_meshes(
+            self.env_contexts,
+            ramp_position=self.ramp_position,
+            ramp_orientation=self.ramp_orientation,
+        )
 
         # 5. Load Prompt Templates (Base and Update)
         self.prompt_type = getattr(args, "prompt_type", None)
         if not self.prompt_type:
             if "jack" in self.demo_name.lower():
                 self.prompt_type = "jacktoy"
+            elif self.demo_name == "3d_printer":
+                self.prompt_type = "3d_printer"
             else:
                 self.prompt_type = "anything"
         print(f"[Config] Prompt template type: '{self.prompt_type}' (demo: '{self.demo_name}')")
+        if self.prompt_type == "anything":
+            self.z_height = self.load_sampling_z_height()
+            print(f"[Config] Using planar sample z_height: {self.z_height:.4f} (from {self.sampling_params_path})")
+        else:
+            print("[Config] 3D sample height is provided by the LLM; sampling_params.z_height is not used.")
 
         prompt_base_path = getattr(args, "prompt_base_file", None)
         if not prompt_base_path or not op.exists(prompt_base_path):
@@ -2370,6 +2759,11 @@ class LLMQueryController:
                     op.join(DAIRLIB_DIR, "examples", "sampling_c3", "model_prompt_base_jacktoy.txt"),
                     getattr(args, "prompt_file", None),
                     op.join(DAIRLIB_DIR, "examples", "sampling_c3", "model_prompt_base.txt"),
+                ]
+            elif self.prompt_type == "3d_printer":
+                candidates = [
+                    op.join(DAIRLIB_DIR, "examples", "sampling_c3", "3d_printer", "model_prompt_base.txt"),
+                    getattr(args, "prompt_file", None),
                 ]
             else:
                 candidates = [
@@ -2399,6 +2793,10 @@ class LLMQueryController:
                     op.join(DAIRLIB_DIR, "examples", "sampling_c3", "model_prompt_update_jacktoy.txt"),
                     op.join(DAIRLIB_DIR, "examples", "sampling_c3", "model_prompt_update.txt"),
                 ]
+            elif self.prompt_type == "3d_printer":
+                candidates = [
+                    op.join(DAIRLIB_DIR, "examples", "sampling_c3", "3d_printer", "model_prompt_update.txt"),
+                ]
             else:
                 candidates = [
                     op.join(DAIRLIB_DIR, "examples", "sampling_c3", "anything", "model_prompt_update.txt"),
@@ -2417,13 +2815,31 @@ class LLMQueryController:
             self.prompt_update_template = self.prompt_base_template
             print(f"[Config] Using base prompt template for updates.")
 
+        # Load Workspace & Radius Limits from the controller parameter file.
+        self.workspace_limits, self.robot_radius_limits = self.load_c3_limits()
+        source_desc = f"{self.c3plus_options_path} (inward buffer: {self.workspace_buffer * 100:.1f} cm)"
+        print(f"[Config] Loaded workspace & radius limits from: {source_desc}")
+        if self.workspace_limits:
+            print(f"  workspace_limits: {self.workspace_limits}")
+        if self.robot_radius_limits:
+            print(f"  robot_radius_limits: {self.robot_radius_limits}")
+
+        # Load Clearance Check Threshold (prioritizing prompt template e.g. 0.035 for 3d_printer)
+        self.min_sample_clearance = self.load_sample_clearance()
+        prompt_has_clearance = extract_clearance_from_prompt(self.prompt_base_template) is not None
+        clearance_source = "prompt template" if prompt_has_clearance else "default/configured"
+        print(
+            f"[Config] Clearance check: min {self.min_sample_clearance * 1000:.1f}mm ({self.min_sample_clearance:.4f}m) "
+            f"from {clearance_source} across {len(self.object_meshes)} object mesh(es) and {len(self.env_meshes)} environment mesh(es)."
+        )
+
         # Context Window Management & Service Tier
         self.conversation_history = []
         self.last_response_id = None
         self.context_token_count = 0
         self.context_start_session_tokens = 0
         self.active_context_tokens = 0
-        self.context_limit_tokens = getattr(args, "context_limit_tokens", 250000)
+        self.context_limit_tokens = getattr(args, "context_limit_tokens", 260000)
         self.service_tier = getattr(args, "service_tier", "standard")
         print(f"[Config] Context limit: {self.context_limit_tokens:,} tokens | Service tier: {self.service_tier}")
 
@@ -2435,7 +2851,7 @@ class LLMQueryController:
                 getattr(args, "api_key", None), getattr(args, "api_key_file", None)
             )
             self.api_base = getattr(args, "api_base", "https://api.openai.com/v1")
-            raw_model = args.model if args.model else "gpt-6-luna"
+            raw_model = args.model if args.model else "gpt-6.1-sol"
             self.model = normalize_model_name(raw_model)
             print(f"[Config] LLM Provider: OpenAI (model: {self.model}, service_tier: {self.service_tier}, reasoning_effort: {self.reasoning_effort}, API base: {self.api_base})")
             if self.api_key:
@@ -2480,6 +2896,7 @@ class LLMQueryController:
         self._running = False
         self._reposition_trigger_event = threading.Event()
         self.handled_repositioning = False
+        self.prev_is_c3 = None
 
     def load_sampling_z_height(self):
         """Loads z_height from sampling_params.yaml, defaulting to 0.002 if missing."""
@@ -2494,9 +2911,14 @@ class LLMQueryController:
                 print(f"[Warning] Error reading {self.sampling_params_path}: {e}")
         return z
 
-    def load_c3_limits(self):
-        """Loads workspace_limits and robot_radius_limits from sampling_c3plus_options.yaml,
-        applying inward workspace_buffer (default 0.01m = 1cm)."""
+    def load_c3_limits(self, prompt_text=None):
+        """Loads controller limits from its active C3 parameter file.
+
+        The parameter file governs the controller's feasible workspace, so it
+        must take precedence over descriptive prompt text.  Prompt extraction
+        is retained only as a compatibility fallback when no parameter-file
+        limit is available.
+        """
         workspace_limits = None
         robot_radius_limits = None
         if self.c3plus_options_path and op.exists(self.c3plus_options_path):
@@ -2508,6 +2930,16 @@ class LLMQueryController:
                         robot_radius_limits = cfg.get("robot_radius_limits", None)
             except Exception as e:
                 print(f"[Warning] Error reading limits from {self.c3plus_options_path}: {e}")
+
+        # Keep legacy/custom prompts usable when a demo has no controller
+        # limits in YAML, but never let a prompt override those limits.
+        if workspace_limits is None and robot_radius_limits is None:
+            text = prompt_text
+            if not text and hasattr(self, "prompt_base_template"):
+                text = self.prompt_base_template
+            if text:
+                workspace_limits, robot_radius_limits = extract_limits_from_prompt(text)
+
         buffer = getattr(self, "workspace_buffer", 0.01)
         if buffer:
             workspace_limits, robot_radius_limits = apply_limits_buffer(
@@ -2515,25 +2947,71 @@ class LLMQueryController:
             )
         return workspace_limits, robot_radius_limits
 
+    def load_sample_clearance(self, prompt_text=None):
+        """Loads minimum sample clearance from prompt text if specified (e.g. 0.035 for 3d_printer),
+        or from --min-sample-clearance CLI arg if explicitly provided,
+        or defaults based on prompt_type (0.035 for 3d_printer, 0.03 for others)."""
+        text = prompt_text
+        if not text and hasattr(self, "prompt_base_template"):
+            text = self.prompt_base_template
+
+        if text:
+            val = extract_clearance_from_prompt(text)
+            if val is not None:
+                return val
+
+        arg_val = getattr(self.args, "min_sample_clearance", None)
+        if arg_val is not None:
+            return float(arg_val)
+
+        if getattr(self, "prompt_type", None) == "3d_printer":
+            return 0.035
+        return 0.03
+
+    def parse_response(self, text, num_objects=2, prompt_type=None):
+        return parse_llm_response(text, num_objects=num_objects, prompt_type=prompt_type)
+
+    def publish_llm_messages(self, parsed_llm, sample_msg, subgoal_msg):
+        self.broadcaster.start_broadcasting(sample_msg, subgoal_msg)
+
     def _on_debug(self, channel, data):
         msg = dairlib.lcmt_sampling_c3_debug.decode(data)
+        stop_broadcaster = False
         with self._lock:
             self.latest_debug_msg = msg
             is_c3 = msg.is_c3_mode
+            prev_c3 = self.prev_is_c3
+            self.prev_is_c3 = is_c3
 
-        if is_c3:
-            # Controller is running in C3 mode; reset handled flag so next reposition triggers
-            if self.handled_repositioning:
-                print("[LCM] Controller transitioned to C3 mode.")
-                self.handled_repositioning = False
-        else:
-            # Controller is in repositioning mode
-            if not self.handled_repositioning:
-                print("\n" + "=" * 60)
-                print("[LCM] Controller ENTERED REPOSITIONING MODE!")
-                print("=" * 60)
-                self.handled_repositioning = True
-                self._reposition_trigger_event.set()
+            if is_c3:
+                # Controller is running in C3 mode; reset handled flag so next reposition triggers.
+                # Do NOT stop broadcasting here: continue broadcasting sample and subgoal during C3 mode.
+                if self.handled_repositioning:
+                    print("[LCM] Controller transitioned to C3 mode.")
+                    self.handled_repositioning = False
+                    self._reposition_trigger_event.clear()
+            else:
+                # Controller is in repositioning mode
+                # Stop broadcasting only when the controller goes from c3 mode -> repositioning mode
+                if prev_c3 is True:
+                    print("\n" + "=" * 60)
+                    print("[LCM] Controller transitioned from C3 mode -> REPOSITIONING MODE!")
+                    print("=" * 60)
+                    stop_broadcaster = True
+
+                if not self.handled_repositioning:
+                    if prev_c3 is not True:
+                        print("\n" + "=" * 60)
+                        print("[LCM] Controller ENTERED REPOSITIONING MODE!")
+                        print("=" * 60)
+                    self.handled_repositioning = True
+                    self._reposition_trigger_event.set()
+                    if prev_c3 is True:
+                        stop_broadcaster = True
+
+        if stop_broadcaster and self.broadcaster.is_broadcasting:
+            print("[LCM] Stopping broadcaster upon transition from C3 mode -> repositioning mode.")
+            self.broadcaster.stop()
 
     def _on_actual(self, channel, data):
         msg = dairlib.lcmt_c3_state.decode(data)
@@ -2561,6 +3039,10 @@ class LLMQueryController:
             if hasattr(self, "token_logger") and self.token_logger:
                 self.context_start_session_tokens = self.token_logger.session_total_tokens
 
+    def is_first_prompt_in_context(self):
+        """Returns whether the next request starts a fresh context window."""
+        return not self.conversation_history and self.last_response_id is None
+
     def build_prompt(self, template_or_actual, actual_or_final=None, final_parsed=None):
         """Populates the prompt template with current object poses and final goals."""
         if isinstance(template_or_actual, str):
@@ -2576,13 +3058,26 @@ class LLMQueryController:
             obj_name = self.object_contexts[i]["object_name"]
             prompt = prompt.replace(f"{{object {i}}}", obj_name)
 
-            # Current pose
-            if i < len(actual_parsed["objects"]):
-                q_act = actual_parsed["objects"][i]["quaternion_wxyz"]
-                p_act = actual_parsed["objects"][i]["position_xyz"]
+            # Default poses
+            if getattr(self, "prompt_type", None) == "3d_printer":
+                default_q_act = [0.5, 0.5, -0.5, 0.5]
+                default_p_act = [0.3551, 0.1829, 0.0210]
+                default_q_goal = [0.5, -0.5, 0.5, 0.5]
+                default_p_goal = [0.4791, -0.1028, 0.0710]
             else:
-                q_act = [1.0, 0.0, 0.0, 0.0]
-                p_act = [0.5, 0.0, 0.0]
+                default_q_act = [1.0, 0.0, 0.0, 0.0]
+                default_p_act = [0.5, 0.0, 0.0]
+                default_q_goal = [1.0, 0.0, 0.0, 0.0]
+                default_p_goal = [0.5, 0.0, 0.0]
+
+            # Current pose
+            actual_objects = (actual_parsed or {}).get("objects", [])
+            if i < len(actual_objects):
+                q_act = actual_objects[i]["quaternion_wxyz"]
+                p_act = actual_objects[i]["position_xyz"]
+            else:
+                q_act = default_q_act
+                p_act = default_p_act
 
             prompt = prompt.replace(
                 f"{{object {i} orientation}}",
@@ -2599,10 +3094,10 @@ class LLMQueryController:
                 p_goal = final_parsed["objects"][i]["position_xyz"]
             elif self.fallback_goals and i < len(self.fallback_goals.get("positions", [])):
                 p_goal = self.fallback_goals["positions"][i]
-                q_goal = self.fallback_goals["orientations"][i] if i < len(self.fallback_goals.get("orientations", [])) else [1.0, 0.0, 0.0, 0.0]
+                q_goal = self.fallback_goals["orientations"][i] if i < len(self.fallback_goals.get("orientations", [])) else default_q_goal
             else:
-                q_goal = [1.0, 0.0, 0.0, 0.0]
-                p_goal = [0.5, 0.0, 0.0]
+                q_goal = default_q_goal
+                p_goal = default_p_goal
 
             prompt = prompt.replace(
                 f"{{object {i} final orientation goal}}",
@@ -2653,14 +3148,63 @@ class LLMQueryController:
             f"[{p_jack_goal[0]:.4f}, {p_jack_goal[1]:.4f}, {p_jack_goal[2]:.4f}]"
         )
 
+        # Populate Cone-specific placeholders (for 3d_printer if prompt uses named placeholders)
+        cone_objs = actual_parsed.get("objects", []) if actual_parsed else []
+        if len(cone_objs) > 0:
+            q_cone_act = cone_objs[0]["quaternion_wxyz"]
+            p_cone_act = cone_objs[0]["position_xyz"]
+        else:
+            q_cone_act = [0.5, 0.5, -0.5, 0.5]
+            p_cone_act = [0.3551, 0.1829, 0.0210]
+
+        if final_parsed and len(final_parsed.get("objects", [])) > 0:
+            q_cone_goal = final_parsed["objects"][0]["quaternion_wxyz"]
+            p_cone_goal = final_parsed["objects"][0]["position_xyz"]
+        elif self.fallback_goals and len(self.fallback_goals.get("positions", [])) > 0:
+            p_cone_goal = self.fallback_goals["positions"][0]
+            q_cone_goal = self.fallback_goals["orientations"][0] if len(self.fallback_goals.get("orientations", [])) > 0 else [0.5, -0.5, 0.5, 0.5]
+        else:
+            q_cone_goal = [0.5, -0.5, 0.5, 0.5]
+            p_cone_goal = [0.4791, -0.1028, 0.0710]
+
+        prompt = prompt.replace(
+            "{cone orientation}",
+            f"[{q_cone_act[0]:.4f}, {q_cone_act[1]:.4f}, {q_cone_act[2]:.4f}, {q_cone_act[3]:.4f}]"
+        )
+        prompt = prompt.replace(
+            "{cone position}",
+            f"[{p_cone_act[0]:.4f}, {p_cone_act[1]:.4f}, {p_cone_act[2]:.4f}]"
+        )
+        prompt = prompt.replace(
+            "{cone final orientation goal}",
+            f"[{q_cone_goal[0]:.4f}, {q_cone_goal[1]:.4f}, {q_cone_goal[2]:.4f}, {q_cone_goal[3]:.4f}]"
+        )
+        prompt = prompt.replace(
+            "{cone final position goal}",
+            f"[{p_cone_goal[0]:.4f}, {p_cone_goal[1]:.4f}, {p_cone_goal[2]:.4f}]"
+        )
+
+        # Populate Ramp pose placeholders (for 3d_printer)
+        prompt = populate_ramp_pose(
+            prompt,
+            ramp_position=getattr(self, "ramp_position", None),
+            ramp_orientation=getattr(self, "ramp_orientation", None),
+        )
+
+        # Populate End-Effector position placeholders
+        ee_pos = actual_parsed.get("ee_position") if actual_parsed else None
+        prompt = populate_ee_pose(prompt, ee_position=ee_pos)
+
         return prompt
 
     def handle_repositioning_event(self):
         """Executes the LLM querying and message broadcasting pipeline."""
         t_event_start = time.time()
 
-        # 1. Stop any active broadcast immediately
+        # 1. Stop any active broadcast immediately and clear sample target on controller
         self.broadcaster.stop()
+        clear_sample_msg = create_sample_message([0.0, 0.0, 0.0])
+        self.lc.publish(self.sample_channel, clear_sample_msg.encode())
 
         # 2. Extract current object poses
         print("[Query] Waiting briefly for latest state messages...")
@@ -2673,13 +3217,17 @@ class LLMQueryController:
         if act_msg is None:
             print("[Warning] No C3_ACTUAL message received yet. Waiting up to 1.0s...")
             t_wait = time.time()
-            while self.latest_actual_msg is None and (time.time() - t_wait) < 1.0:
-                self.lc.handle_timeout(100)
-            with self._lock:
-                act_msg = self.latest_actual_msg
+            while (time.time() - t_wait) < 1.0:
+                time.sleep(0.02)
+                with self._lock:
+                    act_msg = self.latest_actual_msg
+                if act_msg is not None:
+                    break
 
         if act_msg is None:
             print("[Error] Cannot proceed without C3_ACTUAL state.")
+            with self._lock:
+                self.handled_repositioning = False
             return
 
         actual_parsed = parse_state_vector(act_msg.state)
@@ -2711,27 +3259,34 @@ class LLMQueryController:
                 f"Context accumulated {self.context_token_count:,} tokens (>= {self.context_limit_tokens:,} limit)"
             )
 
-        is_first_prompt = (len(self.conversation_history) == 0 and self.last_response_id is None)
+        is_first_prompt = self.is_first_prompt_in_context()
         selected_template = self.prompt_base_template if is_first_prompt else self.prompt_update_template
         prompt_type = "model_prompt_base" if is_first_prompt else "model_prompt_update"
         is_base = (prompt_type == "model_prompt_base")
         resp_chain_str = f", previous_response_id: {self.last_response_id[:16]}..." if self.last_response_id else ", initial prompt"
         print(f"[Context] Repositioning event #{self.event_count + 1}: prompt type = {prompt_type} "
               f"(active history: {len(self.conversation_history)} msgs, current context tokens: {self.context_token_count:,}{resp_chain_str}, "
-              f"OBJ files: {'included in context' if is_base else 'retained in context (not re-sent)'})")
+              f"OBJ files: {'included' if is_base else 'retained from first prompt'})")
 
         self.event_count += 1
         t_prompt_build_start = time.time()
-        context_str = format_object_files_context_str(self.object_contexts, include_obj=is_base)
+        context_str = format_object_files_context_str(
+            self.object_contexts,
+            include_obj=is_base,
+            env_contexts=getattr(self, "env_contexts", None),
+        )
         task_prompt = self.build_prompt(selected_template, actual_parsed, final_parsed)
         t_prompt_build = time.time() - t_prompt_build_start
 
         # 4. Query LLM with reprompting and context retention
         t_query_start = time.time()
         max_tokens = getattr(self.args, "max_tokens", 4096)
-        # Reload limits and z_height dynamically so updates in parameter YAMLs take effect immediately
-        self.workspace_limits, self.robot_radius_limits = self.load_c3_limits()
-        self.z_height = self.load_sampling_z_height()
+        # Reload limits and clearance dynamically.  Only the planar anything
+        # demo reads sampling z_height; 3D samples retain the LLM-provided z.
+        self.workspace_limits, self.robot_radius_limits = self.load_c3_limits(prompt_text=selected_template)
+        self.min_sample_clearance = self.load_sample_clearance(prompt_text=selected_template)
+        if self.prompt_type == "anything":
+            self.z_height = self.load_sampling_z_height()
         if self.provider == "openai":
             if not self.api_key:
                 self.api_key = resolve_openai_api_key(
@@ -2739,6 +3294,8 @@ class LLMQueryController:
                 )
                 if not self.api_key:
                     print("[Error] Cannot query OpenAI without API key. Set OPENAI_API_KEY or pass --api-key.")
+                    with self._lock:
+                        self.handled_repositioning = False
                     return
             parsed_llm = query_openai_with_reprompt(
                 api_key=self.api_key,
@@ -2761,8 +3318,13 @@ class LLMQueryController:
                 include_obj=is_base,
                 object_poses=actual_parsed.get("objects", []),
                 object_meshes=self.object_meshes,
+                env_meshes=getattr(self, "env_meshes", None),
                 min_sample_clearance=self.min_sample_clearance,
                 prompt_type=self.prompt_type,
+                state_from_images_only=getattr(self, "state_from_images_only", False),
+                response_parser=self.parse_response,
+                response_format=getattr(self, "response_format", None),
+                request_timeout=getattr(self.args, "request_timeout", 600),
             )
         else:
             parsed_llm = query_ollama_with_reprompt(
@@ -2784,8 +3346,12 @@ class LLMQueryController:
                 include_obj=is_base,
                 object_poses=actual_parsed.get("objects", []),
                 object_meshes=self.object_meshes,
+                env_meshes=getattr(self, "env_meshes", None),
                 min_sample_clearance=self.min_sample_clearance,
                 prompt_type=self.prompt_type,
+                state_from_images_only=getattr(self, "state_from_images_only", False),
+                response_parser=self.parse_response,
+                response_format=getattr(self, "response_format", None),
             )
         t_query = time.time() - t_query_start
 
@@ -2793,6 +3359,8 @@ class LLMQueryController:
             print("[Error] Failed to obtain valid format from LLM.")
             if hasattr(self, "token_logger") and self.token_logger:
                 self.context_token_count = self.token_logger.session_total_tokens - self.context_start_session_tokens
+            with self._lock:
+                self.handled_repositioning = False
             return
 
         # Update conversation context history, last response ID, and context token count
@@ -2824,10 +3392,13 @@ class LLMQueryController:
         objects_quat = parsed_llm["objects_quat"]
 
         # 5. Build LCM messages matching publish_llm_subgoal_and_sample.py
-        # For jacktoy, use model-returned z (do not fall back to z_height); for anything, use self.z_height if z not returned
-        if self.prompt_type == "jacktoy":
+        # Spatial demos require the model to return z; planar demos may use the
+        # sampling parameter's fixed height.
+        if self.prompt_type in ("jacktoy", "3d_printer"):
             if sample_z is None:
-                raise ValueError("Jacktoy requires a 3D sample location [x, y, z] returned by the model")
+                raise ValueError(
+                    f"{self.prompt_type} requires a 3D sample location [x, y, z] returned by the model"
+                )
             sample_3d = [sample_xy[0], sample_xy[1], sample_z]
             z_source = f"model-returned z={sample_z:.4f}"
         else:
@@ -2848,7 +3419,7 @@ class LLMQueryController:
         print("=" * 50 + "\n")
 
         # 6. Start broadcasting messages
-        self.broadcaster.start_broadcasting(sample_msg, subgoal_msg)
+        self.publish_llm_messages(parsed_llm, sample_msg, subgoal_msg)
 
         t_event_total = time.time() - t_event_start
         print(f"[Timing] Repositioning event #{self.event_count} complete in {t_event_total:.2f}s (Prompt query: {t_query:.2f}s, Prompt build: {t_prompt_build:.3f}s)")
@@ -2879,6 +3450,8 @@ class LLMQueryController:
                         self.handle_repositioning_event()
                     except Exception as e:
                         print(f"[Error] Exception in handle_repositioning_event: {e}")
+                        with self._lock:
+                            self.handled_repositioning = False
 
         worker_thread = threading.Thread(target=worker, daemon=True)
         worker_thread.start()
@@ -2964,8 +3537,8 @@ def main(controller_cls=LLMQueryController, configure_parser=None):
         "--prompt-type", "--prompt_type",
         type=str,
         default=None,
-        choices=["anything", "jacktoy"],
-        help="Prompt template type: 'anything' (planar multi-object) or 'jacktoy' (3D tumbling jack). If not specified, inferred from --demo-name (default: anything)",
+        choices=["anything", "jacktoy", "3d_printer"],
+        help="Prompt template type: 'anything' (planar multi-object), 'jacktoy' (3D tumbling jack), or '3d_printer' (3D cone-on-ramp). If not specified, inferred from --demo-name (default: anything)",
     )
     parser.add_argument(
         "--prompt-base-file", "--prompt_base_file",
@@ -2980,6 +3553,20 @@ def main(controller_cls=LLMQueryController, configure_parser=None):
         help="Path to subsequent update prompt template file (default: resolved based on --prompt-type / --demo-name)",
     )
     parser.add_argument(
+        "--ramp-position", "--ramp_position",
+        type=float,
+        nargs=3,
+        default=None,
+        help="Ramp world position [x, y, z] for 3d_printer (default: [0.5391, -0.1534, -0.0290])",
+    )
+    parser.add_argument(
+        "--ramp-orientation", "--ramp_orientation",
+        type=float,
+        nargs=4,
+        default=None,
+        help="Ramp world orientation quaternion [qw, qx, qy, qz] for 3d_printer (default: [0.7071, 0.0, 0.0, -0.7071])",
+    )
+    parser.add_argument(
         "--prompt-file",
         type=str,
         default=None,
@@ -2988,8 +3575,8 @@ def main(controller_cls=LLMQueryController, configure_parser=None):
     parser.add_argument(
         "--context-limit-tokens", "--context_limit_tokens",
         type=int,
-        default=250000,
-        help="Context window token limit before resetting conversation context (default: 250000)",
+        default=260000,
+        help="Context window token limit before resetting conversation context (default: 260000)",
     )
     parser.add_argument(
         "--service-tier", "--service_tier",
@@ -3035,6 +3622,12 @@ def main(controller_cls=LLMQueryController, configure_parser=None):
         help="Maximum reprompt attempts if output format doesn't match (default: 5)",
     )
     parser.add_argument(
+        "--request-timeout", "--request_timeout",
+        type=float,
+        default=600.0,
+        help="OpenAI HTTP read timeout in seconds; a timed-out request is retried once (default: 600)",
+    )
+    parser.add_argument(
         "--token-log-file",
         type=str,
         default=op.join(DAIRLIB_DIR, "examples", "sampling_c3", "llm_tokens.csv"),
@@ -3044,7 +3637,7 @@ def main(controller_cls=LLMQueryController, configure_parser=None):
         "--sampling-params-file",
         type=str,
         default=None,
-        help="Path to sampling_params.yaml to read z_height (default: examples/sampling_c3/<demo_name>/parameters/sampling_params.yaml)",
+        help="Path to sampling_params.yaml; z_height is used only by the planar anything demo (default: examples/sampling_c3/<demo_name>/parameters/sampling_params.yaml)",
     )
     parser.add_argument(
         "--c3plus-options-file", "--c3-options-file",
@@ -3061,8 +3654,8 @@ def main(controller_cls=LLMQueryController, configure_parser=None):
     parser.add_argument(
         "--min-sample-clearance", "--min_sample_clearance",
         type=float,
-        default=0.03,
-        help="Minimum clearance in meters between end-effector sample and any object face (default: 0.03 = 30mm)",
+        default=None,
+        help="Minimum clearance in meters between end-effector sample and any object or ramp surface (default: inferred from prompt e.g. 0.035, or 0.03)",
     )
     parser.add_argument(
         "--hardware",

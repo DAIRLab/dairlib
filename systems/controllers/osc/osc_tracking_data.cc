@@ -91,7 +91,8 @@ void OscTrackingData::UpdateDesired(
   if (traj.has_derivative()) {
     if (traj.rows() == 2 * n_ydot_) {
       y_des_ = traj.value(t).topRows(n_y_);
-      ydot_des_ = traj.EvalDerivative(t, 1).topRows(n_ydot_);
+      // A stacked state trajectory supplies position and velocity independently.
+      ydot_des_ = traj.value(t).bottomRows(n_ydot_);
       yddot_des_ = traj.EvalDerivative(t, 1).bottomRows(n_ydot_);
     } else {
       y_des_ = traj.value(t);

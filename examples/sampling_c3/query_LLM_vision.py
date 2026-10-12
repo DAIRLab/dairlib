@@ -7,7 +7,7 @@ LLM_SUBGOAL messages.  The difference is the information sent to the model.
 Current and final object poses are used only inside the local renderer.  The
 model receives three calibrated scene images, camera parameters, the SDF/model
 context, a pose-free scene description, and the selected model_prompt text.
-It never receives the objects' current or final world poses as text.
+It never receives live scene state as text.
 """
 
 import base64
@@ -69,14 +69,17 @@ DEFAULT_CAMERAS = [
 ]
 
 _POSE_PLACEHOLDER = re.compile(
-    r"\{(?:object\s+\d+\s+(?:orientation|position|final orientation goal|final position goal)"
-    r"|jack\s+(?:orientation|position|final orientation goal|final position goal))\}",
+    r"\{(?:(?:object\s+\d+|jack|cone)\s+(?:orientation|position|final orientation goal|final position goal))\}",
     flags=re.IGNORECASE | re.MULTILINE,
 )
 
 _STATE_POSE_FIELD = re.compile(
-    r"^\s*(?:orientation\s*\[\s*qw\s*,\s*qx\s*,\s*qy\s*,\s*qz\s*\]"
-    r"|position\s*\[\s*x\s*,\s*y\s*,\s*z\s*\])\s*:",
+    r"^\s*(?:(?:current|final)\s+)?(?:(?:model-origin\s+)?(?:orientation|position))\s*\[\s*(?:qw\s*,\s*qx\s*,\s*qy\s*,\s*qz|x\s*,\s*y\s*,\s*z)\s*\]\s*:",
+    flags=re.IGNORECASE | re.MULTILINE,
+)
+
+_CURRENT_EE_STATE_FIELD = re.compile(
+    r"^\s*current\s+(?:end[- ]?effector|ee)\s+(?:orientation|position|pose|velocity)\b.*:",
     flags=re.IGNORECASE | re.MULTILINE,
 )
 
@@ -89,15 +92,18 @@ VISION_STATE_REPLACEMENT = (
 )
 
 
-def strip_object_pose_text(template, object_contexts):
+def strip_object_pose_text(template, object_contexts, ramp_position=None, ramp_orientation=None):
     """Replaces the template's state-pose block with a vision-only directive.
 
-    Object names are still expanded.  Workspace bounds, output schemas, and SDF
+    Object names and ramp poses are still expanded.  Workspace bounds, output schemas, and SDF
     model-frame geometry remain because none of those reveal a scene pose.
     """
     prompt = template
     for i, context in enumerate(object_contexts):
         prompt = prompt.replace(f"{{object {i}}}", context["object_name"])
+
+    # The ramp transform is fixed environment geometry, not live state.
+    prompt = base.populate_ramp_pose(prompt, ramp_position, ramp_orientation)
 
     lines = prompt.splitlines()
     pose_field_indices = [
@@ -119,7 +125,7 @@ def strip_object_pose_text(template, object_contexts):
             is_state_header = (
                 not preceding
                 or bool(re.fullmatch(
-                    r"(?:object\s+\d+|jack)\s+pose:", preceding, re.IGNORECASE
+                    r"(?:object\s+\d+|jack|cone)\s+pose:", preceding, re.IGNORECASE
                 ))
                 or (
                     preceding_lower.startswith("suppose i have")
@@ -150,9 +156,11 @@ def strip_object_pose_text(template, object_contexts):
                 filtered.extend(VISION_STATE_REPLACEMENT.splitlines())
                 replacement_inserted = True
             continue
+        if _CURRENT_EE_STATE_FIELD.search(line):
+            continue
         if lowered.startswith("the final goal configuration"):
             continue
-        if re.fullmatch(r"(?:object\s+\d+|jack)\s+pose:", stripped, re.IGNORECASE):
+        if re.fullmatch(r"(?:object\s+\d+|jack|cone)\s+pose:", stripped, re.IGNORECASE):
             continue
         filtered.append(line)
 
@@ -161,6 +169,8 @@ def strip_object_pose_text(template, object_contexts):
         raise ValueError("A world-pose placeholder survived vision prompt sanitization")
     if _STATE_POSE_FIELD.search(prompt):
         raise ValueError("A textual object state-pose field survived vision prompt sanitization")
+    if _CURRENT_EE_STATE_FIELD.search(prompt):
+        raise ValueError("A textual current end-effector state field survived vision prompt sanitization")
     return prompt
 
 
@@ -356,7 +366,7 @@ class VisionLLMQueryController(base.LLMQueryController):
         if args.provider != "openai":
             raise ValueError("query_LLM_vision.py currently requires --provider=openai")
         if not args.model:
-            args.model = "gpt-6-sol"
+            args.model = "gpt-6-luna"
         super().__init__(args)
 
         # The text-only controller uses a compact SDF representation. Vision
@@ -385,8 +395,11 @@ class VisionLLMQueryController(base.LLMQueryController):
         missing = sorted(set(range(self.num_objects)) - set(self.object_meshes))
         if missing:
             raise RuntimeError(f"Cannot render object mesh(es) for indices: {missing}")
+        # Base-controller validation may use the live state locally, but must
+        # not turn a state-dependent clearance result into textual feedback.
+        self.state_from_images_only = True
         print("[Config] Vision observations: 3 calibrated current/target snapshot pairs")
-        print("[Config] Textual current/final object poses: disabled")
+        print("[Config] Textual live scene state: disabled")
 
     def _final_objects(self, final_parsed):
         if final_parsed and final_parsed.get("objects"):
@@ -427,14 +440,19 @@ class VisionLLMQueryController(base.LLMQueryController):
             actual_parsed = template_or_actual
             final_parsed = actual_or_final
 
-        actual_objects = actual_parsed.get("objects", [])
+        actual_objects = (actual_parsed or {}).get("objects", [])
         final_objects = self._final_objects(final_parsed)
         snapshots = self.snapshot_renderer.render(actual_objects, final_objects)
         if len(snapshots) != 3:
             raise RuntimeError(f"Vision mode requires exactly 3 snapshots, got {len(snapshots)}")
         self._save_snapshots(snapshots)
 
-        model_prompt = strip_object_pose_text(template, self.object_contexts)
+        model_prompt = strip_object_pose_text(
+            template,
+            self.object_contexts,
+            ramp_position=getattr(self, "ramp_position", None),
+            ramp_orientation=getattr(self, "ramp_orientation", None),
+        )
         camera_parameters = [metadata for metadata, _ in snapshots]
         prompt_text = (
             "VISION INPUT CONTRACT\n"

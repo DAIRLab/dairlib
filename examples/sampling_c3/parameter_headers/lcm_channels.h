@@ -43,6 +43,7 @@ struct SamplingC3LcmChannels {
   std::string franka_target_joint_position_channel;
   std::string LLM_sample = "LLM_SAMPLE";
   std::string LLM_subgoal = "LLM_SUBGOAL";
+  std::string LLM_ee_trajectory = "LLM_ee_trajectory";
 
   template <typename Archive>
   void Serialize(Archive* a) {
@@ -86,5 +87,6 @@ struct SamplingC3LcmChannels {
     a->Visit(DRAKE_NVP(franka_target_joint_position_channel));
     a->Visit(DRAKE_NVP(LLM_sample));
     a->Visit(DRAKE_NVP(LLM_subgoal));
+    a->Visit(DRAKE_NVP(LLM_ee_trajectory));
   }
 };

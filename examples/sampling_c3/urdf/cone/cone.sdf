@@ -1,0 +1,251 @@
+<?xml version="1.0"?>
+<sdf version="1.7">
+  <model name="cone">
+    <link name="cone">
+      <inertial>
+        <pose>0.0252 0 0 0 0 0</pose>
+        <mass>0.0345</mass>
+        <!-- Inertia scaled by 2^2 with geometry; mass is unchanged. -->
+        <inertia>
+          <ixx>2.15052e-05</ixx>
+          <iyy>2.15052e-05</iyy>
+          <izz>2.15052e-05</izz>
+          <ixy>0</ixy>
+          <ixz>0</ixz>
+          <iyz>0</iyz>
+        </inertia>
+      </inertial>
+
+      <visual name="cone_visual">
+        <pose>0 0 0 0 0 0</pose>
+        <geometry>
+          <mesh>
+              <uri>cone.obj</uri>
+            </mesh>
+        </geometry>
+        <material>
+          <diffuse>0.5 0.5 0.5 1</diffuse>
+        </material>
+      </visual>
+
+      <collision name="cone_collision">
+        <pose>0 0 0 0 0 0</pose>
+        <geometry>
+          <mesh>
+            <uri>cone.obj</uri>
+          </mesh>
+        </geometry>
+        <drake:proximity_properties xmlns:drake="uri:drake">
+          <drake:compliant_hydroelastic/>
+          <drake:hydroelastic_modulus>3.0e9</drake:hydroelastic_modulus>
+          <drake:mesh_resolution_hint>0.025</drake:mesh_resolution_hint>
+          <drake:hunt_crossley_dissipation>10</drake:hunt_crossley_dissipation>
+          <drake:mu_dynamic>0.3</drake:mu_dynamic>
+          <drake:point_contact_stiffness>1e7</drake:point_contact_stiffness>
+        </drake:proximity_properties>
+      </collision>
+
+      <!-- <visual name="corner_0">
+        <pose>0 -0.0508 0 0 0 0</pose>
+        <geometry>
+          <sphere>
+            <radius>0.010</radius>
+          </sphere>
+        </geometry>
+        <material>
+          <diffuse>1 0 0 1</diffuse>
+        </material>
+      </visual>
+
+      <visual name="corner_1">
+        <pose>0 0.0508 0 0 0 0</pose>
+        <geometry>
+          <sphere>
+            <radius>0.010</radius>
+          </sphere>
+        </geometry>
+        <material>
+          <diffuse>0 1 0 1</diffuse>
+        </material>
+      </visual>
+      <visual name="corner_2">
+        <pose>0 -0.0254 -0.044 0 0 0</pose>
+        <geometry>
+          <sphere>
+            <radius>0.010</radius>
+          </sphere>
+        </geometry>
+        <material>
+          <diffuse>0 0 1 1</diffuse>
+        </material>
+      </visual>
+
+      <visual name="corner_3">
+        <pose>0 -0.0254 0.044 0 0 0</pose>
+        <geometry>
+          <sphere>
+            <radius>0.010</radius>
+          </sphere>
+        </geometry>
+        <material>
+          <diffuse>1 1 0 1</diffuse>
+        </material>
+      </visual>
+
+      <visual name="corner_4">
+        <pose>0 0.0254 0.044 0 0 0</pose>
+        <geometry>
+          <sphere>
+            <radius>0.010</radius>
+          </sphere>
+        </geometry>
+        <material>
+          <diffuse>1 0 1 1</diffuse>
+        </material>
+      </visual>
+
+      <visual name="corner_5">
+        <pose>0 0.0254 -0.044 0 0 0</pose>
+        <geometry>
+          <sphere>
+            <radius>0.010</radius>
+          </sphere>
+        </geometry>
+        <material>
+          <diffuse>0 1 1 1</diffuse>
+        </material>
+      </visual>
+
+      <visual name="corner_6">
+        <pose>0.0988 0 0 0 0 0</pose>
+        <geometry>
+          <sphere>
+            <radius>0.010</radius>
+          </sphere>
+        </geometry>
+        <material>
+          <diffuse>1 1 1 1</diffuse>
+        </material>
+      </visual> -->
+
+      <collision name="corner_0">
+        <pose>0 -0.0508 0 0 0 0</pose>
+        <geometry>
+          <sphere>
+            <radius>0.0002</radius>
+          </sphere>
+        </geometry>
+        <drake:proximity_properties xmlns:drake="uri:drake">
+          <drake:compliant_hydroelastic/>
+          <drake:hydroelastic_modulus>3.0e9</drake:hydroelastic_modulus>
+          <drake:mesh_resolution_hint>0.025</drake:mesh_resolution_hint>
+          <drake:hunt_crossley_dissipation>10</drake:hunt_crossley_dissipation>
+          <drake:mu_dynamic>0.3</drake:mu_dynamic>
+          <drake:point_contact_stiffness>1e7</drake:point_contact_stiffness>
+        </drake:proximity_properties>
+      </collision>
+
+      <collision name="corner_1">
+        <pose>0 0.0508 0 0 0 0</pose>
+        <geometry>
+          <sphere>
+            <radius>0.0002</radius>
+          </sphere>
+        </geometry>
+        <drake:proximity_properties xmlns:drake="uri:drake">
+          <drake:compliant_hydroelastic/>
+          <drake:hydroelastic_modulus>3.0e9</drake:hydroelastic_modulus>
+          <drake:mesh_resolution_hint>0.025</drake:mesh_resolution_hint>
+          <drake:hunt_crossley_dissipation>10</drake:hunt_crossley_dissipation>
+          <drake:mu_dynamic>0.3</drake:mu_dynamic>
+          <drake:point_contact_stiffness>1e7</drake:point_contact_stiffness>
+        </drake:proximity_properties>
+      </collision>
+
+      <collision name="corner_2">
+        <pose>0 -0.0254 -0.044 0 0 0</pose>
+        <geometry>
+          <sphere>
+            <radius>0.0002</radius>
+          </sphere>
+        </geometry>
+        <drake:proximity_properties xmlns:drake="uri:drake">
+          <drake:compliant_hydroelastic/>
+          <drake:hydroelastic_modulus>3.0e9</drake:hydroelastic_modulus>
+          <drake:mesh_resolution_hint>0.025</drake:mesh_resolution_hint>
+          <drake:hunt_crossley_dissipation>10</drake:hunt_crossley_dissipation>
+          <drake:mu_dynamic>0.3</drake:mu_dynamic>
+          <drake:point_contact_stiffness>1e7</drake:point_contact_stiffness>
+        </drake:proximity_properties>
+      </collision>
+
+      <collision name="corner_3">
+        <pose>0 -0.0254 0.044 0 0 0</pose>
+        <geometry>
+          <sphere>
+            <radius>0.0002</radius>
+          </sphere>
+        </geometry>
+        <drake:proximity_properties xmlns:drake="uri:drake">
+          <drake:compliant_hydroelastic/>
+          <drake:hydroelastic_modulus>3.0e9</drake:hydroelastic_modulus>
+          <drake:mesh_resolution_hint>0.025</drake:mesh_resolution_hint>
+          <drake:hunt_crossley_dissipation>10</drake:hunt_crossley_dissipation>
+          <drake:mu_dynamic>0.3</drake:mu_dynamic>
+          <drake:point_contact_stiffness>1e7</drake:point_contact_stiffness>
+        </drake:proximity_properties>
+      </collision>
+
+      <collision name="corner_4">
+        <pose>0 0.0254 0.044 0 0 0</pose>
+        <geometry>
+          <sphere>
+            <radius>0.0002</radius>
+          </sphere>
+        </geometry>
+        <drake:proximity_properties xmlns:drake="uri:drake">
+          <drake:compliant_hydroelastic/>
+          <drake:hydroelastic_modulus>3.0e9</drake:hydroelastic_modulus>
+          <drake:mesh_resolution_hint>0.025</drake:mesh_resolution_hint>
+          <drake:hunt_crossley_dissipation>10</drake:hunt_crossley_dissipation>
+          <drake:mu_dynamic>0.3</drake:mu_dynamic>
+          <drake:point_contact_stiffness>1e7</drake:point_contact_stiffness>
+        </drake:proximity_properties>
+      </collision>
+
+      <collision name="corner_5">
+        <pose>0 0.0254 -0.044 0 0 0</pose>
+        <geometry>
+          <sphere>
+            <radius>0.0002</radius>
+          </sphere>
+        </geometry>
+      <drake:proximity_properties xmlns:drake="uri:drake">
+          <drake:compliant_hydroelastic/>
+          <drake:hydroelastic_modulus>3.0e9</drake:hydroelastic_modulus>
+          <drake:mesh_resolution_hint>0.025</drake:mesh_resolution_hint>
+          <drake:hunt_crossley_dissipation>10</drake:hunt_crossley_dissipation>
+          <drake:mu_dynamic>0.3</drake:mu_dynamic>
+          <drake:point_contact_stiffness>1e7</drake:point_contact_stiffness>
+        </drake:proximity_properties>
+      </collision>
+
+      <collision name="corner_6">
+        <pose>0.0988 0 0 0 0 0</pose>
+        <geometry>
+          <sphere>
+            <radius>0.004</radius>
+          </sphere>
+        </geometry>
+        <drake:proximity_properties xmlns:drake="uri:drake">
+          <drake:compliant_hydroelastic/>
+          <drake:hydroelastic_modulus>3.0e9</drake:hydroelastic_modulus>
+          <drake:mesh_resolution_hint>0.002</drake:mesh_resolution_hint>
+          <drake:hunt_crossley_dissipation>10</drake:hunt_crossley_dissipation>
+          <drake:mu_dynamic>0.3</drake:mu_dynamic>
+          <drake:point_contact_stiffness>1e7</drake:point_contact_stiffness>
+        </drake:proximity_properties>
+      </collision>
+    </link>
+  </model>
+</sdf>

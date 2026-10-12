@@ -1,4 +1,5 @@
 #include "multibody/kinematic/world_point_evaluator.h"
+#include "multibody/safe_normalize.h"
 
 #include "solvers/constraint_factory.h"
 
@@ -59,7 +60,9 @@ WorldPointEvaluator<T>::WorldPointEvaluator(const MultibodyPlant<T>& plant,
       pt_A_(pt_A),
       frame_A_(frame_A),
       offset_(offset),
-      R_WB_(RotationMatrix<double>::MakeFromOneVector(normal, 2).transpose()) {
+      R_WB_(RotationMatrix<double>::MakeFromOneVector(
+                SafeNormalizedVectorOrUnitZ(normal), 2)
+                .transpose()) {
   if (!tangent_active) {
     this->set_active_inds({2});  // only z is active
   }

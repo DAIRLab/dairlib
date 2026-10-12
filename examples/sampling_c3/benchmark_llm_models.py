@@ -34,7 +34,6 @@ DAIRLIB_DIR = op.abspath(op.join(SCRIPT_DIR, "..", ".."))
 
 # Default models requested by the user
 DEFAULT_MODELS = [
-    "gpt-6.1-sol",
     "gpt-6-luna",
     "gpt-5-luna",
     "gpt-5.6-luna",

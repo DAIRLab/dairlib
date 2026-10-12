@@ -56,9 +56,22 @@ void LcmTrajectoryReceiver::OutputTrajectory(
             context, trajectory_input_port_);
     auto lcm_traj = LcmTrajectory(lcmt_traj->saved_traj);
     const auto& trajectory_block = lcm_traj.GetTrajectory(trajectory_name_);
-    *casted_traj = PiecewisePolynomial<double>::FirstOrderHold(
-        trajectory_block.time_vector, trajectory_block.datapoints);
-    if (trajectory_block.datapoints.rows() == 3) {
+    if (trajectory_name_ == "end_effector_position_target" &&
+        lcm_traj.HasTrajectory("end_effector_velocity_target")) {
+      const auto& velocity =
+          lcm_traj.GetTrajectory("end_effector_velocity_target");
+      DRAKE_THROW_UNLESS(trajectory_block.datapoints.rows() == 3 &&
+                        velocity.datapoints.rows() == 3 &&
+                        trajectory_block.time_vector.size() ==
+                            velocity.time_vector.size() &&
+                        trajectory_block.time_vector.isApprox(
+                            velocity.time_vector, 1e-12));
+      MatrixXd states(6, trajectory_block.datapoints.cols());
+      states.topRows(3) = trajectory_block.datapoints;
+      states.bottomRows(3) = velocity.datapoints;
+      *casted_traj = PiecewisePolynomial<double>::FirstOrderHold(
+          trajectory_block.time_vector, states);
+    } else if (trajectory_block.datapoints.rows() == 3) {
       *casted_traj = PiecewisePolynomial<double>::FirstOrderHold(
           trajectory_block.time_vector, trajectory_block.datapoints);
     } else {

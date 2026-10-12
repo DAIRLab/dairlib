@@ -100,8 +100,13 @@ int do_main(int argc, char* argv[]) {
 
   // Build the visualizer plant.
   MultibodyPlant<double> plant(0.0);
+  const bool is_3d_printer_demo = FLAGS_demo_name == "3d_printer";
   ModelInstanceIndex franka_index = AddFrankaToPlant(
-      &plant, &scene_graph, true, true, sampling_c3_options.include_walls);
+      &plant, &scene_graph, true, true,
+      sampling_c3_options.include_walls && !is_3d_printer_demo);
+  if (is_3d_printer_demo) {
+    Add3DPrinterRampToFrankaPlant(&plant, &scene_graph);
+  }
 
   // Getting vector of object indices for all objects
   std::vector<ModelInstanceIndex> object_indices_plant =

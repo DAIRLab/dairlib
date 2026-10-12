@@ -1,4 +1,5 @@
 #include "multibody/geom_geom_collider.h"
+#include "multibody/safe_normalize.h"
 
 #include <iostream>
 
@@ -185,7 +186,9 @@ std::pair<T, MatrixX<T>> GeomGeomCollider<T>::DoEval(
                                            plant_.world_frame(),
                                            plant_.world_frame(), &Jv_WCb);
 
-  auto R_WC = drake::math::RotationMatrix<T>::MakeFromOneVector(nhat_BA_W, 0);
+  nhat_BA_W = SafeNormalizedVectorOrUnitZ(nhat_BA_W);
+  auto R_WC =
+      drake::math::RotationMatrix<T>::MakeFromOneVector(nhat_BA_W, 0);
 
   // if this is a planar problem, then the basis has one row and encodes
   // the planar normal direction.
@@ -269,7 +272,8 @@ GeomGeomCollider<T>::DoSphereMeshCollision(
   // Set the values.
   Vector3d p_ACa, p_BCb;
   T distance = signed_distance_to_point.distance - sphere_radius;
-  Vector3d nhat_BA_W = signed_distance_to_point.grad_W.normalized();
+  Vector3d nhat_BA_W =
+      SafeNormalizedVectorOrUnitZ(signed_distance_to_point.grad_W);
   // std::cout << nhat_BA_W.transpose() << std::endl;
   if (is_A_mesh) {
     nhat_BA_W = -nhat_BA_W;

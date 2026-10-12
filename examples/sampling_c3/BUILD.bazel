@@ -10,7 +10,10 @@ cc_library(
 filegroup(
     name = "all_example_params_yamls",
     visibility = ["//visibility:public"],
-    data = ["//examples/sampling_c3/jacktoy:parameters"],
+    data = [
+        "//examples/sampling_c3/3d_printer:parameters",
+        "//examples/sampling_c3/jacktoy:parameters",
+    ],
 )
 
 filegroup(
@@ -36,6 +39,29 @@ cc_binary(
         "//systems:robot_lcm_systems",
         "//systems:system_utils",
         "//systems/framework:lcm_driven_loop",
+        "@drake//:drake_shared_library",
+        "@gflags",
+    ],
+    linkopts = [
+        "-L/lib/x86_64-linux-gnu",
+        "-lopenblas",
+    ],
+)
+
+cc_binary(
+    name = "franka_3d_printer_sim",
+    srcs = ["franka_3d_printer_sim.cc"],
+    data = [
+        ":urdfs",
+        "//examples/sampling_c3/3d_printer:parameters",
+        "@drake_models//:franka_description",
+    ],
+    deps = [
+        "//examples/sampling_c3:sampling_c3_utils",
+        "//examples/sampling_c3/parameter_headers:franka_sim_params",
+        "//examples/sampling_c3/parameter_headers:lcm_channels",
+        "//examples/sampling_c3/parameter_headers:sampling_c3_controller_params",
+        "//systems:robot_lcm_systems",
         "@drake//:drake_shared_library",
         "@gflags",
     ],
@@ -251,6 +277,37 @@ cc_binary(
         "//systems:robot_lcm_systems",
         "//systems:system_utils",
         "//systems/controllers:LLM_c3_controller",
+        "//systems/framework:lcm_driven_loop",
+        "@drake//:drake_shared_library",
+        "@gflags",
+    ],
+    linkopts = [
+        "-L/lib/x86_64-linux-gnu",
+        "-lopenblas",
+    ],
+)
+
+
+cc_binary(
+    name = "franka_LLM_pd_controller",
+    srcs = ["franka_LLM_pd_controller.cc"],
+    data = [
+        ":urdfs",
+        "@drake_models//:franka_description",
+        "//examples/sampling_c3:all_example_params_yamls",
+        "//examples/sampling_c3:shared_params_yamls",
+    ],
+    deps = [
+        "//examples/sampling_c3:sampling_c3_utils",
+        "//examples/sampling_c3:goal_generator",
+        "//examples/sampling_c3/parameter_headers:lcm_channels",
+        "//common",
+        "//lcm:lcm_trajectory_saver",
+        "//systems:franka_kinematics",
+        "//systems/senders:senders",
+        "//systems:robot_lcm_systems",
+        "//systems:system_utils",
+        "//systems/controllers:LLM_pd_controller",
         "//systems/framework:lcm_driven_loop",
         "@drake//:drake_shared_library",
         "@gflags",

@@ -107,6 +107,32 @@ cc_library(
 )
 
 cc_library(
+    name = "LLM_pd_controller",
+    srcs = ["LLM_pd_controller.cc"],
+    hdrs = ["LLM_pd_controller.h"],
+    deps = [
+        "//examples/sampling_c3:reposition",
+        "//examples/sampling_c3/parameter_headers:sampling_c3_controller_params",
+        "//lcm:lcm_trajectory_saver",
+        "//lcmtypes:lcmt_robot",
+        "//systems/framework:vector",
+        "@drake//:drake_shared_library",
+    ],
+)
+
+cc_test(
+    name = "LLM_pd_controller_test",
+    size = "small",
+    srcs = ["test/LLM_pd_controller_test.cc"],
+    deps = [
+        ":LLM_pd_controller",
+        "//systems/controllers/osc:trans_space_tracking_data",
+        "//systems/trajectory_optimization:lcm_trajectory_systems",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_library(
     name = "face",
     hdrs = ["face.h"],
     visibility = ["//visibility:public"],

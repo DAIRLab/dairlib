@@ -66,6 +66,9 @@ struct SamplingC3Options : C3Options, LCSFactoryOptions {
 
   bool include_walls;
   bool include_back_wall;
+  /// Whether the final contact-pair group represents a fixed environment
+  /// other than the standard bin walls (for example, the printer ramp).
+  bool include_fixed_environment = false;
 
   /// Cost parameters for pose tracking.
   std::vector<std::vector<double>> g_gamma_list;
@@ -170,6 +173,7 @@ struct SamplingC3Options : C3Options, LCSFactoryOptions {
 
     a->Visit(DRAKE_NVP(include_walls));
     a->Visit(DRAKE_NVP(include_back_wall));
+    a->Visit(DRAKE_NVP(include_fixed_environment));
 
     a->Visit(DRAKE_NVP(g_gamma_list));
     a->Visit(DRAKE_NVP(g_lambda_n_list));
@@ -234,12 +238,12 @@ struct SamplingC3Options : C3Options, LCSFactoryOptions {
     resolve_contacts_to_for_cost =
         resolve_contacts_to_lists[num_contacts_index_for_cost];
 
-    if (!include_walls) {
+    if (!include_walls && !include_fixed_environment) {
       if (resolve_contacts_to.back() != 0 ||
           resolve_contacts_to_for_cost.back() != 0) {
         throw std::runtime_error(
-            "Walls are not included, the number of contacts between object and "
-            "wall must be 0.");
+            "No fixed environment is included, so the final environment "
+            "contact-group budget must be 0.");
       }
     }
 

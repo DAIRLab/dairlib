@@ -290,12 +290,20 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
     prev_subgoal_input_ = current_subgoal;
     prev_repositioning_target_ = reposition_target_;
     has_initialized_input_ports_ = true;
+    if (reposition_target_.norm() > 1e-4) {
+      llm_sample_is_valid_ = true;
+      if (verbose_) {
+        std::cout << "LLMC3Controller: initial sample valid (norm: "
+                  << reposition_target_.norm()
+                  << "). Setting llm_sample_is_valid_ = true." << std::endl;
+      }
+    }
   } else {
     bool sample_changed =
         (reposition_target_ - prev_sample_input_).norm() > 1e-4;
     bool subgoal_changed =
         (current_subgoal - prev_subgoal_input_).norm() > 1e-4;
-    if (sample_changed || subgoal_changed) {
+    if ((sample_changed || subgoal_changed) && reposition_target_.norm() > 1e-4) {
       llm_sample_is_valid_ = true;
       if (verbose_) {
         std::cout << "LLMC3Controller: detected change in input ports (sample_changed: "
@@ -534,6 +542,17 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
     if (verbose_) {
       std::cout
           << "LLMC3Controller: entered C3 mode. Setting llm_sample_is_valid_ = false."
+          << std::endl;
+    }
+  }
+  // When leaving C3 mode and entering repositioning mode, ensure sample is invalid
+  // and sync prev_sample_input_ so old sample is not reused.
+  if (prev_is_doing_c3_ && !is_doing_c3_) {
+    llm_sample_is_valid_ = false;
+    prev_sample_input_ = reposition_target_;
+    if (verbose_) {
+      std::cout
+          << "LLMC3Controller: entered repositioning mode. Setting llm_sample_is_valid_ = false."
           << std::endl;
     }
   }

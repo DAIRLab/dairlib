@@ -12,6 +12,7 @@ cc_library(
 
 cc_library(
     name = "operational_space_control",
+    data = ["//solvers:osqp_options_default.yaml"],
     srcs = [
         "operational_space_control.cc",
     ],

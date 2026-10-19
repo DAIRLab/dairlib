@@ -1,5 +1,5 @@
 import argparse
-import sys, os, re, trimesh
+import sys, os, re, shutil, trimesh
 from ruamel.yaml import YAML
 from sampling_generation.controller_sdf_generation import make_sdf
 from sampling_generation.obj_to_drake_sdf import main as obj_to_drake_sdf
@@ -100,13 +100,7 @@ def object_artifacts_exist(output_dir: str, base_name: str) -> bool:
     return all(os.path.isfile(p) for p in paths)
 
 
-yaml_path = (
-    "examples/sampling_c3/anything/parameters/sampling_c3_controller_params.yaml"
-)
-num_objects = get_num_objects_from_yaml(yaml_path)
-num_contacts = calculate_contacts(num_objects, 0)
-print("Number of objects:", num_objects)
-print("Number of contacts no walls:", num_contacts)
+num_objects = 0  # Set from the selected controller config inside main().
 
 
 def process_obj(
@@ -122,6 +116,8 @@ def process_obj(
     index: int,
     force_recreate_sdf: bool = False,
     volume_shrinkage: float = 1.0,
+    mesh_scale: float = 1.0,
+    exact_box_decomposition: bool = False,
 ):
     print(f"\nProcessing object: {base_name}")
     output_dir = os.path.join(urdf_dir, base_name)
@@ -147,13 +143,21 @@ def process_obj(
 
     # Copy original OBJ to output directory
 
-    os.system(f"cp {obj_file} {output_dir}/")
+    if os.path.abspath(obj_file) != os.path.abspath(obj_file_in_output):
+        shutil.copyfile(obj_file, obj_file_in_output)
     print(f"Copied {obj_file} → {output_dir}/")
 
     obj_file = os.path.join(output_dir, f"{base_name}.obj")
+    if mesh_scale != 1.0:
+        if os.path.abspath(obj_file) == os.path.abspath(os.path.join(urdf_dir, f"{base_name}.obj")):
+            raise ValueError("Mesh scaling requires a separate generated output directory")
+        mesh = trimesh.load(obj_file, force="mesh")
+        mesh.apply_scale(mesh_scale)
+        mesh.export(obj_file)
 
     # Generate SDFs
-    obj_to_drake_sdf(obj_file, output_dir, j=index, volume_shrinkage=volume_shrinkage)
+    obj_to_drake_sdf(obj_file, output_dir, j=index, volume_shrinkage=volume_shrinkage,
+                     exact_box_decomposition=exact_box_decomposition)
     make_sdf(obj_file, controller_sdf_path)
 
     # Get min/max z-heights
@@ -594,12 +598,17 @@ def main(
     volume_shrinkage: float = 1.0,
     update_goal_params: bool = False,
     update_sim_params: bool = False,
+    controller_params_file: str = "examples/sampling_c3/anything/parameters/sampling_c3_controller_params.yaml",
+    geometry_only: bool = False,
+    geometry_models=None,
+    mesh_scale: float = 1.0,
+    exact_box_decomposition: bool = False,
 ):
     # Config paths
-    controller_yaml_path = (
-        "examples/sampling_c3/anything/parameters/sampling_c3_controller_params.yaml"
-    )
+    global num_objects
+    controller_yaml_path = controller_params_file
     config = load_yaml(controller_yaml_path)
+    num_objects = len(config.get("base_names", []))
     vis_yaml_path = config["vis_params_file"]
     sim_yaml_path = config["sim_params_file"]
     goal_yaml_path = config["goal_params_file"]
@@ -616,7 +625,9 @@ def main(
 
     # Load config and get base_names
     config = load_yaml(controller_yaml_path)
-    base_names = config.get("base_names", [])
+    base_names = geometry_models or config.get("base_names", [])
+    if geometry_models and not geometry_only:
+        raise ValueError("--geometry-models requires --geometry-only")
     print(base_names)
     if not base_names:
         print("❌ No base_names found in config.")
@@ -637,12 +648,18 @@ def main(
             i,
             force_recreate_sdf,
             volume_shrinkage=volume_shrinkage,
+            mesh_scale=mesh_scale,
+            exact_box_decomposition=exact_box_decomposition,
         )
+
+    if geometry_only:
+        print("Generated geometry; parameter files were not rewritten.")
+        return
 
     # Load YAMLs once to pre-size vectors
     controller_yaml = load_yaml(controller_yaml_path)
     vis_yaml = load_yaml(vis_yaml_path)
-    sim_yaml = load_yaml(sim_yaml_path) if update_sim_params else None
+    sim_yaml = load_yaml(sim_yaml_path)
     lcm_sim_yaml = load_yaml(lcm_sim_yaml_path)
     lcm_hardware_yaml = load_yaml(lcm_hardware_yaml_path)
     goal_yaml = load_yaml(goal_yaml_path) if update_goal_params else None
@@ -655,8 +672,9 @@ def main(
         progress_yaml = load_yaml(progress_yaml_path)
     controller_yaml["object_models"] = [""] * num_objects
     vis_yaml["object_vis_models"] = [""] * num_objects
-    if update_sim_params and sim_yaml is not None:
-        sim_yaml["object_models"] = [""] * num_objects
+    # Model paths always follow base_names. Initial poses remain user-controlled
+    # unless pose regeneration was explicitly requested.
+    sim_yaml["object_models"] = [""] * num_objects
 
     for i in range(num_objects):
         output_dir = os.path.join(urdf_dir, base_names[i])
@@ -685,7 +703,7 @@ def main(
         z_height[i] = -0.029 - min_zs[i]
 
     # set init and goal poses
-    if update_sim_params and sim_yaml is not None:
+    if update_sim_params:
         sim_yaml["q_init_objects"] = [
             [0.393, 0, 0, 0.92, 0.4 + (0.02 * index), -0.3 + (0.2 * index), 0.0]
             for index in range(num_objects)
@@ -717,10 +735,7 @@ def main(
     # Save pre-sized YAMLs
     save_yaml(controller_yaml_path, controller_yaml)
     save_yaml(vis_yaml_path, vis_yaml)
-    if update_sim_params and sim_yaml is not None:
-        save_yaml(sim_yaml_path, sim_yaml)
-    else:
-        print(f"Skipping overwrite of sim params file: {sim_yaml_path}")
+    save_yaml(sim_yaml_path, sim_yaml)
     save_yaml(lcm_sim_yaml_path, lcm_sim_yaml)
     save_yaml(lcm_hardware_yaml_path, lcm_hardware_yaml)
     save_yaml(repos_yaml_path, repos_yaml)
@@ -735,7 +750,8 @@ def main(
         print(f"Skipping overwrite of progress params file: {progress_yaml_path}")
 
     # Update anything model prompts to match num_objects
-    update_anything_prompts(num_objects)
+    if controller_yaml_path == "examples/sampling_c3/anything/parameters/sampling_c3_controller_params.yaml":
+        update_anything_prompts(num_objects)
 
     print("🎉 All objects processed successfully.")
 
@@ -763,12 +779,22 @@ if __name__ == "__main__":
     parser.add_argument(
         "--update-sim-params",
         action="store_true",
-        help="Update sim parameters file (default: False)",
+        help="Regenerate q_init_objects (default: preserve existing poses); object_models is always updated",
     )
+    parser.add_argument("--controller-params-file", default="examples/sampling_c3/anything/parameters/sampling_c3_controller_params.yaml")
+    parser.add_argument("--geometry-only", action="store_true", help="Generate mesh/SDF assets without rewriting task parameters")
+    parser.add_argument("--geometry-models", nargs="+", help="Models to generate, including fixed scenery; requires --geometry-only")
+    parser.add_argument("--mesh-scale", type=float, default=1.0, help="Scale source OBJ coordinates into meters in the generated copy")
+    parser.add_argument("--exact-box-decomposition", action="store_true", help="Preserve the exact geometry of orthogonal extrusions, including narrow slots")
     args = parser.parse_args()
     main(
         force_recreate_sdf=args.recreate_sdf,
         volume_shrinkage=args.volume_shrinkage,
         update_goal_params=args.update_goal_params,
         update_sim_params=args.update_sim_params,
+        controller_params_file=args.controller_params_file,
+        geometry_only=args.geometry_only,
+        geometry_models=args.geometry_models,
+        mesh_scale=args.mesh_scale,
+        exact_box_decomposition=args.exact_box_decomposition,
     )

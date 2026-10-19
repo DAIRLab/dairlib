@@ -1,0 +1,4 @@
+model: examples/sampling_c3/urdf/T_hole/T_hole.sdf
+body: T_hole
+quaternion_wxyz: [0.7071067811865476, 0, 0, -0.7071067811865476]
+position_xyz: [0.2, 0.0, -0.009]

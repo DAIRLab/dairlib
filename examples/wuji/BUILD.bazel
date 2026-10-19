@@ -1,0 +1,198 @@
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "assets",
+    srcs = glob(["urdf/**", "parameters/**", "model_prompt*.txt"]),
+    data = ["//examples/sampling_c3:shared_params_yamls"],
+)
+
+cc_binary(
+    name = "wuji_LLM_c3_controller",
+    srcs = ["wuji_LLM_c3_controller.cc"],
+    data = [":assets"],
+    deps = [
+        ":wuji_planner",
+        "//systems/controllers:LLM_c3_controller",
+        "//examples/sampling_c3/parameter_headers:sampling_c3_controller_params",
+        "//examples/sampling_c3/parameter_headers:lcm_channels",
+        "//systems/framework:vector",
+        "//lcmtypes:lcmt_robot",
+        "@drake//:drake_shared_library",
+        "@gflags",
+    ],
+)
+
+py_library(
+    name = "model",
+    srcs = ["model.py", "parameters.py"],
+    data = [":assets"],
+    deps = ["@drake//bindings/pydrake"],
+)
+
+cc_library(
+    name = "wuji_common",
+    srcs = ["wuji_common.cc"],
+    hdrs = ["wuji_common.h"],
+    data = [":assets"],
+    deps = [
+        "//examples/sampling_c3/parameter_headers:sampling_c3_controller_params",
+        "//examples/sampling_c3/parameter_headers:lcm_channels",
+        "//examples/sampling_c3/parameter_headers:osc_params",
+        "//systems/controllers/osc:osc_gains",
+        "@drake//:drake_shared_library",
+    ],
+)
+
+cc_library(
+    name = "wuji_control",
+    data = ["//solvers:osqp_options_default.yaml"],
+    srcs = ["wuji_control.cc"],
+    hdrs = ["wuji_control.h"],
+    deps = [
+        ":wuji_common",
+        "//systems/controllers/osc:operational_space_control",
+        "//systems/controllers/osc:joint_space_tracking_data",
+        "//systems/controllers/osc:trans_space_tracking_data",
+        "//systems/controllers/osc:external_force_tracking_data",
+        "//solvers:solver_options_io",
+        "//lcm:lcm_trajectory_saver",
+        "//lcmtypes:lcmt_robot",
+        "//systems/framework:vector",
+        "@drake//:drake_shared_library",
+    ],
+)
+
+cc_library(
+    name = "wuji_sim_systems",
+    srcs = ["wuji_sim_systems.cc"],
+    hdrs = ["wuji_sim_systems.h"],
+    deps = [":wuji_common", "//lcmtypes:lcmt_robot", "@drake//:drake_shared_library"],
+)
+
+cc_binary(
+    name = "wuji_sim",
+    srcs = ["wuji_sim.cc"],
+    deps = [":wuji_sim_systems", ":wuji_common", "//lcmtypes:lcmt_robot",
+            "//examples/sampling_c3/parameter_headers:visualizer_params",
+            "@drake//:drake_shared_library", "@gflags"],
+)
+
+cc_binary(
+    name = "wuji_visualizer",
+    srcs = ["wuji_visualizer.cc"],
+    deps = [":wuji_common", "//lcmtypes:lcmt_robot",
+            "//examples/sampling_c3/parameter_headers:visualizer_params",
+            "@drake//:drake_shared_library", "@gflags"],
+)
+
+cc_binary(
+    name = "wuji_osc_controller",
+    srcs = ["wuji_osc_controller.cc"],
+    deps = [":wuji_control", "//lcmtypes:lcmt_robot", "@drake//:drake_shared_library", "@gflags"],
+)
+
+py_binary(
+    name = "query_wuji",
+    srcs = ["query_wuji.py", "//examples/sampling_c3:query_LLM.py"],
+    deps = [":model", "//lcmtypes:lcmtypes_robot_py", "@drake//bindings/pydrake"],
+)
+
+py_test(
+    name = "wuji_test",
+    srcs = [
+        "wuji_test.py",
+        "query_wuji.py",
+        "//examples/sampling_c3:query_LLM.py",
+        "//examples/sampling_c3:query_LLM_pd.py",
+    ],
+    timeout = "moderate",
+    deps = [":model", "//lcmtypes:lcmtypes_robot_py", "@drake//bindings/pydrake"],
+)
+
+cc_test(
+    name = "wuji_planner_test",
+    srcs = ["wuji_LLM_c3_controller.cc"],
+    args = ["--steps=2", "--lcm_url=memq://"],
+    data = [":assets"],
+    deps = [
+        ":wuji_planner",
+        "//systems/controllers:LLM_c3_controller",
+        "//examples/sampling_c3/parameter_headers:sampling_c3_controller_params",
+        "//examples/sampling_c3/parameter_headers:lcm_channels",
+        "//systems/framework:vector",
+        "//lcmtypes:lcmt_robot",
+        "@drake//:drake_shared_library",
+        "@gflags",
+    ],
+)
+
+py_test(
+    name = "parameter_audit_test",
+    srcs = ["parameter_audit_test.py"],
+    data = [
+        "//examples/sampling_c3/3d_printer:parameters",
+        "//common/parameters:franka_drake_lcm_driver_channels",
+    ],
+    deps = [":model", "@drake//bindings/pydrake"],
+)
+
+cc_test(
+    name = "wuji_left_planner_test",
+    srcs = ["wuji_LLM_c3_controller.cc"],
+    args = ["--steps=2", "--hand=left", "--lcm_url=memq://"],
+    data = [":assets"],
+    deps = [
+        ":wuji_planner",
+        "//systems/controllers:LLM_c3_controller",
+        "//examples/sampling_c3/parameter_headers:sampling_c3_controller_params",
+        "//examples/sampling_c3/parameter_headers:lcm_channels",
+        "//systems/framework:vector",
+        "//lcmtypes:lcmt_robot",
+        "@drake//:drake_shared_library",
+        "@gflags",
+    ],
+)
+
+cc_library(
+    name = "wuji_planner",
+    srcs = ["wuji_planner.cc"],
+    hdrs = ["wuji_planner.h"],
+    deps = [":wuji_common", "//systems/controllers:LLM_c3_controller", "//lcmtypes:lcmt_robot",
+            "//systems/framework:vector", "@drake//:drake_shared_library"],
+)
+cc_test(
+    name = "wuji_control_test",
+    srcs = ["wuji_control_test.cc"],
+    size = "medium",
+    deps = [":wuji_control", ":wuji_planner", "//lcm:lcm_trajectory_saver", "@googletest//:gtest_main", "@drake//:drake_shared_library"],
+)
+
+py_test(
+    name = "optuna_options_test",
+    srcs = ["optuna_options_test.py", "optuna_wuji.py"],
+    data = [":assets"],
+    deps = [":model"],
+)
+
+cc_library(
+    name = "wuji_optuna_experiment",
+    srcs = ["wuji_optuna_experiment.cc"],
+    hdrs = ["wuji_optuna_experiment.h"],
+    data = ["optuna_scenario.yaml"],
+    deps = [":wuji_common", "@drake//:drake_shared_library"],
+)
+
+cc_test(
+    name = "wuji_optuna_experiment_test",
+    srcs = ["wuji_optuna_experiment_test.cc"],
+    deps = [":wuji_optuna_experiment", ":wuji_control", "@googletest//:gtest_main"],
+)
+
+cc_binary(
+    name = "wuji_optuna_rollout",
+    srcs = ["wuji_optuna_rollout.cc"],
+    deps = [":wuji_optuna_experiment", ":wuji_planner", ":wuji_control",
+            ":wuji_sim_systems", "//lcmtypes:lcmt_robot",
+            "@drake//:drake_shared_library", "@gflags"],
+)

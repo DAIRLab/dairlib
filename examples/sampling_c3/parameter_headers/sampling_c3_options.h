@@ -1,6 +1,7 @@
 #pragma once
 #include <iostream>
 #include <numeric>
+#include <optional>
 #include <stdexcept>
 
 #include "c3/core/c3_options.h"
@@ -129,6 +130,8 @@ struct SamplingC3Options : C3Options, LCSFactoryOptions {
       u_vertical_limits;  ///< Limits for vertical actuator inputs.
   std::vector<Eigen::VectorXd>
       workspace_limits;      ///< Workspace boundaries as vectors.
+  /// Optional additional [nx, ny, nz, lower, upper] limits for each actor.
+  std::vector<std::vector<Eigen::VectorXd>> end_effector_workspace_limits;
   double workspace_margins;  ///< Margins to be maintained within the workspace.
   std::vector<double>
       ee_velocity_limits;  ///< Limits for end-effector velocities.
@@ -147,6 +150,11 @@ struct SamplingC3Options : C3Options, LCSFactoryOptions {
     a->Visit(DRAKE_NVP(publish_frequency));
     a->Visit(DRAKE_NVP(num_outer_threads));
     a->Visit(DRAKE_NVP(robot_radius_limits));
+    // Missing per-actor limits preserve the existing shared-workspace schema.
+    std::optional<std::vector<std::vector<Eigen::VectorXd>>> actor_limits;
+    a->Visit(drake::MakeNameValue("end_effector_workspace_limits", &actor_limits));
+    end_effector_workspace_limits = actor_limits.value_or(
+        std::vector<std::vector<Eigen::VectorXd>>{});
     a->Visit(DRAKE_NVP(use_predicted_x0_c3));
     a->Visit(DRAKE_NVP(use_predicted_x0_repos));
     a->Visit(DRAKE_NVP(use_predicted_x0_reset_mechanism));

@@ -57,6 +57,8 @@ using systems::controllers::RotTaskSpaceTrackingData;
 using systems::controllers::TransTaskSpaceTrackingData;
 
 DEFINE_bool(is_simulation, true, "True for simulation, false for hardware");
+DEFINE_bool(force_tracking, true,
+            "Enable end-effector force tracking in the OSC");
 DEFINE_string(lcm_url, "udpm://239.255.76.67:7667?ttl=0",
               "LCM URL with IP, port, and TTL settings");
 DEFINE_string(demo_name, "jacktoy",
@@ -163,11 +165,6 @@ int DoMain(int argc, char* argv[]) {
   mid_link_position_tracking_data_for_rel->AddJointToTrack("panda_joint2",
                                                            "panda_joint2dot");
 
-  auto end_effector_force_tracking_data =
-      std::make_unique<ExternalForceTrackingData>(
-          "end_effector_force", osc_params.W_ee_lambda, plant, plant,
-          kEndEffectorName, Vector3d::Zero());
-
   auto end_effector_orientation_tracking_data =
       std::make_unique<RotTaskSpaceTrackingData>(
           "end_effector_orientation_target", osc_params.K_p_end_effector_rot,
@@ -183,7 +180,13 @@ int DoMain(int argc, char* argv[]) {
   osc->AddConstTrackingData(std::move(mid_link_position_tracking_data_for_rel),
                             1.1 * VectorXd::Ones(1));
   osc->AddTrackingData(std::move(end_effector_orientation_tracking_data));
-  osc->AddForceTrackingData(std::move(end_effector_force_tracking_data));
+  if (FLAGS_force_tracking) {
+    auto end_effector_force_tracking_data =
+        std::make_unique<ExternalForceTrackingData>(
+            "end_effector_force", osc_params.W_ee_lambda, plant, plant,
+            kEndEffectorName, Vector3d::Zero());
+    osc->AddForceTrackingData(std::move(end_effector_force_tracking_data));
+  }
   osc->SetAccelerationCostWeights(osc_params.W_acceleration);
   osc->SetInputCostWeights(osc_params.W_input_regularization);
   osc->SetInputSmoothingCostWeights(
@@ -258,8 +261,10 @@ int DoMain(int argc, char* argv[]) {
       osc->get_input_port_tracking_data("end_effector_orientation_target"));
   builder.Connect(end_effector_force_receiver->get_output_port(0),
                   end_effector_force_trajectory->get_input_port_trajectory());
-  builder.Connect(end_effector_force_trajectory->get_output_port(0),
-                  osc->get_input_port_tracking_data("end_effector_force"));
+  if (FLAGS_force_tracking) {
+    builder.Connect(end_effector_force_trajectory->get_output_port(0),
+                    osc->get_input_port_tracking_data("end_effector_force"));
+  }
 
   auto owned_diagram = builder.Build();
   std::shared_ptr<Diagram<double>> shared_diagram = std::move(owned_diagram);

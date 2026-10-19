@@ -1,0 +1,141 @@
+### Parameters from OSCGains ###
+controller_frequency: 200
+w_input: 0.0001
+w_input_reg: 0.01
+w_accel: 0.00001
+w_soft_constraint: 0.0
+w_lambda: 0.0
+impact_threshold: 0.000
+impact_tau: 0.000
+mu: 0.7
+
+# One entry per hardware joint: four joints per finger, thumb first.
+W_accel: [1, 1, 1, 1,
+          1, 1, 1, 1,
+          1, 1, 1, 1,
+          1, 1, 1, 1,
+          1, 1, 1, 1]
+W_input_reg: [1, 1, 1, 1,
+              1, 1, 1, 1,
+              1, 1, 1, 1,
+              1, 1, 1, 1,
+              1, 1, 1, 1]
+# There are no holonomic constraints or independently optimized support forces.
+# Optional fingertip forces use LambdaEndEffectorW below.
+W_lambda_c_reg: []
+W_lambda_h_reg: []
+
+
+### Additional parameters for SamplingC3OSCParams ###
+
+# Wuji uses joint-defined initial/opening postures, without Xbox teleoperation.
+# Retain the shared fields; the loader rejects enabling unsupported features.
+neutral_position: []
+teleop_neutral_position: false
+x_scale: 0.0
+y_scale: 0.0
+z_scale: 0.0
+
+end_effector_acceleration: 2.0
+track_end_effector_orientation: false
+cancel_gravity_compensation: false
+enforce_acceleration_constraints: true
+publish_debug_info: true
+
+# A twenty-joint posture task replaces the Franka elbow task.
+w_elbow: 0.0
+elbow_kp: 0.0
+elbow_kd: 0.0
+
+# Each matrix is applied independently to all five fingertip position tasks.
+# Kd = 2 sqrt(Kp) gives critical damping for the acceleration-level task.
+EndEffectorW:
+  [1, 0, 0,
+   0, 1, 0,
+   0, 0, 1]
+EndEffectorKp:
+  [ 200, 0, 0,
+    0, 200, 0,
+    0, 0, 200 ]
+EndEffectorKd:
+  [ 28.284271, 0, 0,
+    0, 28.284271, 0,
+    0, 0, 28.284271 ]
+# Sphere actors have position targets only; orientation tracking is disabled.
+EndEffectorRotW:
+  [ 0, 0, 0,
+    0, 0, 0,
+    0, 0, 0 ]
+EndEffectorRotKp:
+  [ 0, 0, 0,
+    0, 0, 0,
+    0, 0, 0 ]
+EndEffectorRotKd:
+  [ 0, 0, 0,
+    0, 0, 0,
+    0, 0, 0 ]
+# Weight on the commanded force exerted by each fingertip on the cube.
+# Force variables are zero when the fingertip is out of contact.
+LambdaEndEffectorW:
+  [ 0.5, 0, 0,
+    0, 0.5, 0,
+    0, 0, 0.5 ]
+
+
+### Wuji joint posture and motion limits ###
+
+# Diagonal joint-space PD gains in rad/s^2 per rad and rad/s^2 per rad/s.
+# Repositioning tracks all joints explicitly, including the abduction axes.
+JointSpaceKp: [80, 80, 80, 80,
+               80, 80, 80, 80,
+               80, 80, 80, 80,
+               80, 80, 80, 80,
+               80, 80, 80, 80]
+JointSpaceKd: [18, 18, 18, 18,
+               18, 18, 18, 18,
+               18, 18, 18, 18,
+               18, 18, 18, 18,
+               18, 18, 18, 18]
+# Keep the posture task strong in C3; dropping it by 100x excites the
+# fingers' redundant joint motion when changing from repositioning.
+W_posture: [1, 1, 1, 1,
+            1, 1, 1, 1,
+            1, 1, 1, 1,
+            1, 1, 1, 1,
+            1, 1, 1, 1]
+W_reposition: [1, 1, 1, 1,
+               1, 1, 1, 1,
+               1, 1, 1, 1,
+               1, 1, 1, 1,
+               1, 1, 1, 1]
+
+joint_acceleration: 20.0  # rad/s^2, additionally bounded by URDF limits
+joint_velocity: 1.5       # rad/s, additionally bounded by URDF limits
+joint_limit_horizon: 0.05
+reference_update_period: 0.02
+reposition_joint_speed: 0.30  # rad/s, synchronized across all twenty joints
+reposition_tip_speed: 0.03    # m/s, synchronized across all five fingertips
+flatten_tolerance: 0.025     # rad
+approach_joint_tolerance: 0.025
+settled_joint_velocity: 0.10 # rad/s
+target_tolerance: 0.0002    # m, wait for the final waypoint before enabling C3
+non_tip_clearance: 0.0005    # m, calibrated clearance at the URDF palm housings
+collision_influence_distance: 0.0045 # 4 mm braking margin above the 0.5 mm clearance
+collision_kp: 400.0
+collision_kd: 40.0
+# Recovery from measured clearance violations must remain feasible. Reference
+# geometry and all hardware bounds remain hard constraints.
+collision_slack_weight: 100000.0
+force_contact_distance: 0.0005 # m, force tracking requires measured near-contact
+force_limit: 2.0            # N per Cartesian component
+force_tracking: false
+
+# Plans older than this are held; C3 mode entry ramps force commands.
+max_plan_age: 0.25
+transition_duration: 0.25
+
+# Force feedback adjusts each fingertip reference within the contact tolerance.
+force_admittance: 0.002 # m/(N s), weighted by LambdaEndEffectorW
+max_force_offset: 0.0001 # m, less than the 0.2 mm tip penetration tolerance
+
+contact_approach_speed: 0.005 # m/s within 4 mm of cube contact

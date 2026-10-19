@@ -1,0 +1,24 @@
+# Fixed goal: a supported 180 degree world-yaw rotation of the cube.
+# Positions below are for the right hand; left-hand targets mirror world X.
+goal_mode: 2
+
+position_success_threshold: 0.005
+orientation_success_threshold: 0.1
+only_use_xy_position: false
+
+resting_object_heights: [0.0509929492724]
+ee_target_z_offset_above_object: 0.04
+
+lookahead_step_size: 0.01
+lookahead_angle: 0.261799
+angle_hysteresis: 0.1
+angle_err_to_vel_factor: 0
+
+fixed_target_positions: [[0.004, 0.074, 0.0509929492724]]
+fixed_target_orientations: [[0, 0, 0, 1]]
+
+random_goal_x_limits: [0.002, 0.006]
+random_goal_y_limits: [0.072, 0.076]
+random_goal_radius_limits: [0, 0.2]
+random_goal_gen_max_attempts: 100
+pairwise_goal_distance: 0.015

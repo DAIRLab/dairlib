@@ -1,0 +1,68 @@
+group "simulations" {
+    cmd "wuji_sim" {
+        exec = "bazel-bin/examples/wuji/wuji_sim --hand=right";
+        host = "localhost";
+    }
+}
+
+group "operator" {
+    cmd "visualizer" {
+        exec = "bazel-bin/examples/wuji/wuji_visualizer --hand=right";
+        host = "localhost";
+    }
+    cmd "query_wuji" {
+        exec = "bazel-bin/examples/wuji/query_wuji --hand=right";
+        host = "localhost";
+    }
+}
+
+group "controllers" {
+    cmd "wuji_osc" {
+        exec = "bazel-bin/examples/wuji/wuji_osc_controller --hand=right";
+        host = "localhost";
+    }
+    cmd "wuji_LLM_c3" {
+        exec = "bazel-bin/examples/wuji/wuji_LLM_c3_controller --hand=right";
+        host = "localhost";
+    }
+}
+
+group "debug" {
+    cmd "lcm-spy" {
+        exec = "bazel-bin/lcmtypes/dair-lcm-spy";
+        host = "localhost";
+    }
+}
+
+script "init_experiment" {
+    stop cmd "wuji_sim";
+    stop cmd "wuji_osc";
+    stop cmd "wuji_LLM_c3";
+    wait ms 1000;
+    start cmd "wuji_sim";
+    start cmd "visualizer";
+    start cmd "wuji_osc";
+    wait ms 50;
+    start cmd "wuji_LLM_c3";
+    start cmd "query_wuji";
+}
+
+script "start_experiment_text_llm" {
+    stop cmd "query_wuji";
+    wait ms 1000;
+    restart cmd "wuji_sim";
+    restart cmd "visualizer";
+    restart cmd "wuji_osc";
+    wait ms 50;
+    restart cmd "wuji_LLM_c3";
+    restart cmd "query_wuji";
+}
+
+script "end_experiment" {
+    stop cmd "wuji_LLM_c3";
+    stop cmd "wuji_osc";
+    stop cmd "wuji_sim";
+    stop cmd "query_wuji";
+    wait ms 10;
+    stop cmd "visualizer";
+}

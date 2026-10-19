@@ -63,6 +63,15 @@ LLMC3Controller::LLMC3Controller(
     MultibodyPlant<AutoDiffXd>& plant_ad, Context<AutoDiffXd>* context_ad,
     const vector<vector<SortedPair<GeometryId>>>& contact_geoms,
     SamplingC3ControllerParams controller_params, bool verbose)
+    : LLMC3Controller(plant, context, plant_ad, context_ad, contact_geoms,
+                      std::move(controller_params), 1, verbose) {}
+
+LLMC3Controller::LLMC3Controller(
+    MultibodyPlant<double>& plant, Context<double>* context,
+    MultibodyPlant<AutoDiffXd>& plant_ad, Context<AutoDiffXd>* context_ad,
+    const vector<vector<SortedPair<GeometryId>>>& contact_geoms,
+    SamplingC3ControllerParams controller_params, int num_end_effectors,
+    bool verbose)
     : plant_(plant),
       context_(context),
       plant_ad_(plant_ad),
@@ -74,12 +83,24 @@ LLMC3Controller::LLMC3Controller(
       progress_params_(controller_params_.progress_params),
       goal_params_(controller_params_.goal_params),
       sampling_params_(controller_params_.sampling_params),
+      num_end_effectors_(num_end_effectors),
+      n_ee_(3 * num_end_effectors),
+      verbose_(verbose),
+      N_(sampling_c3_options_.N),
       adaptive_ee_tilt_(controller_params_.include_end_effector_orientation),
       G_(vector<MatrixXd>(sampling_c3_options_.N, sampling_c3_options_.G)),
-      U_(vector<MatrixXd>(sampling_c3_options_.N, sampling_c3_options_.U)),
-      N_(sampling_c3_options_.N),
-      verbose_(verbose) {
+      U_(vector<MatrixXd>(sampling_c3_options_.N, sampling_c3_options_.U)) {
+  DRAKE_THROW_UNLESS(num_end_effectors_ > 0);
+  DRAKE_THROW_UNLESS(num_end_effectors_ == 1 || !adaptive_ee_tilt_);
+  ee_position_curr_ = VectorXd::Zero(n_ee_);
+  reposition_target_ = VectorXd::Zero(n_ee_);
+  prev_repositioning_target_ = VectorXd::Zero(n_ee_);
+  prev_sample_input_ = VectorXd::Zero(n_ee_);
   this->set_name("LLM_c3_controller");
+  solver_options_ =
+      drake::yaml::LoadYamlFile<c3::SolverOptionsFromYaml>(
+          controller_params_.osqp_settings_file)
+          .GetAsSolverOptions(drake::solvers::OsqpSolver::id());
 
   // Build C3Options from SamplingC3Options.
   C3Options c3_options =
@@ -103,6 +124,9 @@ LLMC3Controller::LLMC3Controller(
   n_v_ = plant_.num_velocities();
   n_u_ = plant_.num_actuators();
   n_x_ = n_q_ + n_v_;
+  DRAKE_THROW_UNLESS(n_q_ == n_ee_ + 7 * controller_params_.num_objects);
+  DRAKE_THROW_UNLESS(n_v_ == n_ee_ + 6 * controller_params_.num_objects);
+  DRAKE_THROW_UNLESS(n_u_ == n_ee_);
 
   if (verbose_) {
     std::cout << "resolution: " << sampling_c3_options_.lcs_dt_resolution
@@ -160,7 +184,11 @@ LLMC3Controller::LLMC3Controller(
   final_target_input_port_ =
       this->DeclareVectorInputPort("x_lcs_final_des", n_x_).get_index();
   sample_input_port_ =
-      this->DeclareVectorInputPort("sample_point", 3).get_index();
+      this->DeclareVectorInputPort("sample_point", n_ee_).get_index();
+  reposition_ready_input_port_ =
+      this->DeclareVectorInputPort("reposition_ready", 1).get_index();
+  DRAKE_THROW_UNLESS(sampling_c3_options_.end_effector_workspace_limits.empty() ||
+      sampling_c3_options_.end_effector_workspace_limits.size() == num_end_effectors_);
 
   // Output ports.
   auto c3_solution = C3Output::C3Solution();
@@ -281,7 +309,7 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
       *this->template EvalVectorInput<BasicVector>(context, sample_input_port_);
 
   // Set the target repositioning point as the one from the input port.
-  reposition_target_ = sample_input.get_value().head(3);
+  reposition_target_ = sample_input.get_value().head(n_ee_);
   const Eigen::VectorXd current_subgoal = x_lcs_des.get_value();
 
   // Detect change in sample or subgoal input ports.
@@ -317,7 +345,7 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
 
   // Store the current LCS state.
   drake::VectorX<double> x_lcs_curr = lcs_x_curr->get_data();
-  ee_position_curr_ = x_lcs_curr.segment(0, 3);
+  ee_position_curr_ = x_lcs_curr.head(n_ee_);
 
   if (verbose_) {
     // std::cout << "x_lcs_curr: " << x_lcs_curr.transpose() << std::endl;
@@ -357,24 +385,24 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
   current_orientation_error_ = 0;
 
   for (int i = 0; i < controller_params_.num_objects; i++) {
-    double error = (x_lcs_curr.segment(7 + 7 * i, 3) -
-                    x_lcs_final_des.get_value().segment(7 + 7 * i, 3))
+    double error = (x_lcs_curr.segment(n_ee_ + 4 + 7 * i, 3) -
+                    x_lcs_final_des.get_value().segment(n_ee_ + 4 + 7 * i, 3))
                        .norm();
     current_position_error_ += error;
 
-    Quaterniond curr_quat(x_lcs_curr[3 + 7 * i], x_lcs_curr[4 + 7 * i],
-                          x_lcs_curr[5 + 7 * i], x_lcs_curr[6 + 7 * i]);
-    Quaterniond des_quat(x_lcs_final_des.get_value()[3 + 7 * i],
-                         x_lcs_final_des.get_value()[4 + 7 * i],
-                         x_lcs_final_des.get_value()[5 + 7 * i],
-                         x_lcs_final_des.get_value()[6 + 7 * i]);
+    Quaterniond curr_quat(x_lcs_curr[n_ee_ + 7 * i], x_lcs_curr[n_ee_ + 1 + 7 * i],
+                          x_lcs_curr[n_ee_ + 2 + 7 * i], x_lcs_curr[n_ee_ + 3 + 7 * i]);
+    Quaterniond des_quat(x_lcs_final_des.get_value()[n_ee_ + 7 * i],
+                         x_lcs_final_des.get_value()[n_ee_ + 1 + 7 * i],
+                         x_lcs_final_des.get_value()[n_ee_ + 2 + 7 * i],
+                         x_lcs_final_des.get_value()[n_ee_ + 3 + 7 * i]);
     AngleAxisd angle_axis_diff(des_quat * curr_quat.inverse());
     current_orientation_error_ += angle_axis_diff.angle();
   }
 
   // Detect if the final target has changed.
-  if (!x_final_target_.segment(3, n_x_ - 3)
-           .isApprox(x_lcs_final_des.value().segment(3, n_x_ - 3), 1e-5)) {
+  if (!x_final_target_.segment(n_ee_, n_x_ - n_ee_)
+           .isApprox(x_lcs_final_des.value().segment(n_ee_, n_x_ - n_ee_), 1e-5)) {
     if (verbose_) {
       std::cout << "Detected goal change!" << std::endl;
     }
@@ -389,8 +417,8 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
   if (!crossed_cost_switching_threshold_) {
     double pose_diff = 0;
     for (int i = 0; i < controller_params_.num_objects; i++) {
-      pose_diff += (x_lcs_curr.segment(7 + 7 * i, 2) -
-                    x_lcs_final_des.value().segment(7 + 7 * i, 2))
+      pose_diff += (x_lcs_curr.segment(n_ee_ + 4 + 7 * i, 2) -
+                    x_lcs_final_des.value().segment(n_ee_ + 4 + 7 * i, 2))
                        .norm();
     }
     if (pose_diff < progress_params_.cost_switching_threshold_distance *
@@ -417,18 +445,19 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
   UpdateCostMatrices(x_lcs_curr, x_lcs_des, c3_options);
 
   // Detect if all final goals have been reached.
+  const int position_dimension = goal_params_.only_use_xy_position ? 2 : 3;
   bool all_reached = true;
   for (int i = 0; i < controller_params_.num_objects; i++) {
     double object_position_error =
-        (x_lcs_curr.segment(7 + 7 * i, 2) -
-         x_lcs_final_des.get_value().segment(7 + 7 * i, 2))
+        (x_lcs_curr.segment(n_ee_ + 4 + 7 * i, position_dimension) -
+         x_lcs_final_des.get_value().segment(n_ee_ + 4 + 7 * i, position_dimension))
             .norm();
-    Quaterniond q_des(x_lcs_final_des.get_value()[3 + 7 * i],
-                      x_lcs_final_des.get_value()[4 + 7 * i],
-                      x_lcs_final_des.get_value()[5 + 7 * i],
-                      x_lcs_final_des.get_value()[6 + 7 * i]);
-    Quaterniond q_curr(x_lcs_curr[3 + 7 * i], x_lcs_curr[4 + 7 * i],
-                       x_lcs_curr[5 + 7 * i], x_lcs_curr[6 + 7 * i]);
+    Quaterniond q_des(x_lcs_final_des.get_value()[n_ee_ + 7 * i],
+                      x_lcs_final_des.get_value()[n_ee_ + 1 + 7 * i],
+                      x_lcs_final_des.get_value()[n_ee_ + 2 + 7 * i],
+                      x_lcs_final_des.get_value()[n_ee_ + 3 + 7 * i]);
+    Quaterniond q_curr(x_lcs_curr[n_ee_ + 7 * i], x_lcs_curr[n_ee_ + 1 + 7 * i],
+                       x_lcs_curr[n_ee_ + 2 + 7 * i], x_lcs_curr[n_ee_ + 3 + 7 * i]);
 
     AngleAxisd angle_axis_diff(q_des * q_curr.inverse());
     double object_angular_error = angle_axis_diff.angle();
@@ -514,7 +543,9 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
       } else {
         pursued_target_source_ = PursuedTargetSource::kNewSample;
       }
-    } else if (finished_reposition_flag_) {
+    } else if (finished_reposition_flag_ &&
+               (!get_input_port_reposition_ready().HasValue(context) ||
+                get_input_port_reposition_ready().Eval(context)[0] > 0.5)) {
       // Reached reposition target, switch to C3 mode.
       is_doing_c3_ = true;
       finished_reposition_flag_ = false;
@@ -563,8 +594,20 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
   // When in repositioning mode, plan starts from sample location from input port.
   VectorXd plan_init_state = x_lcs_curr;
   if (!is_doing_c3_ && llm_sample_is_valid_) {
-    plan_init_state.head(3) = reposition_target_;
-    plan_init_state.segment(n_q_, 3).setZero();
+    plan_init_state.head(n_ee_) = reposition_target_;
+    plan_init_state.segment(n_q_, n_ee_).setZero();
+  }
+  const bool enforce_planar_reference = sampling_c3_options_.planar_demo &&
+      (is_doing_c3_ || llm_sample_is_valid_);
+  if (enforce_planar_reference) {
+    // Plan in the same horizontal plane that OSC executes. Otherwise the LCS
+    // can drop the EE onto the table and exploit ground friction, while the
+    // outgoing trajectory silently discards that vertical motion.
+    for (int ee = 0; ee < num_end_effectors_; ++ee) {
+      plan_init_state[3 * ee + 2] =
+          PlanarEndEffectorHeight(plan_init_state.segment<3>(3 * ee));
+      plan_init_state[n_q_ + 3 * ee + 2] = 0;
+    }
   }
 
   // Create LCS for the plan initial state.
@@ -598,22 +641,24 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
   }
 
   if (!sampling_c3_options_.include_walls) {
-    for (int i = 0; i < sampling_c3_options_.workspace_limits.size(); ++i) {
-      RowVectorXd A = VectorXd::Zero(n_x_);
-      A.segment(0, 3) =
-          sampling_c3_options_.workspace_limits[i].segment(0, 3);
-      c3_curr_plan_->AddLinearConstraint(
-          A,
-          sampling_c3_options_.workspace_limits[i][3] -
-              sampling_c3_options_.workspace_margins,
-          sampling_c3_options_.workspace_limits[i][4] +
-              sampling_c3_options_.workspace_margins,
-          c3::ConstraintVariable::STATE);
+    for (int ee = 0; ee < num_end_effectors_; ++ee) {
+      for (int i = 0; i < sampling_c3_options_.workspace_limits.size(); ++i) {
+        RowVectorXd A = VectorXd::Zero(n_x_);
+        A.segment(3 * ee, 3) =
+            sampling_c3_options_.workspace_limits[i].segment(0, 3);
+        c3_curr_plan_->AddLinearConstraint(
+            A,
+            sampling_c3_options_.workspace_limits[i][3] -
+                sampling_c3_options_.workspace_margins,
+            sampling_c3_options_.workspace_limits[i][4] +
+                sampling_c3_options_.workspace_margins,
+            c3::ConstraintVariable::STATE);
+      }
     }
     for (int i = 0; i < sampling_c3_options_.workspace_limits.size(); ++i) {
       for (int j = 0; j < controller_params_.num_objects; j++) {
         RowVectorXd A = VectorXd::Zero(n_x_);
-        A.segment(7 + 7 * j, 3) =
+        A.segment(n_ee_ + 4 + 7 * j, 3) =
             sampling_c3_options_.workspace_limits[i].segment(0, 3);
         c3_curr_plan_->AddLinearConstraint(
             A,
@@ -626,7 +671,31 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
     }
   }
 
-  for (int i : vector<int>({0, 1, 2})) {
+  for (int ee = 0; ee < sampling_c3_options_.end_effector_workspace_limits.size(); ++ee) {
+    for (const auto& limit : sampling_c3_options_.end_effector_workspace_limits[ee]) {
+      DRAKE_THROW_UNLESS(limit.size() == 5);
+      RowVectorXd A = RowVectorXd::Zero(n_x_);
+      A.segment<3>(3 * ee) = limit.head<3>();
+      c3_curr_plan_->AddLinearConstraint(A, limit[3], limit[4],
+                                        c3::ConstraintVariable::STATE);
+    }
+  }
+
+  if (enforce_planar_reference) {
+    for (int ee = 0; ee < num_end_effectors_; ++ee) {
+      RowVectorXd height = RowVectorXd::Zero(n_x_);
+      height[3 * ee + 2] = 1;
+      c3_curr_plan_->AddLinearConstraint(
+          height, plan_init_state[3 * ee + 2], plan_init_state[3 * ee + 2],
+          c3::ConstraintVariable::STATE);
+      RowVectorXd vertical_velocity = RowVectorXd::Zero(n_x_);
+      vertical_velocity[n_q_ + 3 * ee + 2] = 1;
+      c3_curr_plan_->AddLinearConstraint(
+          vertical_velocity, 0, 0, c3::ConstraintVariable::STATE);
+    }
+  }
+
+  for (int i = 0; i < n_ee_; ++i) {
     RowVectorXd A = VectorXd::Zero(n_x_);
     A(n_q_ + i) = 1.0;
     c3_curr_plan_->AddLinearConstraint(
@@ -635,21 +704,13 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
         c3::ConstraintVariable::STATE);
   }
 
-  for (int i : vector<int>({0, 1})) {
+  for (int i = 0; i < n_ee_; ++i) {
+    const auto& limits = i % 3 == 2 ? sampling_c3_options_.u_vertical_limits
+                                  : sampling_c3_options_.u_horizontal_limits;
     RowVectorXd A = VectorXd::Zero(n_u_);
     A(i) = 1.0;
-    c3_curr_plan_->AddLinearConstraint(
-        A, sampling_c3_options_.u_horizontal_limits[0],
-        sampling_c3_options_.u_horizontal_limits[1],
-        c3::ConstraintVariable::INPUT);
-  }
-  for (int i : vector<int>({2})) {
-    RowVectorXd A = VectorXd::Zero(n_u_);
-    A(i) = 1.0;
-    c3_curr_plan_->AddLinearConstraint(
-        A, sampling_c3_options_.u_vertical_limits[0],
-        sampling_c3_options_.u_vertical_limits[1],
-        c3::ConstraintVariable::INPUT);
+    c3_curr_plan_->AddLinearConstraint(A, limits[0], limits[1],
+                                      c3::ConstraintVariable::INPUT);
   }
 
   c3_curr_plan_->SetSolverOptions(solver_options_);
@@ -703,9 +764,9 @@ void LLMC3Controller::ResolvePredictedEEState(
 
   if (!x_pred_curr_plan_.isZero() && !is_teleop &&
       (in_c3_mode_and_predict || in_repos_mode_and_predict)) {
-    Vector3d curr_ee = x_lcs_curr.head(3);
-    Vector3d last_ee = x_from_last_control_loop_.head(3);
-    Vector3d pred_ee = x_pred_from_last_control_loop_.head(3);
+    VectorXd curr_ee = x_lcs_curr.head(n_ee_);
+    VectorXd last_ee = x_from_last_control_loop_.head(n_ee_);
+    VectorXd pred_ee = x_pred_from_last_control_loop_.head(n_ee_);
 
     if (((curr_ee - last_ee).norm() < (curr_ee - pred_ee).norm()) &&
         (curr_ee - pred_ee).norm() > 0.01 &&
@@ -728,7 +789,7 @@ void LLMC3Controller::ClampEndEffectorAcceleration(
     drake::VectorX<double>& x_lcs_curr) const {
   float approx_loop_dt = std::min(0.1, filtered_solve_time_);
   float nominal_accel = sampling_c3_options_.nominal_ee_accel;
-  for (int i = 0; i < 3; i++) {
+  for (int i = 0; i < n_ee_; i++) {
     x_lcs_curr[i] = std::clamp(
         x_pred_curr_plan_[i],
         x_lcs_curr[i] - nominal_accel * approx_loop_dt * approx_loop_dt,
@@ -742,70 +803,35 @@ void LLMC3Controller::ClampEndEffectorAcceleration(
 
 void LLMC3Controller::CheckForWorkspaceLimitViolations(
     const TimestampedVector<double>* lcs_x_curr) const {
-  bool violated = false;
-  std::string reason = "";
-
-  Vector3d ee_pos = lcs_x_curr->get_data().segment(0, 3);
-  for (int i = 0; i < sampling_c3_options_.workspace_limits.size(); ++i) {
-    double val = ee_pos.dot(sampling_c3_options_.workspace_limits[i].segment(0, 3));
-    double lb = sampling_c3_options_.workspace_limits[i][3];
-    double ub = sampling_c3_options_.workspace_limits[i][4];
-    if (val <= lb || val >= ub) {
-      violated = true;
-      reason += "  Current EE position [" + std::to_string(ee_pos(0)) + ", " +
-                std::to_string(ee_pos(1)) + ", " + std::to_string(ee_pos(2)) +
-                "] projection=" + std::to_string(val) + " is outside [" +
-                std::to_string(lb) + ", " + std::to_string(ub) + "]\n";
-    }
-  }
-
-  double r2 = std::pow(ee_pos[0], 2) + std::pow(ee_pos[1], 2);
-  double r_min2 = std::pow(sampling_c3_options_.robot_radius_limits[0], 2);
-  double r_max2 = std::pow(sampling_c3_options_.robot_radius_limits[1], 2);
-  if (r2 <= r_min2 || r2 >= r_max2) {
-    violated = true;
-    reason += "  Current EE radius " + std::to_string(std::sqrt(r2)) +
-              " is outside [" + std::to_string(sampling_c3_options_.robot_radius_limits[0]) +
-              ", " + std::to_string(sampling_c3_options_.robot_radius_limits[1]) + "]\n";
-  }
-
-  // Also check sample location if valid
-  if (llm_sample_is_valid_) {
-    for (int i = 0; i < sampling_c3_options_.workspace_limits.size(); ++i) {
-      double val = reposition_target_.dot(sampling_c3_options_.workspace_limits[i].segment(0, 3));
-      double lb = sampling_c3_options_.workspace_limits[i][3];
-      double ub = sampling_c3_options_.workspace_limits[i][4];
-      if (val <= lb || val >= ub) {
-        violated = true;
-        reason += "  Sample location [" + std::to_string(reposition_target_(0)) + ", " +
-                  std::to_string(reposition_target_(1)) + ", " + std::to_string(reposition_target_(2)) +
-                  "] projection=" + std::to_string(val) + " is outside [" +
-                  std::to_string(lb) + ", " + std::to_string(ub) + "]\n";
+  auto check = [this](const Vector3d& p, int ee, const char* source) {
+    for (const auto& limit : sampling_c3_options_.workspace_limits) {
+      const double value = p.dot(limit.head<3>());
+      if (value <= limit[3] || value >= limit[4]) {
+        throw std::runtime_error(std::string(source) + " end-effector " +
+            std::to_string(ee) + " violates workspace limits");
       }
     }
-    double r_sample2 = std::pow(reposition_target_[0], 2) + std::pow(reposition_target_[1], 2);
-    if (r_sample2 <= r_min2 || r_sample2 >= r_max2) {
-      violated = true;
-      reason += "  Sample location radius " + std::to_string(std::sqrt(r_sample2)) +
-                " is outside [" + std::to_string(sampling_c3_options_.robot_radius_limits[0]) +
-                ", " + std::to_string(sampling_c3_options_.robot_radius_limits[1]) + "]\n";
+    if (!sampling_c3_options_.end_effector_workspace_limits.empty()) {
+      for (const auto& limit : sampling_c3_options_.end_effector_workspace_limits[ee]) {
+        const double value = p.dot(limit.head<3>());
+        if (value < limit[3] || value > limit[4]) {
+          throw std::runtime_error(std::string(source) + " end-effector " +
+              std::to_string(ee) + " violates its individual workspace");
+        }
+      }
     }
-  }
-
-  if (violated) {
-    std::cout << "\n======================================================\n"
-              << "[LLMC3Controller] Workspace limit violation detected!\n";
+    const double r = p.head<2>().norm();
+    if (r < sampling_c3_options_.robot_radius_limits[0] ||
+        r > sampling_c3_options_.robot_radius_limits[1]) {
+      throw std::runtime_error(std::string(source) + " end-effector " +
+          std::to_string(ee) + " violates robot radius limits");
+    }
+  };
+  for (int ee = 0; ee < num_end_effectors_; ++ee) {
+    check(lcs_x_curr->get_data().segment<3>(3 * ee), ee, "Current");
     if (llm_sample_is_valid_) {
-      std::cout << "Sample location: [" << reposition_target_(0) << ", "
-                << reposition_target_(1) << ", " << reposition_target_(2) << "]\n";
-    } else {
-      std::cout << "Sample location: [None / invalid]\n";
+      check(reposition_target_.segment<3>(3 * ee), ee, "Sample");
     }
-    std::cout << "Current EE position: [" << ee_pos(0) << ", " << ee_pos(1) << ", " << ee_pos(2) << "]\n"
-              << "Violation details:\n" << reason
-              << "======================================================\n"
-              << std::endl;
-    DRAKE_DEMAND(!violated);
   }
 }
 
@@ -831,8 +857,8 @@ void LLMC3Controller::UpdateCostMatrices(
   if (sampling_c3_options_.use_quaternion_dependent_cost &&
       crossed_cost_switching_threshold_) {
     for (int i = 0; i < controller_params_.num_objects; i++) {
-      VectorXd quat = (x_lcs_curr.segment(3 + 7 * i, 4));
-      VectorXd quat_desired = x_lcs_des.get_value().segment(3 + 7 * i, 4);
+      VectorXd quat = (x_lcs_curr.segment(n_ee_ + 7 * i, 4));
+      VectorXd quat_desired = x_lcs_des.get_value().segment(n_ee_ + 7 * i, 4);
       MatrixXd Q_quaternion_dependent_cost =
           hessian_of_squared_quaternion_angle_difference(quat, quat_desired);
       double min_eigval =
@@ -849,7 +875,7 @@ void LLMC3Controller::UpdateCostMatrices(
                    Q_quaternion_dependent_regularizers_part_2.cols() == 4);
       double discount_factor_q = 1;
       for (int timestep_i = 0; timestep_i < N_ + 1; ++timestep_i) {
-        Q_[timestep_i].block(3 + 7 * i, 3 + 7 * i, 4, 4) =
+        Q_[timestep_i].block(n_ee_ + 7 * i, n_ee_ + 7 * i, 4, 4) =
             discount_factor_q *
             sampling_c3_options_.q_quaternion_dependent_weight *
             (Q_quaternion_dependent_cost +
@@ -887,6 +913,22 @@ vector<SortedPair<GeometryId>> LLMC3Controller::GetResolvedContactPairs(
   return resolved_contacts;
 }
 
+double LLMC3Controller::PlanarEndEffectorHeight(
+    const Eigen::Vector3d& position) const {
+  if (sampling_c3_options_.include_walls && sampling_params_.sample_on_wall) {
+    for (int axis : {0, 1}) {
+      const double lower = sampling_c3_options_.workspace_limits[axis][3];
+      const double upper = sampling_c3_options_.workspace_limits[axis][4];
+      const double margin = sampling_c3_options_.workspace_margins;
+      if ((position[axis] <= lower + 0.05 && position[axis] >= lower - margin) ||
+          (position[axis] >= upper - 0.05 && position[axis] <= upper + margin)) {
+        return sampling_params_.z_height + 0.01;
+      }
+    }
+  }
+  return sampling_params_.z_height;
+}
+
 void LLMC3Controller::UpdateC3ExecutionTrajectory(
     const VectorXd& x_lcs, const double& t_context) const {
   vector<VectorXd> u_sol = c3_curr_plan_->GetInputSolution();
@@ -914,52 +956,33 @@ void LLMC3Controller::UpdateC3ExecutionTrajectory(
     }
   }
 
-  double wall_offset = 0;
-
-  if (sampling_c3_options_.include_walls && sampling_params_.sample_on_wall) {
-    double x_min = sampling_c3_options_.workspace_limits[0][3];
-    double x_max = sampling_c3_options_.workspace_limits[0][4];
-    double y_min = sampling_c3_options_.workspace_limits[1][3];
-    double y_max = sampling_c3_options_.workspace_limits[1][4];
-
-    // if ee is close to wall, raise z_height
-    if ((x_sol[0][0] <= x_min + 0.05 &&
-         x_sol[0][0] >= x_min - sampling_c3_options_.workspace_margins) ||
-        (x_sol[0][0] >= x_max - 0.05 &&
-         x_sol[0][0] <= x_max + sampling_c3_options_.workspace_margins) ||
-        (x_sol[0][1] <= y_min + 0.05 &&
-         x_sol[0][1] >= y_min - sampling_c3_options_.workspace_margins) ||
-        (x_sol[0][1] >= y_max - 0.05 &&
-         x_sol[0][1] <= y_max + sampling_c3_options_.workspace_margins)) {
-      wall_offset = 0.01;
-    }
-  }
-
   // For planar demos, overwrite the C3 plan to keep the EE height constant and
   // EE velocity zero.
   if (sampling_c3_options_.planar_demo) {
     for (int i = 0; i < N_; i++) {
-      knots(2, i) =
-          sampling_params_.z_height + wall_offset;  // keep ee height constant
-      knots(n_q_ + 2, i) = 0;                       // keep ee z-velocity zero
+      for (int ee = 0; ee < num_end_effectors_; ++ee) {
+        knots(3 * ee + 2, i) =
+            PlanarEndEffectorHeight(x_sol[0].segment<3>(3 * ee));
+        knots(n_q_ + 3 * ee + 2, i) = 0;
+      }
     }
   }
 
   // Add end effector position target to LCM Trajectory.
   LcmTrajectory::Trajectory ee_traj;
   ee_traj.traj_name = "end_effector_position_target";
-  ee_traj.datatypes = vector<std::string>(3, "double");
-  ee_traj.datapoints = knots(seqN(0, 3), seqN(0, N_));
+  ee_traj.datatypes = vector<std::string>(n_ee_, "double");
+  ee_traj.datapoints = knots(seqN(0, n_ee_), seqN(0, N_));
   ee_traj.time_vector = timestamps.cast<double>();
   c3_execution_lcm_traj_.ClearTrajectories();
   c3_execution_lcm_traj_.AddTrajectory(ee_traj.traj_name, ee_traj);
 
   // Add end effector orientation target, if enabled.
   IncludeEEOrientationTargetIfEnabled(&c3_execution_lcm_traj_,
-                                      ee_position_curr_, timestamps);
+                                      ee_position_curr_.head<3>(), timestamps);
 
   // Add end effector force target to LCM Trajectory.
-  MatrixXd force_samples = MatrixXd::Zero(3, N_);
+  MatrixXd force_samples = MatrixXd::Zero(n_ee_, N_);
   for (int i = 0; i < N_; i++) {
     force_samples.col(i) = u_sol[i];
   }
@@ -977,9 +1000,26 @@ void LLMC3Controller::UpdateRepositioningExecutionTrajectory(
   if (!is_doing_c3_ && llm_sample_is_valid_) {
     // 1. If llm_sample_is_valid_ = true and the controller is in repositioning mode,
     // reposition to the sample.
-    knots = Reposition(n_q_, n_x_, N_, x_lcs, reposition_target_, dt_,
-                       is_doing_c3_, finished_reposition_flag_,
-                       reposition_params_, sampling_c3_options_);
+    knots = x_lcs.replicate(1, N_);
+    finished_reposition_flag_ = true;
+    const int single_nq = n_q_ - n_ee_ + 3;
+    const int single_nx = n_x_ - 2 * n_ee_ + 6;
+    for (int ee = 0; ee < num_end_effectors_; ++ee) {
+      VectorXd single_state(single_nx);
+      single_state << x_lcs.segment(3 * ee, 3),
+          x_lcs.segment(n_ee_, n_q_ - n_ee_),
+          x_lcs.segment(n_q_ + 3 * ee, 3),
+          x_lcs.tail(n_v_ - n_ee_);
+      bool finished = false;
+      const MatrixXd single_knots = Reposition(
+          single_nq, single_nx, N_, single_state,
+          reposition_target_.segment<3>(3 * ee), dt_, is_doing_c3_, finished,
+          reposition_params_, sampling_c3_options_);
+      knots.middleRows(3 * ee, 3) = single_knots.topRows(3);
+      knots.middleRows(n_q_ + 3 * ee, 3) =
+          single_knots.middleRows(single_nq, 3);
+      finished_reposition_flag_ = finished_reposition_flag_ && finished;
+    }
 
     if (filtered_solve_time_ < (N_ - 1) * dt_) {
       int last_passed_index = filtered_solve_time_ / dt_;
@@ -1012,16 +1052,16 @@ void LLMC3Controller::UpdateRepositioningExecutionTrajectory(
 
   LcmTrajectory::Trajectory ee_traj;
   ee_traj.traj_name = "end_effector_position_target";
-  ee_traj.datatypes = vector<std::string>(3, "double");
-  ee_traj.datapoints = knots(seqN(0, 3), seqN(0, N_));
+  ee_traj.datatypes = vector<std::string>(n_ee_, "double");
+  ee_traj.datapoints = knots(seqN(0, n_ee_), seqN(0, N_));
   ee_traj.time_vector = timestamps.cast<double>();
   repos_execution_lcm_traj_.ClearTrajectories();
   repos_execution_lcm_traj_.AddTrajectory(ee_traj.traj_name, ee_traj);
 
   IncludeEEOrientationTargetIfEnabled(&repos_execution_lcm_traj_,
-                                      ee_position_curr_, timestamps);
+                                      ee_position_curr_.head<3>(), timestamps);
 
-  MatrixXd force_samples = MatrixXd::Zero(3, N_);
+  MatrixXd force_samples = MatrixXd::Zero(n_ee_, N_);
   LcmTrajectory::Trajectory force_traj;
   force_traj.traj_name = "end_effector_force_target";
   force_traj.datatypes = vector<std::string>(force_samples.rows(), "double");
@@ -1042,10 +1082,10 @@ void LLMC3Controller::KeepTrackOfC3ModeProgress(
   // Accumulate costs across all objects.
   double curr_pos_and_rot_cost = 0;
   for (int i = 0; i < controller_params_.num_objects; i++) {
-    MatrixXd Q_pos_and_rot = Q_[0].block(3 + 7 * i, 3 + 7 * i, 7, 7);
+    MatrixXd Q_pos_and_rot = Q_[0].block(n_ee_ + 7 * i, n_ee_ + 7 * i, 7, 7);
     VectorXd pos_and_rot_error_vec =
-        x_lcs_curr.segment(3 + 7 * i, 7) -
-        x_lcs_final_des.get_value().segment(3 + 7 * i, 7);
+        x_lcs_curr.segment(n_ee_ + 7 * i, 7) -
+        x_lcs_final_des.get_value().segment(n_ee_ + 7 * i, 7);
     curr_pos_and_rot_cost += pos_and_rot_error_vec.transpose() * Q_pos_and_rot *
                              pos_and_rot_error_vec;
   }
@@ -1197,10 +1237,10 @@ void LLMC3Controller::OutputC3SolutionCurrPlanActor(
         z_sol[i].segment(n_x_ + n_lambda_, n_u_).cast<float>();
   }
 
-  MatrixXd knots = MatrixXd::Zero(6, N_);
-  knots.topRows(3) = c3_solution->x_sol_.topRows(3).cast<double>();
-  knots.bottomRows(3) =
-      c3_solution->x_sol_.bottomRows(n_v_).topRows(3).cast<double>();
+  MatrixXd knots = MatrixXd::Zero(2 * n_ee_, N_);
+  knots.topRows(n_ee_) = c3_solution->x_sol_.topRows(n_ee_).cast<double>();
+  knots.bottomRows(n_ee_) =
+      c3_solution->x_sol_.bottomRows(n_v_).topRows(n_ee_).cast<double>();
 
   LcmTrajectory::Trajectory end_effector_traj;
   end_effector_traj.traj_name = "end_effector_position_target";
@@ -1211,10 +1251,10 @@ void LLMC3Controller::OutputC3SolutionCurrPlanActor(
                          "end_effector_position_target",
                          "end_effector_position_target", false);
 
-  Vector3d ee_pos =
+  VectorXd ee_pos =
       (is_doing_c3_ || !llm_sample_is_valid_) ? ee_position_curr_
                                               : reposition_target_;
-  IncludeEEOrientationTargetIfEnabled(&lcm_traj, ee_pos,
+  IncludeEEOrientationTargetIfEnabled(&lcm_traj, ee_pos.head<3>(),
                                       c3_solution->time_vector_.cast<double>());
 
   MatrixXd force_samples = c3_solution->u_sol_.cast<double>();
@@ -1256,9 +1296,9 @@ void LLMC3Controller::OutputC3SolutionCurrPlanObject(
   for (int i = 0; i < controller_params_.num_objects; i++) {
     MatrixXd knots = MatrixXd::Zero(6, N_);
     knots.topRows(3) =
-        c3_solution->x_sol_.middleRows(7 + 7 * i, 3).cast<double>();
+        c3_solution->x_sol_.middleRows(n_ee_ + 4 + 7 * i, 3).cast<double>();
     knots.bottomRows(3) =
-        c3_solution->x_sol_.middleRows(n_q_ + 6 + 6 * i, 3).cast<double>();
+        c3_solution->x_sol_.middleRows(n_q_ + n_ee_ + 3 + 6 * i, 3).cast<double>();
 
     LcmTrajectory::Trajectory object_traj;
     object_traj.traj_name = "object_position_target_" + std::to_string(i);
@@ -1275,7 +1315,7 @@ void LLMC3Controller::OutputC3SolutionCurrPlanObject(
   for (int i = 0; i < controller_params_.num_objects; i++) {
     LcmTrajectory::Trajectory object_orientation_traj;
     MatrixXd orientation_sample =
-        c3_solution->x_sol_.middleRows(3 + 7 * i, 4).cast<double>();
+        c3_solution->x_sol_.middleRows(n_ee_ + 7 * i, 4).cast<double>();
 
     object_orientation_traj.traj_name =
         "object_orientation_target_" + std::to_string(i);
@@ -1340,11 +1380,11 @@ void LLMC3Controller::OutputLCSContactJacobianCurrPlan(
         this->template EvalVectorInput<BasicVector>(context,
                                                      sample_input_port_);
     if (sample != nullptr) {
-      x.head(3) = sample->get_value().head(3);
+      x.head(n_ee_) = sample->get_value().head(n_ee_);
     } else {
-      x.head(3) = reposition_target_;
+      x.head(n_ee_) = reposition_target_;
     }
-    x.segment(n_q_, 3).setZero();
+    x.segment(n_q_, n_ee_).setZero();
   }
 
   UpdateContext(n_q_, n_v_, n_u_, plant_, context_, plant_ad_, context_ad_, x);
@@ -1376,7 +1416,7 @@ void LLMC3Controller::OutputC3TrajExecuteActor(
     dairlib::lcmt_timestamped_saved_traj* output_c3_execution_lcm_traj) const {
   LcmTrajectory::Trajectory end_effector_traj =
       c3_execution_lcm_traj_.GetTrajectory("end_effector_position_target");
-  DRAKE_DEMAND(end_effector_traj.datapoints.rows() == 3);
+  DRAKE_DEMAND(end_effector_traj.datapoints.rows() == n_ee_);
   LcmTrajectory lcm_traj({end_effector_traj}, {"end_effector_position_target"},
                          "end_effector_position_target",
                          "end_effector_position_target", false);
@@ -1401,7 +1441,7 @@ void LLMC3Controller::OutputReposTrajExecuteActor(
     const {
   LcmTrajectory::Trajectory end_effector_traj =
       repos_execution_lcm_traj_.GetTrajectory("end_effector_position_target");
-  DRAKE_DEMAND(end_effector_traj.datapoints.rows() == 3);
+  DRAKE_DEMAND(end_effector_traj.datapoints.rows() == n_ee_);
   LcmTrajectory lcm_traj({end_effector_traj}, {"end_effector_position_target"},
                          "end_effector_position_target",
                          "end_effector_position_target", false);
@@ -1429,7 +1469,7 @@ void LLMC3Controller::OutputTrajExecuteActor(
 
   LcmTrajectory::Trajectory end_effector_traj =
       execution_lcm_traj.GetTrajectory("end_effector_position_target");
-  DRAKE_DEMAND(end_effector_traj.datapoints.rows() == 3);
+  DRAKE_DEMAND(end_effector_traj.datapoints.rows() == n_ee_);
 
   LcmTrajectory lcm_traj({end_effector_traj}, {"end_effector_position_target"},
                          "end_effector_position_target",
@@ -1441,7 +1481,7 @@ void LLMC3Controller::OutputTrajExecuteActor(
     lcm_traj.AddTrajectory(ee_orientation_traj.traj_name, ee_orientation_traj);
   }
 
-  MatrixXd force_samples = MatrixXd::Zero(3, N_);
+  MatrixXd force_samples = MatrixXd::Zero(n_ee_, N_);
   LcmTrajectory::Trajectory force_traj =
       execution_lcm_traj.GetTrajectory("end_effector_force_target");
   lcm_traj.AddTrajectory(force_traj.traj_name, force_traj);
@@ -1475,26 +1515,26 @@ void LLMC3Controller::OutputDynamicallyFeasibleCurrPlanActor(
     const drake::systems::Context<double>& context,
     dairlib::lcmt_timestamped_saved_traj* dynamically_feasible_curr_plan_actor)
     const {
-  MatrixXd knots = MatrixXd::Zero(3, N_ + 1);
+  MatrixXd knots = MatrixXd::Zero(n_ee_, N_ + 1);
   VectorXd timestamps = VectorXd::Zero(N_ + 1);
   for (int i = 0; i < N_ + 1; i++) {
-    knots.col(i) = dynamically_feasible_curr_plan_[i].head(3);
+    knots.col(i) = dynamically_feasible_curr_plan_[i].head(n_ee_);
     timestamps(i) = i;  // dummy (just needs to monotonically increase)
   }
 
   LcmTrajectory::Trajectory ee_traj;
   ee_traj.traj_name = "ee_position_target";
-  ee_traj.datatypes = vector<std::string>(3, "double");
+  ee_traj.datatypes = vector<std::string>(n_ee_, "double");
   ee_traj.datapoints = knots;
   ee_traj.time_vector = timestamps.cast<double>();
 
   LcmTrajectory ee_traj_lcm({ee_traj}, {"ee_position_target"},
                             "ee_position_target", "ee_position_target", false);
 
-  Vector3d ee_pos =
+  VectorXd ee_pos =
       (is_doing_c3_ || !llm_sample_is_valid_) ? ee_position_curr_
                                               : reposition_target_;
-  IncludeEEOrientationTargetIfEnabled(&ee_traj_lcm, ee_pos, timestamps);
+  IncludeEEOrientationTargetIfEnabled(&ee_traj_lcm, ee_pos.head<3>(), timestamps);
 
   dynamically_feasible_curr_plan_actor->saved_traj =
       ee_traj_lcm.GenerateLcmObject();
@@ -1516,7 +1556,7 @@ void LLMC3Controller::OutputDynamicallyFeasibleCurrPlanObject(
   for (int i = 0; i < controller_params_.num_objects; i++) {
     MatrixXd knots = MatrixXd::Zero(7, N_ + 1);
     for (int j = 0; j < N_ + 1; j++) {
-      knots.col(j) = dynamically_feasible_curr_plan_[j].segment(3 + 7 * i, 7);
+      knots.col(j) = dynamically_feasible_curr_plan_[j].segment(n_ee_ + 7 * i, 7);
     }
     knots_vec.push_back(knots);
 

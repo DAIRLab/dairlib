@@ -87,6 +87,9 @@ int DoMain(int argc, char* argv[]) {
   if (is_3d_printer_demo) {
     Add3DPrinterRampToFrankaPlant(&plant, &scene_graph);
   }
+  if (FLAGS_demo_name == "T_in_hole") {
+    AddTInHoleToFrankaPlant(&plant, &scene_graph);
+  }
 
   int num_objects = sim_params.object_models.size();
   std::vector<ModelInstanceIndex> object_indices =

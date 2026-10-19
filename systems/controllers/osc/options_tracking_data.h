@@ -45,6 +45,12 @@ class OptionsTrackingData : public OscTrackingData {
   void SetCmdAccelerationBounds(const Eigen::VectorXd& lb,
                                 const Eigen::VectorXd& ub);
 
+  void SetWeightMatrix(const Eigen::MatrixXd& weight) {
+    DRAKE_DEMAND(weight.rows() == W_.rows() && weight.cols() == W_.cols());
+    W_ = weight;
+    time_varying_weight_ = weight;
+  }
+
   void SetViewFrame(std::shared_ptr<multibody::ViewFrame<double>> view_frame) {
     view_frame_ = view_frame;
     with_view_frame_ = true;

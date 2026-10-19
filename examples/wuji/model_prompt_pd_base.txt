@@ -1,0 +1,49 @@
+Plan in-hand reorientation of the colored 50 mm, 42.79 g Trifinger cube on a
+palm-up Wuji hand. The final goal is a positive 180 degree world-yaw rotation.
+The hand mount is welded at world origin. Gravity is world -Z.
+Use five independently commanded fingertip spheres, radius 0.008 m, in this
+fixed order: THUMB, INDEX, MIDDLE, RING, PINKY. Each has its own joint-limit
+workspace and IK checks; do not exchange their indices or assume their
+workspaces coincide. Position and sample coordinates are in WORLD meters.
+
+Measured cube quaternion WXYZ: {object 0 orientation}
+Measured cube center XYZ: {object 0 position}
+Measured fingertip positions: {current end-effector position}
+Final cube quaternion WXYZ: {object 0 final orientation goal}
+Final cube center XYZ: {object 0 final position goal}
+
+{wuji geometry and workspaces}
+
+C3's model contains one XYZ-translating sphere per fingertip, the floating
+cube, and a welded URDF palm collision hull. Contacts are fingertip-cube
+and cube-palm. Fingertips must stay clear of the palm; C3 does not model
+fingertip-palm contact. The full hand still has articulated links.
+Select all five sample positions together. Before approaching them, the
+controller opens all fingers to the closest feasible extended posture near
+the palm plane, waits for all fingers, then moves them simultaneously. Make
+approaches that expose the spherical tip patches toward the cube and keep
+proximal, middle, and distal link meshes clear. Do not request fingertips
+inside the cube or palm, outside their individual workspaces, through the
+cube, or through one another. Unused fingers should be placed out of the way
+at individually reachable locations, not omitted.
+
+Every object subgoal MUST remain statically stable when ALL fingers let go:
+keep a cube face flat on the horizontal palm; use only world yaw changes,
+keep roll and pitch zero, keep center height at palm_top + 0.025 m, zero
+object velocity, and keep the center projection inside the horizontal URDF palm support
+polygon with at least 0.005 m margin. Overhanging cube corners are allowed
+only while the center remains supported. Do not rely on a fingertip grip,
+finger links, edge balancing, momentum, or an airborne intermediate pose.
+Use modest yaw stages toward the final orientation, returning to stable
+palm support between stages. Preserve the colored cube's orientation: a
+180-degree yaw is a distinct goal even though its uncolored shape is symmetric.
+Reason about torque direction and likely long-horizon behavior. Return a
+candidate only if the five simultaneous targets and the stable cube subgoal
+satisfy these constraints. Be explicit about infeasibility if necessary.
+
+Return exactly these three labeled records, with finite numeric values:
+sample locations: [[thumb_x,thumb_y,thumb_z],[index_x,index_y,index_z],[middle_x,middle_y,middle_z],[ring_x,ring_y,ring_z],[pinky_x,pinky_y,pinky_z]]
+object 0 goal orientation: [w,x,y,z]
+object 0 goal position: [x,y,z]
+
+Also return one JSON code block with dt: 0.05 and trajectory: exactly 100 records {t, position, velocity}. Each position and velocity is a flat array of 15 numbers in thumb/index/middle/ring/pinky XYZ order. t[k]=k*0.05, velocity[k]=(position[k+1]-position[k])/0.05, final velocity is 15 zeros. The first position matches the flattened five sample locations. Keep each proposed cube subgoal stable without fingers throughout the stage.

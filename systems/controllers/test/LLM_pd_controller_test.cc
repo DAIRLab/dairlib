@@ -168,6 +168,36 @@ TEST_F(LLMPDControllerTest, NewPlanDoesNotInterruptPlayback) {
                    12);
 }
 
+TEST_F(LLMPDControllerTest, PlanarPlaybackFixesHeightAndVerticalVelocity) {
+  SamplingC3ControllerParams params{};
+  params.include_end_effector_orientation = false;
+  params.sampling_c3_options.N = 3;
+  params.sampling_c3_options.planning_dt_position = 0.1;
+  params.sampling_c3_options.planar_demo = true;
+  params.sampling_params.z_height = 0.002;
+  controller_ = std::make_unique<LLMPDController>(
+      plant_, plant_context_.get(), *plant_ad_, plant_context_ad_.get(),
+      std::vector<std::vector<drake::SortedPair<drake::geometry::GeometryId>>>{},
+      params);
+  context_ = controller_->CreateDefaultContext();
+  const Vector3d sample(0.4, 0.1, 0.002);
+  SetPosition(sample);
+  controller_->get_input_port_sample().FixValue(context_.get(), sample);
+  auto message = MakeTrajectory();
+  message.trajectories[1].datapoints[2] = {0.1, 0.2};
+  controller_->get_input_port_ee_trajectory().FixValue(context_.get(), message);
+  Step(10);
+  ASSERT_TRUE(Debug().is_c3_mode);
+  const LcmTrajectory playback(Output().saved_traj);
+  const auto& position = playback.GetTrajectory("end_effector_position_target");
+  const auto& velocity = playback.GetTrajectory("end_effector_velocity_target");
+  EXPECT_TRUE(position.datapoints.row(2).isApprox(
+      Eigen::RowVector2d::Constant(0.002)));
+  EXPECT_TRUE(velocity.datapoints.row(2).isZero());
+  EXPECT_DOUBLE_EQ(position.datapoints(0, 1), 0.5);
+  EXPECT_DOUBLE_EQ(velocity.datapoints(0, 1), 0.04);
+}
+
 TEST_F(LLMPDControllerTest, MalformedTrajectoryRejected) {
   auto bad = MakeTrajectory();
   bad.trajectories[0].num_datatypes = 2;

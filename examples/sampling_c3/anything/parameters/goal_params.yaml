@@ -30,8 +30,11 @@ angle_err_to_vel_factor: 0
 # Initial goal (and only goal for fixed goal mode).
 # fixed_target_positions: [[0.5, 0.12, -0.0054033100000000014], [0.5, -0.12, -0.004627030000000001]]
 # fixed_target_orientations: [[0.707, 0, 0, 0.707], [0.707, 0, 0, 0.707]]
-fixed_target_positions: [[0.5, 0.12, -0.0054033100000000014], [0.5, -0.12, -0.004627030000000001]]
-fixed_target_orientations: [[1, 0, 0, 0], [0, 0, 0, 1]]
+fixed_target_positions: [[0.5, 0.24, 0.0],
+                        [0.5, -0.24, 0.0], 
+                        [0.5, -0.08, 0.0],
+                        [0.5, 0.08, 0.0]]
+fixed_target_orientations: [[0.707, 0, 0, 0.707], [0.707, 0, 0, 0.707], [0.707, 0, 0, 0.707], [0.707, 0, 0, 0.707]]
 
 # Random-specific parameters.
 random_goal_x_limits: [0.5, 0.51]  # for small object use [0.45, 0.55], big object [0.5, 0.51]

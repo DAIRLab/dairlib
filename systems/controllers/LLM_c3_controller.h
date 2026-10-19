@@ -68,6 +68,28 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
           contact_geoms,
       SamplingC3ControllerParams controller_params, bool verbose = false);
 
+  /// Multiple Cartesian actors. State order is [3E fingertip positions,
+  /// 7O object poses, 3E fingertip velocities, 6O object velocities]. Inputs
+  /// and actor trajectories use XYZ blocks in the same end-effector order.
+  LLMC3Controller(
+      drake::multibody::MultibodyPlant<double>& plant,
+      drake::systems::Context<double>* context,
+      drake::multibody::MultibodyPlant<drake::AutoDiffXd>& plant_ad,
+      drake::systems::Context<drake::AutoDiffXd>* context_ad,
+      const std::vector<
+          std::vector<drake::SortedPair<drake::geometry::GeometryId>>>&
+          contact_geoms,
+      SamplingC3ControllerParams controller_params, int num_end_effectors,
+      bool verbose = false);
+
+  int num_end_effectors() const { return num_end_effectors_; }
+
+  /// Optional readiness signal from a full-order repositioning controller.
+  /// An unconnected port defaults to ready for existing single-actor demos.
+  const drake::systems::InputPort<double>& get_input_port_reposition_ready() const {
+    return this->get_input_port(reposition_ready_input_port_);
+  }
+
   // Input ports
   const drake::systems::InputPort<double>& get_input_port_target() const {
     return this->get_input_port(target_input_port_);
@@ -162,6 +184,7 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
       const std::vector<int>& resolve_contacts_to_list,
       std::vector<int> num_friction_directions, bool verbose) const;
 
+  double PlanarEndEffectorHeight(const Eigen::Vector3d& position) const;
   void UpdateC3ExecutionTrajectory(const Eigen::VectorXd& x_lcs,
                                    const double& t_context) const;
 
@@ -224,6 +247,7 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
   drake::systems::InputPortIndex target_input_port_;
   drake::systems::InputPortIndex lcs_state_input_port_;
   drake::systems::InputPortIndex sample_input_port_;
+  drake::systems::InputPortIndex reposition_ready_input_port_;
 
   // Current plan output port indices
   drake::systems::OutputPortIndex c3_solution_curr_plan_port_;
@@ -258,10 +282,9 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
   const SamplingC3ProgressParams progress_params_;
   const SamplingC3GoalParams goal_params_;
   const SamplingParams sampling_params_;
-  drake::solvers::SolverOptions solver_options_ =
-      drake::yaml::LoadYamlFile<c3::SolverOptionsFromYaml>(
-          "solvers/osqp_options_default.yaml")
-          .GetAsSolverOptions(drake::solvers::OsqpSolver::id());
+  const int num_end_effectors_;
+  const int n_ee_;
+  drake::solvers::SolverOptions solver_options_;
 
   const bool verbose_;
   int n_q_;
@@ -302,7 +325,7 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
   mutable Eigen::VectorXd x_pred_curr_plan_;
   mutable Eigen::VectorXd x_from_last_control_loop_;
   mutable Eigen::VectorXd x_pred_from_last_control_loop_;
-  mutable Eigen::Vector3d ee_position_curr_;
+  mutable Eigen::VectorXd ee_position_curr_;
 
   // C3 solution for current location.
   mutable std::shared_ptr<c3::C3> c3_curr_plan_;
@@ -318,11 +341,11 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
   mutable LcmTrajectory repos_execution_lcm_traj_;
 
   // Reposition target from input port.
-  mutable Eigen::Vector3d reposition_target_ = Eigen::Vector3d::Zero();
-  mutable Eigen::Vector3d prev_repositioning_target_ = Eigen::Vector3d::Zero();
+  mutable Eigen::VectorXd reposition_target_;
+  mutable Eigen::VectorXd prev_repositioning_target_;
 
   // Track previous inputs to detect port changes.
-  mutable Eigen::Vector3d prev_sample_input_ = Eigen::Vector3d::Zero();
+  mutable Eigen::VectorXd prev_sample_input_;
   mutable Eigen::VectorXd prev_subgoal_input_;
   mutable bool has_initialized_input_ports_ = false;
 

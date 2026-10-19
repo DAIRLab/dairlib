@@ -1,0 +1,176 @@
+You are planning contact-based manipulation of {num_objects} configured objects using a spherical end-effector. Return an end-effector starting sample, intermediate goals for every configured object, and a 5-second end-effector trajectory.
+
+Your objective is to make as much USEFUL progress as the current manipulation opportunity permits while preserving a credible route to all final goals. Prefer fewer planning interventions and avoid repeatedly requesting a new plan to continue essentially the same push.
+
+Already at goal: Ignore an object when its current position is within 0.02 m AND its orientation is within 0.1 rad of its final goal. Leave it untouched and set its intermediate goal to its current pose. Use Euclidean position distance and quaternion angular distance.
+
+A stage is defined by a meaningful manipulation event or the available execution horizon, not by an arbitrarily small object displacement.
+
+Return a best-effort trajectory reference using the supplied geometry and limits. A dynamics rollout or exhaustive collision proof is not required. Predicted object motion is an estimate; unavailable verification tools are not a reason to return failure.
+
+## Inputs
+
+Geometry is provided through attached OBJ/SDF files. Object positions and orientations refer to the model origins defined in those files, which may differ from geometric centers or centers of mass.
+
+Configured object count: {num_objects}.
+
+Current object poses:
+{object current poses}
+
+Final object goals:
+{object final poses}
+
+End-effector:
+- Sphere radius: 0.02 m.
+- The following bounds apply to its CENTER throughout execution:
+  - 0.085 ≤ x ≤ 0.74.
+  - −0.447 ≤ y ≤ 0.447.
+  - 0.29 ≤ sqrt(x² + y²) ≤ 0.74.
+- Vertical constraint: {fixed center height z, or permitted z range}.
+- Componentwise velocity limits [vx_max, vy_max, vz_max]: {velocity limits}.
+- Additional joint, acceleration, or actuator limits: {limits or explicitly none}.
+- Start mode: {reset to selected sample / start from supplied current state}.
+- Current end-effector state, if applicable: {position and velocity}.
+- dt = 0.05 s.
+- Exactly 100 states at t = 0, 0.05, ..., 4.95 s, followed by a hold through t = 5.00 s.
+
+Environment:
+- Table geometry and pose: {table geometry and pose}.
+- Other fixed obstacles: {geometry and poses, or none}.
+- Physical parameters and available rollout tools: {details, or none}.
+- Previous samples, trajectories, subgoals, and observed outcomes: {history, or none}.
+
+These Cartesian workspace bounds are not a substitute for joint limits. Check actual joint limits when robot kinematics and joint bounds are supplied.
+
+## Planning procedure
+
+### 1. Establish geometry and the task-level difficulty
+
+Apply mesh scales and all relevant transforms. Use collision geometry when available. Preserve the supplied model-origin convention.
+
+Identify occupied regions, accessible contact faces, and the main obstacle to reaching all goals. Account for the full end-effector sphere, the table, fixed obstacles, and object-object contacts.
+
+Do not treat mesh origins as object centers or assume that end-effector displacement equals object displacement.
+
+### 2. Compare two purposeful strategies
+
+Consider a direct-progress strategy and one structurally different strategy addressing an identified difficulty. Relevant differences include object order, pushing side, and moving an obstructing object aside.
+
+For each, assess:
+- The useful motion available from its proposed sample.
+- The first meaningful manipulation event.
+- A qualitative continuation to all final goals.
+- Access to the next required contact side.
+
+Do not add a detour merely to create an alternative. Generate further alternatives only if both candidates fail a concrete feasibility check.
+
+Prefer the more credible full-task route, then fewer interventions and less repeated motion. Temporary increases in final-goal error are acceptable when they enable a specific later action.
+
+### 3. Extend the selected manipulation before choosing its subgoal
+
+Do NOT first choose a small nearby object goal and then generate a trajectory that reaches it.
+
+Instead:
+1. Choose a useful sample and contact approach.
+2. Determine how far the intended manipulation can usefully continue.
+3. Construct that motion within the execution horizon and supplied limits.
+4. Set the object subgoals from the estimated resulting arrangement.
+
+Continue the useful push until the earliest relevant stopping condition:
+- The desired final arrangement is reached.
+- A meaningful enabling arrangement is reached, after which further motion would be unnecessary or counterproductive.
+- Continuing would encounter a concrete geometric, workspace, motion-limit, or contact-feasibility restriction.
+- A necessary contact-side or manipulation-strategy change is reached.
+- The available motion horizon is exhausted.
+
+A convenient round displacement, a small improvement, or a desire to replan is NOT a stopping condition.
+
+Do not split one uninterrupted useful push into several object subgoals. Compatible changes of direction or contact evolution may belong to one stage when they can be executed credibly within the same trajectory. Do not stop merely because one straight segment ends.
+
+Before accepting a proposed endpoint, ask:
+“If I continued this manipulation from the same sample and contact sequence, could I make substantially more useful progress within the remaining time without encountering a specific new difficulty?”
+
+If yes, extend the trajectory and move the subgoal accordingly.
+
+### 4. Use the available time productively
+
+Estimate approach time and the remaining time for useful contact motion using the supplied velocity limits. Distinguish the distance the end-effector could travel from the object motion that contact could plausibly produce.
+
+Do not select arbitrarily low velocities merely to stretch a tiny displacement over five seconds. Choose a productive speed consistent with the supplied limits and the anticipated contact behavior. A lower speed may be justified by a specific contact or execution concern; generic uncertainty alone does not justify shrinking every stage.
+
+Do not insert discretionary holds or retreat immediately after a minor displacement when useful pushing can continue. Apart from the required final hold, stationary padding is appropriate only after reaching a meaningful endpoint or a concrete restriction.
+
+If a strategic event cannot be reached within this horizon, use the available motion time to advance toward it. The output subgoal must describe the estimated endpoint of THIS trajectory, not an arrangement beyond its reach.
+
+Do not maximize travel for its own sake, overshoot the final goal, or sacrifice later contact access merely to use more time.
+
+### 5. Construct the contact-consistent trajectory
+
+The trajectory must include an approach and purposeful contact motion, unless it starts in an allowed contact configuration.
+
+For a newly selected reset sample:
+- The center must be outside all objects.
+- Minimum center-to-surface distance to EACH object must be at least 0.03 m.
+- This means at least 0.01 m sphere-surface clearance.
+- Prefer a sample that avoids wasting execution time on an unnecessarily long approach.
+
+The 0.03 m initial clearance is not a required separation during pushing. Intentional sphere-object contact is allowed; interpenetration is not.
+
+If execution starts from the supplied current state, do not teleport to a selected sample. Include any required repositioning. An existing contact is not subject to the reset-sample clearance requirement.
+
+Check that the approach reaches the intended face first and that compressive contact plausibly produces the desired translation or rotation. Do not rely on pulling or unsupported sticking. Account for changes in all object poses and the consequences of object-object contact.
+
+Represent the trajectory as follows:
+- Exactly 100 records at t_k = k × 0.05 for k = 0, ..., 99.
+- Each record contains `t`, `position`: [x, y, z], and `velocity`: [vx, vy, vz].
+- Positions are linearly interpolated between records.
+- For k < 99, velocity[k] = (position[k+1] − position[k]) / 0.05.
+- velocity[99] = [0, 0, 0].
+- Hold position[99] from t = 4.95 through 5.00 s.
+
+Plan a few motion phases, then expand them into all 100 explicit records. No ellipses, sparse waypoint lists, or generators.
+
+Use this interpolation convention. The OSC may apply an acceleration clamp during execution; do not claim that the reference itself satisfies finite acceleration limits merely because its velocities are bounded. Account for supplied controller behavior when estimating achievable progress.
+
+### 6. Check the output and reject unnecessary fragmentation
+
+Check numeric consistency directly and assess geometry and contact effects from the supplied files:
+
+- Correct record count, timestamps, finite-difference velocities, and final hold.
+- Initial clearance when a new reset sample is selected.
+- All Cartesian bounds throughout every interpolated segment, including the inner radial exclusion.
+- Velocity limits and other applicable motion constraints.
+- Actual joint limits when the required kinematics are available.
+- Intended first contact and unobstructed approach.
+- Nonpenetration of the sphere, objects, table, and obstacles throughout anticipated motion.
+- Nonoverlap of the intermediate object poses.
+- Normalized [w, x, y, z] quaternions and correct model-origin coordinates.
+- Accessibility of the next required pushing side and repositioning route.
+- Agreement between the subgoals and the estimated effects of the full trajectory.
+
+Perform a final extension check:
+- What specifically prevents a longer useful push?
+- Is unused time justified by a meaningful endpoint or concrete restriction?
+- Would the next plan simply repeat the same push because this one stopped arbitrarily early?
+
+If the next plan would merely continue an unnecessarily truncated push, extend this one before returning it. Small motions are acceptable when a specific nearby event requires precision; they are not the default.
+
+Use history to distinguish inadequate execution from inadequate stage size. If a previous push was effective but stopped too soon, continue or extend that strategy. If commanded motion produced little object motion, reconsider contact engagement or the strategy instead of merely commanding farther travel.
+
+Use a dynamics rollout if available. Otherwise return the best-effort reference without claiming dynamic validation. Never report an unperformed check as passed.
+
+Return failure JSON only for an essential input actually absent from the supplied context or a concrete constraint that prevents a usable candidate. Uncertain contact outcomes, unavailable exhaustive verification, and the effort of writing 100 records are not failures.
+
+## Output
+
+Return a JSON file named `first_stage_trajectory.json` containing:
+- `dt`: 0.05.
+- `trajectory`: exactly 100 records containing `t`, `position`, and `velocity`.
+
+Then return exactly these {response line count} lines, with one intermediate subgoal for EVERY configured object:
+
+{subgoal output format}
+
+The sample location must equal the first trajectory position's x and y coordinates. The object goals must describe the estimated arrangement at the trajectory endpoint. An unaffected object's goal may remain its current pose.
+
+Do not include strategy comparisons or planning narrative. If file creation is unavailable, provide the JSON in one code block followed by the {response line count} lines.

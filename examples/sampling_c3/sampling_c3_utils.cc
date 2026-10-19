@@ -5,6 +5,7 @@
 #include "common/find_resource.h"
 
 #include "drake/multibody/parsing/parser.h"
+#include "drake/common/yaml/yaml_io.h"
 
 namespace dairlib {
 
@@ -13,6 +14,22 @@ using drake::math::RigidTransform;
 using drake::multibody::ModelInstanceIndex;
 using drake::multibody::MultibodyPlant;
 using drake::multibody::Parser;
+
+namespace {
+struct HolePoseParams {
+  std::string model;
+  std::string body;
+  Eigen::Vector4d quaternion_wxyz;
+  Eigen::Vector3d position_xyz;
+  template <typename Archive>
+  void Serialize(Archive* a) {
+    a->Visit(DRAKE_NVP(model));
+    a->Visit(DRAKE_NVP(body));
+    a->Visit(DRAKE_NVP(quaternion_wxyz));
+    a->Visit(DRAKE_NVP(position_xyz));
+  }
+};
+}  // namespace
 
 ModelInstanceIndex AddFrankaToPlant(MultibodyPlant<double>* plant,
                                     SceneGraph<double>* scene_graph,
@@ -104,6 +121,49 @@ ModelInstanceIndex Add3DPrinterRampToFrankaPlant(
                     plant->GetFrameByName("ramp_link", ramp_index), X_W_R);
   plant->set_gravity_enabled(ramp_index, false);
   return ramp_index;
+}
+
+ModelInstanceIndex AddTInHoleToFrankaPlant(
+    MultibodyPlant<double>* plant, SceneGraph<double>* scene_graph) {
+  const auto params = drake::yaml::LoadYamlFile<HolePoseParams>(
+      FindResourceOrThrow("examples/sampling_c3/T_in_hole/parameters/hole_pose.yaml"));
+  Parser parser(plant, scene_graph);
+  const auto model = parser.AddModels(FindResourceOrThrow(params.model))[0];
+  const auto& q = params.quaternion_wxyz;
+  const Eigen::Quaterniond rotation(q[0], q[1], q[2], q[3]);
+  plant->WeldFrames(plant->world_frame(),
+                    plant->GetBodyByName(params.body, model).body_frame(),
+                    RigidTransform<double>(rotation, params.position_xyz));
+  plant->set_gravity_enabled(model, false);
+  return model;
+}
+
+std::vector<std::vector<drake::SortedPair<drake::geometry::GeometryId>>>
+BuildTInHoleContactPairs(const MultibodyPlant<double>& plant,
+                         const std::vector<std::string>& base_names) {
+  using drake::SortedPair;
+  using drake::geometry::GeometryId;
+  DRAKE_DEMAND(base_names.size() == 1);
+  const auto ee = plant.GetCollisionGeometriesForBody(
+      plant.GetBodyByName("end_effector_simple"))[0];
+  const auto ground = plant.GetCollisionGeometriesForBody(
+      plant.GetBodyByName("ground"))[0];
+  const auto& peg = plant.GetCollisionGeometriesForBody(
+      plant.GetBodyByName(base_names[0]));
+  const auto& hole = plant.GetCollisionGeometriesForBody(
+      plant.GetBodyByName("T_hole"));
+  // Generated controller SDFs end with three bottom contact spheres.
+  DRAKE_DEMAND(peg.size() > 3 && !hole.empty());
+  std::vector<SortedPair<GeometryId>> ee_peg, ee_hole, peg_ground, peg_hole;
+  for (auto it = peg.begin(); it != peg.end() - 3; ++it) {
+    ee_peg.emplace_back(ee, *it);
+    for (const auto& h : hole) peg_hole.emplace_back(*it, h);
+  }
+  for (const auto& h : hole) ee_hole.emplace_back(ee, h);
+  for (auto it = peg.end() - 3; it != peg.end(); ++it) {
+    peg_ground.emplace_back(*it, ground);
+  }
+  return {{{ee, ground}}, ee_peg, ee_hole, peg_ground, peg_hole};
 }
 
 std::vector<std::vector<drake::SortedPair<drake::geometry::GeometryId>>>

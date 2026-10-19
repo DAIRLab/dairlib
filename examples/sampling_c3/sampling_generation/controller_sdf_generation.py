@@ -1,11 +1,12 @@
 import sys
 import numpy as np
 import os
+import glob
 from lxml import etree as ET
 
 SDF_TEMPLATE = """<?xml version="1.0"?>
-<sdf version="1.7">
-  <model name="t_shape">    
+<sdf version="1.7" xmlns:drake="uri:drake">
+  <model name="{OBJ}">
     <link name="{OBJ}">
       <inertial>
         <pose>0 0 0 0 0 0</pose>
@@ -134,7 +135,12 @@ def make_sdf(obj_filename, output_path=None):
     obj_basename = os.path.basename(obj_filename)
     base_name = os.path.splitext(obj_basename)[0]
 
-    convex_files = [f"{base_name}_convex_{i}.obj" for i in range(10)]
+    convex_paths = glob.glob(os.path.join(os.path.dirname(obj_filename), f"{base_name}_convex_*.obj"))
+    convex_files = [os.path.basename(path) for path in sorted(
+        convex_paths, key=lambda path: int(os.path.splitext(path)[0].rsplit("_", 1)[1])
+    )]
+    if not convex_files:
+        raise FileNotFoundError(f"No generated convex pieces for {obj_filename}")
     convex_parts = make_convex_parts(convex_files, base_name)
 
     sdf_xml = SDF_TEMPLATE.format(

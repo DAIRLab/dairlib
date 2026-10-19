@@ -179,6 +179,13 @@ void LLMPDController::StartPlayback(double time) const {
   const double offset = time - position.time_vector[0];
   for (const auto& name : {"end_effector_position", "end_effector_velocity"}) {
     auto block = input_trajectory_.GetTrajectory(name);
+    if (controller_params_.sampling_c3_options.planar_demo) {
+      if (std::string(name) == "end_effector_position") {
+        block.datapoints.row(2).setConstant(controller_params_.sampling_params.z_height);
+      } else {
+        block.datapoints.row(2).setZero();
+      }
+    }
     block.traj_name = std::string(name) + "_target";
     block.time_vector.array() += offset;
     c3_execution_lcm_traj_.AddTrajectory(block.traj_name, block);

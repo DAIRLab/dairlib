@@ -1,0 +1,32 @@
+# Full-order simulation uses the visual/collision cube, not the reduced model.
+object_models: [examples/wuji/urdf/cube/cube.sdf]
+wuji_publish_rate: 200
+object_publish_rate: 200
+actuator_delay: 0.000
+
+visualize_drake_sim: false
+publish_efforts: false
+
+dt: 0.001
+realtime_rate: 1
+
+# Twenty URDF joints, grouped thumb/index/middle/ring/pinky.
+q_init_wuji: [-0.11610724525, 0.0489992119497, 0.24185132439, 0.173180701991,
+              -0.110761051646, -0.00142240572814, 1.01805463557, 0.708202508585,
+              -0.0483299545011, -0.000831810259281, 0.975378758283, 0.688801910844,
+              -0.0783118219134, -0.00388479076321, 0.960070144825, 0.681834483674,
+              -0.206083256676, 0.0190104362378, 1.11989183478, 0.756433724922]
+q_init_wuji_left: [-0.116109238331, 0.0489997119407, 0.241850232389, 0.173180198853,
+                   -0.110763325893, -0.00142234419541, 1.01805345794, 0.708201973912,
+                   -0.0483319513241, -0.000831788763834, 0.975377739314, 0.688801447142,
+                   -0.0783133649907, -0.00388476052198, 0.960069356495, 0.68183412499,
+                   -0.206084347743, 0.0190100188381, 1.11989138452, 0.756433514069]
+# Quaternion WXYZ, then world XYZ. The left-hand loader mirrors world X.
+q_init_objects: [[1, 0, 0, 0, 0.004, 0.074, 0.0510429492724]]
+
+### Wuji command-loss behavior ###
+# Hold the measured posture when commands stop; never drive back to q_init.
+command_timeout: 0.10
+standby_joint_kp: 80.0
+standby_joint_kd: 18.0
+standby_joint_acceleration: 20.0

@@ -1,0 +1,52 @@
+# t_shape.obj
+# Units: centimeters (cm)
+# Origin: Center of Mass (0, 0, 0)
+# Orientation: +X towards crossbar, Y parallel to crossbar, Z thickness
+
+# --- Bottom vertices (z = -2) ---
+v -13.0  -2.0  -2.0
+v   3.0  -2.0  -2.0
+v   3.0  -8.0  -2.0
+v   7.0  -8.0  -2.0
+v   7.0   8.0  -2.0
+v   3.0   8.0  -2.0
+v   3.0   2.0  -2.0
+v -13.0   2.0  -2.0
+
+# --- Top vertices (z = 2) ---
+v -13.0  -2.0   2.0
+v   3.0  -2.0   2.0
+v   3.0  -8.0   2.0
+v   7.0  -8.0   2.0
+v   7.0   8.0   2.0
+v   3.0   8.0   2.0
+v   3.0   2.0   2.0
+v -13.0   2.0   2.0
+
+# --- Top Face (+Z, normal: 0 0 1) ---
+f 9 10 15 16
+f 11 12 13 14
+f 10 11 14 15
+
+# --- Bottom Face (-Z, normal: 0 0 -1) ---
+f 8 7 2 1
+f 6 5 4 3
+f 7 6 3 2
+
+# --- Perimeter Side Faces ---
+# Stem end (-X, normal: -1 0 0)
+f 1 9 16 8
+# Stem right side (-Y, normal: 0 -1 0)
+f 1 2 10 9
+# Right inner shoulder (-X, normal: -1 0 0)
+f 3 11 10 2
+# Crossbar right end (-Y, normal: 0 -1 0)
+f 3 4 12 11
+# Crossbar top edge (+X, normal: 1 0 0)
+f 4 5 13 12
+# Crossbar left end (+Y, normal: 0 1 0)
+f 5 6 14 13
+# Left inner shoulder (-X, normal: -1 0 0)
+f 6 7 15 14
+# Stem left side (+Y, normal: 0 1 0)
+f 7 8 16 15

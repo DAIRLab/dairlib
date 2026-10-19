@@ -1,3 +1,25 @@
+cc_test(
+    name = "t_in_hole_c3_diagnostics",
+    srcs = ["t_in_hole_c3_diagnostics.cc"],
+    size = "small",
+    args = ["--steps=3", "--direction_cases"],
+    data = [
+        "//examples/sampling_c3:urdfs",
+        "//examples/sampling_c3:shared_params_yamls",
+        "//examples/sampling_c3/T_in_hole:parameters",
+    ],
+    deps = [
+        "@gflags",
+        "@drake//:drake_shared_library",
+        "//examples/sampling_c3:sampling_c3_utils",
+        "//examples/sampling_c3/parameter_headers:sampling_c3_controller_params",
+        "//systems/controllers:LLM_c3_controller",
+        "//systems/controllers/osc:end_effector_position",
+        "//systems/trajectory_optimization:lcm_trajectory_systems",
+        "//lcm:lcm_trajectory_saver",
+    ],
+)
+
 cc_binary(
     name = "lcm_log_loader",
     srcs = [

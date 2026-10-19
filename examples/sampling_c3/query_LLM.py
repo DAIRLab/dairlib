@@ -15,6 +15,9 @@ Workflow:
      logic as publish_llm_subgoal_and_sample.py.  The planar ``anything`` demo
      may use sampling_params.yaml's z_height; 3D demos use the LLM's z output.
   5. Continuously monitors LCM traffic until stopped.
+
+For anything, the object_models list in sim_params.yaml fixes the object count
+and prompt/output structure at startup. Each query fills all objects' live poses.
 """
 
 import argparse
@@ -152,7 +155,9 @@ def populate_ee_pose(prompt, ee_position=None):
     if ee_position is None:
         ee_position = DEFAULT_EE_POSITION
 
-    p_str = f"[{ee_position[0]:.4f}, {ee_position[1]:.4f}, {ee_position[2]:.4f}]"
+    values = np.asarray(ee_position, dtype=float)
+    p_str = (f"[{values[0]:.4f}, {values[1]:.4f}, {values[2]:.4f}]" if values.ndim == 1
+             else json.dumps(np.round(values, 4).tolist()))
     prompt = re.sub(
         r"\{(?:current\s+)?(?:end-effector|ee)\s*position\}",
         p_str,
@@ -166,118 +171,100 @@ def populate_ee_pose(prompt, ee_position=None):
 # Helper Functions: State Parsing (matching listen_c3_states.py)
 # ==============================================================================
 
-def parse_state_vector(state, state_names=None):
-    """Parses a 1D state vector into named structured dictionary components.
-    
-    LCS State layout for N objects (length 6 + 13N):
-      [0:3]        EE position (x, y, z)
-      [3:3+7N]     Object poses (each: 4 quat [qw, qx, qy, qz] + 3 pos [x, y, z])
-      [3+7N:6+7N]  EE velocity (vx, vy, vz)
-      [6+7N:6+13N] Object velocities (each: 3 ang_vel [wx, wy, wz] + 3 lin_vel [vx, vy, vz])
-    """
-    state = np.array(state, dtype=float)
-    n = len(state)
-    
-    parsed = {
-        "dim": n,
-        "raw_vector": state.tolist(),
-        "state_names": state_names,
-    }
-    
-    if (n - 6) % 13 == 0 and n >= 19:
-        num_objects = (n - 6) // 13
-        ee_pos = state[0:3].tolist()
-        
-        objects = []
-        for i in range(num_objects):
-            pose_idx = 3 + 7 * i
-            quat = state[pose_idx : pose_idx + 4].tolist()
-            pos = state[pose_idx + 4 : pose_idx + 7].tolist()
-            
-            objects.append({
-                "object_index": i,
-                "quaternion_wxyz": quat,
-                "position_xyz": pos,
-            })
-            
-        parsed["ee_position"] = ee_pos
-        parsed["objects"] = objects
-        parsed["pose_vector"] = state[0 : 3 + 7 * num_objects].tolist()
-        
+def _end_effector_count(value):
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 1:
+        raise ValueError("num_end_effectors must be a positive integer")
+    return int(value)
+
+
+def _xyz_blocks(value, count, label):
+    count = _end_effector_count(count)
+    array = np.asarray(value, dtype=float)
+    if array.shape not in ((3 * count,), (count, 3)) or not np.isfinite(array).all():
+        raise ValueError(f"{label} requires {count} finite XYZ blocks")
+    return array.reshape(count, 3)
+
+
+def parse_state_vector(state, state_names=None, num_end_effectors=1):
+    """Parse [3E actor positions, 7O object poses, 3E velocities, 6O velocities]."""
+    count = _end_effector_count(num_end_effectors)
+    state = np.asarray(state, dtype=float)
+    n_ee = 3 * count
+    parsed = {"dim": len(state), "raw_vector": state.tolist(), "state_names": state_names}
+    if state.ndim != 1 or not np.isfinite(state).all():
+        raise ValueError("State must be a finite vector")
+    if len(state) >= 2 * n_ee + 13 and (len(state) - 2 * n_ee) % 13 == 0:
+        num_objects = (len(state) - 2 * n_ee) // 13
+        n_q = n_ee + 7 * num_objects
+        parsed["ee_positions"] = state[:n_ee].reshape(count, 3).tolist()
+        parsed["ee_velocities"] = state[n_q:n_q + n_ee].reshape(count, 3).tolist()
+        parsed["ee_position"] = parsed["ee_positions"][0] if count == 1 else parsed["ee_positions"]
+        parsed["objects"] = [{
+            "object_index": i,
+            "quaternion_wxyz": state[n_ee + 7*i:n_ee + 7*i + 4].tolist(),
+            "position_xyz": state[n_ee + 7*i + 4:n_ee + 7*i + 7].tolist(),
+        } for i in range(num_objects)]
+        parsed["pose_vector"] = state[:n_q].tolist()
     return parsed
 
 
-def generate_state_names(num_objects):
-    """Generates LCS state names matching franka_LLM_c3_controller."""
-    state_names = ["end_effector_x", "end_effector_y", "end_effector_z"]
-    object_pose_names = [
-        "object_qw", "object_qx", "object_qy", "object_qz",
-        "object_x", "object_y", "object_z"
-    ]
-    object_velo_names = [
-        "object_wx", "object_wy", "object_wz",
-        "object_vx", "object_vy", "object_vz"
-    ]
-    for i in range(num_objects):
-        for name in object_pose_names:
-            state_names.append(f"{name}_{i}")
-    state_names.extend(["end_effector_vx", "end_effector_vy", "end_effector_vz"])
-    for i in range(num_objects):
-        for name in object_velo_names:
-            state_names.append(f"{name}_{i}")
-    return state_names
+def generate_state_names(num_objects, num_end_effectors=1):
+    count = _end_effector_count(num_end_effectors)
+    def actor_names(axes):
+        return [f"end_effector_{axis}" + (f"_{i}" if count > 1 else "")
+                for i in range(count) for axis in axes]
+    names = actor_names(("x", "y", "z"))
+    names += [f"object_{axis}_{i}" for i in range(num_objects)
+              for axis in ("qw", "qx", "qy", "qz", "x", "y", "z")]
+    names += actor_names(("vx", "vy", "vz"))
+    names += [f"object_{axis}_{i}" for i in range(num_objects)
+              for axis in ("wx", "wy", "wz", "vx", "vy", "vz")]
+    return names
 
 
-def create_sample_message(sample, utime=None):
-    """Creates a dairlib.lcmt_c3_state message for the 3-dim sample repositioning target."""
-    assert len(sample) == 3, f"Sample must be 3 elements [x, y, z], got {len(sample)}"
+def create_sample_message(sample, utime=None, num_end_effectors=1):
+    values = _xyz_blocks(sample, num_end_effectors, "Sample").reshape(-1)
     msg = dairlib.lcmt_c3_state()
     msg.utime = int(time.time() * 1e6) if utime is None else utime
-    msg.num_states = 3
-    msg.state = [float(v) for v in sample]
-    msg.state_names = ["sample_x", "sample_y", "sample_z"]
+    msg.num_states = len(values)
+    msg.state = values.tolist()
+    msg.state_names = [f"sample_{axis}" + (f"_{i}" if num_end_effectors > 1 else "")
+                       for i in range(num_end_effectors) for axis in ("x", "y", "z")]
     return msg
 
 
-def create_subgoal_message(
-    objects_pos,
-    objects_quat,
-    ee_pos=None,
-    ee_vel=None,
-    objects_ang_vel=None,
-    objects_lin_vel=None,
-    utime=None,
-):
-    """Creates a dairlib.lcmt_c3_state message for the subgoal (6 + 13N dim)."""
-    num_objects = max(len(objects_pos), len(objects_quat))
-
+def create_subgoal_message(objects_pos, objects_quat, ee_pos=None, ee_vel=None,
+                           objects_ang_vel=None, objects_lin_vel=None, utime=None,
+                           num_end_effectors=1):
+    count = _end_effector_count(num_end_effectors)
+    num_objects = len(objects_pos)
+    if num_objects < 1 or len(objects_quat) != num_objects:
+        raise ValueError("Each object requires a position and quaternion")
     if ee_pos is None:
-        # Default EE position hovering 0.06m above object 0
-        target_p = objects_pos[0]
-        ee_pos = [target_p[0], target_p[1], target_p[2] + 0.06]
-
+        ee_pos = [list(objects_pos[0][:2]) + [objects_pos[0][2] + 0.06] for _ in range(count)]
     if ee_vel is None:
-        ee_vel = [0.0, 0.0, 0.0]
-
+        ee_vel = np.zeros((count, 3))
     if objects_ang_vel is None:
-        objects_ang_vel = [[0.0, 0.0, 0.0] for _ in range(num_objects)]
+        objects_ang_vel = np.zeros((num_objects, 3))
     if objects_lin_vel is None:
-        objects_lin_vel = [[0.0, 0.0, 0.0] for _ in range(num_objects)]
-
-    state = list(ee_pos)
-    for i in range(num_objects):
-        state.extend(objects_quat[i])
-        state.extend(objects_pos[i])
-    state.extend(ee_vel)
-    for i in range(num_objects):
-        state.extend(objects_ang_vel[i])
-        state.extend(objects_lin_vel[i])
-
+        objects_lin_vel = np.zeros((num_objects, 3))
+    state = _xyz_blocks(ee_pos, count, "EE position").reshape(-1).tolist()
+    for q, p in zip(objects_quat, objects_pos):
+        if len(q) != 4 or len(p) != 3:
+            raise ValueError("Object poses require quaternion WXYZ and position XYZ")
+        state.extend(q)
+        state.extend(p)
+    state.extend(_xyz_blocks(ee_vel, count, "EE velocity").reshape(-1))
+    for w, v in zip(objects_ang_vel, objects_lin_vel):
+        state.extend(w)
+        state.extend(v)
+    if len(state) != 6 * count + 13 * num_objects or not np.isfinite(state).all():
+        raise ValueError("Subgoal state dimensions or values are invalid")
     msg = dairlib.lcmt_c3_state()
     msg.utime = int(time.time() * 1e6) if utime is None else utime
     msg.num_states = len(state)
     msg.state = [float(v) for v in state]
-    msg.state_names = generate_state_names(num_objects)
+    msg.state_names = generate_state_names(num_objects, count)
     return msg
 
 
@@ -519,10 +506,12 @@ def compact_obj_content(lines, max_vertices=50):
     return "\n".join(out)
 
 
-def load_object_files_context(sim_params_path, max_obj_lines=50):
+def load_object_files_context(sim_params_path, max_obj_lines=50, include_collision_meshes=False,
+                              require_all_models=False):
     """Loads full text content of SDF and OBJ files referenced in sim_params.yaml.
     
-    Excludes convex collision pieces (*convex*) and controller SDFs (*controller*).
+    The primary OBJ excludes convex pieces and controller files. When requested,
+    also loads every mesh referenced by an SDF collision, including convex pieces.
     DO NOT PRUNE OBJs: Loads the complete raw OBJ and SDF files so the LLM has
     full geometric information (including all vertices and faces).
     Returns list of dicts with keys: 'object_index', 'object_name', 'sdf_path', 'sdf_content',
@@ -540,6 +529,8 @@ def load_object_files_context(sim_params_path, max_obj_lines=50):
     for idx, model_rel_path in enumerate(object_models):
         sdf_path = op.join(DAIRLIB_DIR, model_rel_path) if not op.isabs(model_rel_path) else model_rel_path
         if not op.exists(sdf_path):
+            if require_all_models:
+                raise FileNotFoundError(f"Configured object {idx} SDF file not found: {sdf_path}")
             print(f"[Warning] SDF file not found: {sdf_path}")
             continue
 
@@ -562,14 +553,45 @@ def load_object_files_context(sim_params_path, max_obj_lines=50):
                         obj_content = f_obj.read()
                     break
 
-        contexts.append({
+        collision_meshes = []
+        if include_collision_meshes:
+            root = ET.fromstring(clean_xml_namespaces(raw_sdf))
+            seen_paths = {op.abspath(obj_path)} if obj_path else set()
+            for uri_node in root.findall(".//collision/geometry/mesh/uri"):
+                uri = (uri_node.text or "").strip()
+                if uri.startswith("package://dairlib/"):
+                    mesh_path = op.join(DAIRLIB_DIR, uri[len("package://dairlib/"):])
+                elif uri.startswith("file://"):
+                    mesh_path = uri[len("file://"):]
+                elif "://" in uri or not uri:
+                    raise ValueError(f"Cannot resolve collision mesh URI {uri!r} in {sdf_path}")
+                else:
+                    mesh_path = uri if op.isabs(uri) else op.join(model_dir, uri)
+                mesh_path = op.abspath(mesh_path)
+                if mesh_path in seen_paths:
+                    continue
+                if not op.isfile(mesh_path):
+                    raise FileNotFoundError(f"SDF {sdf_path} references missing collision mesh: {mesh_path}")
+                if not mesh_path.lower().endswith(".obj"):
+                    raise ValueError(f"Collision mesh cannot be sent as OBJ text: {mesh_path}")
+                with open(mesh_path, "r", errors="ignore") as mesh_file:
+                    collision_meshes.append({
+                        "path": op.relpath(mesh_path, DAIRLIB_DIR),
+                        "content": mesh_file.read(),
+                    })
+                seen_paths.add(mesh_path)
+
+        context = {
             "object_index": idx,
             "object_name": obj_name,
             "sdf_path": op.relpath(sdf_path, DAIRLIB_DIR),
             "sdf_content": sdf_content,
             "obj_path": op.relpath(obj_path, DAIRLIB_DIR) if obj_path else "N/A",
             "obj_content": obj_content,
-        })
+        }
+        if include_collision_meshes:
+            context["collision_meshes"] = collision_meshes
+        contexts.append(context)
 
     return contexts
 
@@ -581,6 +603,27 @@ def load_environment_files_context(demo_name):
     DO NOT PRUNE OBJs: Loads full vertices, normals, and faces.
     """
     env_contexts = []
+    if demo_name == "T_in_hole":
+        params_path = op.join(DAIRLIB_DIR, "examples/sampling_c3/T_in_hole/parameters/hole_pose.yaml")
+        with open(params_path) as stream:
+            pose = yaml.safe_load(stream)
+        sdf_path = op.join(DAIRLIB_DIR, pose["model"])
+        with open(sdf_path) as stream:
+            sdf_content = stream.read()
+        root = ET.fromstring(clean_xml_namespaces(sdf_content))
+        objs = []
+        seen = set()
+        for node in root.findall(".//collision/geometry/mesh/uri"):
+            path = op.normpath(op.join(op.dirname(sdf_path), node.text.strip()))
+            if path not in seen:
+                with open(path) as stream:
+                    objs.append({"path": op.relpath(path, DAIRLIB_DIR), "content": stream.read()})
+                seen.add(path)
+        env_contexts.append({
+            "env_name": "T_hole", "sdf_path": pose["model"], "sdf_content": sdf_content,
+            "objs": objs, "mesh_scale": 1.0,
+            "quaternion_wxyz": pose["quaternion_wxyz"], "position_xyz": pose["position_xyz"],
+        })
     if demo_name == "3d_printer":
         ramp_dir = op.join(DAIRLIB_DIR, "examples", "sampling_c3", "urdf", "three_d_printer", "ramp")
         urdf_path = op.join(ramp_dir, "new_ramp.urdf")
@@ -644,11 +687,18 @@ def format_object_files_context_str(object_contexts, include_obj=True, env_conte
             obj_sec.append(f"SDF ({ctx['sdf_path']}):\n{ctx['sdf_content'].strip()}")
         if include_obj and ctx.get("obj_content"):
             obj_sec.append(f"OBJ Geometry ({ctx['obj_path']}):\n{ctx['obj_content'].strip()}")
+        if include_obj:
+            for mesh in ctx.get("collision_meshes", []):
+                obj_sec.append(f"Collision OBJ Geometry ({mesh['path']}):\n{mesh['content'].strip()}")
         sections.append("\n".join(obj_sec))
 
     if env_contexts:
         for env in env_contexts:
             env_sec = [f"[Fixed Environment: {env['env_name']}]"]
+            if env.get("sdf_content"):
+                env_sec.append(f"SDF ({env['sdf_path']}):\n{env['sdf_content'].strip()}")
+            if "position_xyz" in env:
+                env_sec.append(f"Welded world pose: quaternion [w,x,y,z] {env['quaternion_wxyz']}, position [x,y,z] {env['position_xyz']}. Mesh coordinates are in meters.")
             if env.get("urdf_content"):
                 env_sec.append(f"URDF ({env['urdf_path']}):\n{env['urdf_content'].strip()}")
             if include_obj and env.get("objs"):
@@ -669,7 +719,46 @@ def extract_floats(s):
     return [float(x) for x in re.findall(r"[-+]?(?:\d*\.\d+|\d+)(?:[eE][-+]?\d+)?", s)]
 
 
-def parse_llm_response(text, num_objects=2, prompt_type=None):
+def parse_llm_response(text, num_objects=2, prompt_type=None, num_end_effectors=1):
+    count = _end_effector_count(num_end_effectors)
+    if count == 1:
+        return _parse_single_llm_response(text, num_objects, prompt_type)
+    cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
+    decoder = json.JSONDecoder()
+    samples = None
+    # Accept a named array in prose or in a larger JSON response.
+    for match in re.finditer(r'["\']?sample(?:[ _]+locations|s_xyz)["\']?\s*:', cleaned, re.I):
+        try:
+            value, _ = decoder.raw_decode(cleaned[match.end():].lstrip())
+            samples = _xyz_blocks(value, count, "Sample locations")
+            break
+        except (ValueError, TypeError):
+            continue
+    if samples is None:
+        raise ValueError(f"Return sample locations: [[x,y,z], ...] with exactly {count} XYZ blocks")
+    # Keep the sample array out of the legacy parser's sample-location patterns.
+    goals = "\n".join(line for line in cleaned.splitlines()
+                      if not re.search(r'sample(?:[ _]+locations|s_xyz)', line, re.I))
+    # JSON object responses may keep all goals on the same line.
+    for match in re.finditer(r"\{", cleaned):
+        try:
+            value, _ = decoder.raw_decode(cleaned[match.start():])
+        except ValueError:
+            continue
+        if isinstance(value, dict) and any("sample" in key.lower() for key in value):
+            value = {key: val for key, val in value.items() if "sample" not in key.lower()}
+            value["sample location"] = samples[0].tolist()
+            goals = json.dumps(value)
+            break
+    parsed = _parse_single_llm_response(
+        "sample location: " + json.dumps(samples[0].tolist()) + "\n" + goals,
+        num_objects, prompt_type)
+    if parsed is not None:
+        parsed["samples_xyz"] = samples.tolist()
+    return parsed
+
+
+def _parse_single_llm_response(text, num_objects=2, prompt_type=None):
     """Robustly validates and extracts sample location and object subgoals from LLM output.
     
     Accepts:
@@ -728,11 +817,9 @@ def parse_llm_response(text, num_objects=2, prompt_type=None):
                                 for k, v in data.items():
                                     kl = k.lower().replace("_", " ")
                                     is_target = (
-                                        f"object {target_idx}" in kl
-                                        or f"object_{target_idx}" in kl
-                                        or f"obj {target_idx}" in kl
+                                        re.search(rf"\b(?:object|obj)\s*{target_idx}(?!\d)", kl)
                                         or ((i == 0 or num_objects == 1) and "jack" in kl)
-                                        or (num_objects == 1 and not any(f"object {j}" in kl or f"obj {j}" in kl for j in range(10)))
+                                        or (num_objects == 1 and not re.search(r"\b(?:object|obj)\s*\d+", kl))
                                     )
                                     if is_target:
                                         if "orient" in kl:
@@ -793,11 +880,11 @@ def parse_llm_response(text, num_objects=2, prompt_type=None):
         for i in range(num_objects):
             target_idx = i + idx_offset
             if num_objects == 1:
-                obj_prefix = rf"(?:(?:object|obj)\s*{target_idx}\s*|jack(?:toy)?\s*|target(?:\s+object)?\s*)?"
+                obj_prefix = rf"(?:(?:object|obj)\s*{target_idx}(?!\d)\s*|jack(?:toy)?\s*|target(?:\s+object)?\s*)?"
             elif i == 0:
-                obj_prefix = rf"(?:(?:object|obj)\s*{target_idx}|jack(?:toy)?)\s*"
+                obj_prefix = rf"(?:(?:object|obj)\s*{target_idx}(?!\d)|jack(?:toy)?)\s*"
             else:
-                obj_prefix = rf"(?:object|obj)\s*{target_idx}\s*"
+                obj_prefix = rf"(?:object|obj)\s*{target_idx}(?!\d)\s*"
 
             quat_patterns = [
                 rf"(?:^|\n)\s*{obj_prefix}(?:\([^)]*\)\s*)?(?:goal\s+)?orientation[^\n\r:]*?[:=]\s*([^\n\r]+|\n(?:\s*[-a-zA-Z0-9_]+:\s*[-+0-9.eE]+\s*)+)",
@@ -1057,6 +1144,13 @@ def validate_sample_limits(sample_xyz, workspace_limits=None, robot_radius_limit
     Returns:
         (is_valid: bool, violation_reason: str)
     """
+    if np.asarray(sample_xyz).ndim == 2:
+        for i, sample in enumerate(sample_xyz):
+            valid, reason = validate_sample_limits(sample, workspace_limits, robot_radius_limits)
+            if not valid:
+                return False, f"End-effector {i}: {reason}"
+        return True, None
+
     x, y, z = sample_xyz[0], sample_xyz[1], sample_xyz[2]
 
     # 1. Check workspace limits: for each [nx, ny, nz, lb, ub]:
@@ -1335,6 +1429,14 @@ def load_environment_meshes(env_contexts, ramp_position=None, ramp_orientation=N
     env_meshes = {}
     for env in env_contexts:
         name = env.get("env_name", "environment")
+        if "position_xyz" in env:
+            R_comb = quat_to_rot_matrix(env["quaternion_wxyz"])
+            p_world = np.array(env["position_xyz"], dtype=float)
+            mesh_scale = env.get("mesh_scale", 1.0)
+        else:
+            R_comb = R_world @ R_local
+            p_world = np.array(ramp_position, dtype=float)
+            mesh_scale = 0.001
         objs = env.get("objs", [])
         all_v0, all_v1, all_v2 = [], [], []
 
@@ -1346,9 +1448,9 @@ def load_environment_meshes(env_contexts, ramp_position=None, ramp_orientation=N
             v0, v1, v2 = fallback_parse_obj(abs_path)
             if len(v0) == 0:
                 continue
-            v0_w = (R_comb @ (v0 * 0.001).T).T + p_world
-            v1_w = (R_comb @ (v1 * 0.001).T).T + p_world
-            v2_w = (R_comb @ (v2 * 0.001).T).T + p_world
+            v0_w = (R_comb @ (v0 * mesh_scale).T).T + p_world
+            v1_w = (R_comb @ (v1 * mesh_scale).T).T + p_world
+            v2_w = (R_comb @ (v2 * mesh_scale).T).T + p_world
             all_v0.append(v0_w)
             all_v1.append(v1_w)
             all_v2.append(v2_w)
@@ -1422,6 +1524,16 @@ def validate_sample_clearance(sample_xyz, object_poses, object_meshes, env_meshe
     Returns:
         (is_valid: bool, violation_reason: str, min_observed_dist: float)
     """
+    if np.asarray(sample_xyz).ndim == 2:
+        distances = []
+        for i, sample in enumerate(sample_xyz):
+            valid, reason, distance = validate_sample_clearance(
+                sample, object_poses, object_meshes, env_meshes, min_clearance)
+            if not valid:
+                return False, f"End-effector {i}: {reason}", distance
+            distances.append(distance)
+        return True, None, min(distances)
+
     if (not object_poses or not object_meshes) and not env_meshes:
         return True, "", float("inf")
 
@@ -1732,6 +1844,59 @@ class TokenLogger:
             return cost_usd
 
 
+def extract_reasoning_trace(resp_data):
+    """Extract only provider-exposed reasoning text, never encrypted reasoning."""
+    texts = []
+
+    def add(text):
+        if isinstance(text, str) and text.strip() and text.strip() not in texts:
+            texts.append(text.strip())
+
+    for item in resp_data.get("output", []) or []:
+        if isinstance(item, dict) and item.get("type") == "reasoning":
+            for part in (item.get("summary", []) or []) + (item.get("content", []) or []):
+                if isinstance(part, dict):
+                    add(part.get("text"))
+    messages = [resp_data.get("message", {})]
+    messages.extend(choice.get("message", {}) for choice in resp_data.get("choices", []) or [])
+    for message in messages:
+        for key in ("thinking", "reasoning_content", "reasoning"):
+            add(message.get(key))
+        content = message.get("content", "")
+        if isinstance(content, str):
+            for trace in re.findall(r"<think>(.*?)</think>", content, flags=re.DOTALL):
+                add(trace)
+    for trace in re.findall(r"<think>(.*?)</think>", extract_response_content(resp_data), flags=re.DOTALL):
+        add(trace)
+    return "\n\n".join(texts)
+
+
+class ReasoningTraceLogger:
+    """Append every response attempt to a text file cleared at script startup."""
+
+    def __init__(self, filename):
+        self.filename = filename
+        self._lock = threading.Lock()
+        with open(filename, "w", encoding="utf-8"):
+            pass
+
+    def log_response(self, resp_data, provider, model, event_idx, attempt):
+        trace = extract_reasoning_trace(resp_data)
+        content = extract_response_content(resp_data)
+        if provider == "ollama":
+            content = resp_data.get("message", {}).get("content", "")
+        timestamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
+        with self._lock, open(self.filename, "a", encoding="utf-8") as stream:
+            stream.write(f"{'=' * 60}\n{timestamp} | {provider} | {model} | Event {event_idx} | Attempt {attempt}\n")
+            stream.write(f"Response ID: {resp_data.get('id', 'N/A')}\n\n")
+            if provider == "openai":
+                stream.write("Reasoning summary (OpenAI does not expose raw internal reasoning):\n")
+            else:
+                stream.write("Reasoning (provider-exposed text):\n")
+            stream.write((trace or "[No reasoning text or summary returned by the provider.]") + "\n\n")
+            stream.write("Model response:\n" + content + "\n\n")
+
+
 def extract_response_content(resp_data):
     """Extracts text content from either OpenAI Responses API or Chat Completions API response."""
     if not resp_data or not isinstance(resp_data, dict):
@@ -1847,6 +2012,7 @@ def query_openai_with_reprompt(
     max_timeout_retries=1,
     response_parser=None,
     response_format=None,
+    reasoning_trace_logger=None,
 ):
     """Queries OpenAI Responses API (with reasoning persistence via previous_response_id and all_turns context),
     falling back to Chat Completions API if the endpoint does not support /responses."""
@@ -1921,6 +2087,8 @@ def query_openai_with_reprompt(
                 # Persist compatible reasoning items from earlier turns into the next sample
                 "context": "all_turns",
             }
+            if reasoning_trace_logger is not None:
+                reasoning_cfg["summary"] = "detailed"
             if reasoning_effort and reasoning_effort.lower() != "none":
                 reasoning_cfg["effort"] = reasoning_effort.lower()
             payload["reasoning"] = reasoning_cfg
@@ -2035,6 +2203,8 @@ def query_openai_with_reprompt(
             return None
 
         elapsed = time.time() - t0
+        if reasoning_trace_logger is not None:
+            reasoning_trace_logger.log_response(resp_data, "openai", model, event_idx, attempt + 1)
         content = extract_response_content(resp_data)
         new_response_id = resp_data.get("id")
         if new_response_id:
@@ -2088,6 +2258,7 @@ def query_openai_with_reprompt(
                 sample_xyz = [sample_xy[0], sample_xy[1], sample_z if sample_z is not None else z_height]
 
             if parsed is not None:
+                sample_xyz = parsed.get("samples_xyz", sample_xyz)
                 sample_disp = sample_xyz if sample_z is not None else sample_xy
                 is_valid_limits, limit_violation = validate_sample_limits(
                     sample_xyz,
@@ -2285,6 +2456,7 @@ def query_ollama_with_reprompt(
     state_from_images_only=False,
     response_parser=None,
     response_format=None,
+    reasoning_trace_logger=None,
 ):
     """Queries Ollama chat API, retaining multi-turn context and reprompting if needed."""
     endpoint = f"{ollama_url.rstrip('/')}/api/chat"
@@ -2359,6 +2531,8 @@ def query_ollama_with_reprompt(
             raise
 
         elapsed = time.time() - t0
+        if reasoning_trace_logger is not None:
+            reasoning_trace_logger.log_response(resp_data, "ollama", model, event_idx, attempt + 1)
         content = resp_data.get("message", {}).get("content", "").strip()
 
         # Extract timing and token metrics from Ollama response
@@ -2410,6 +2584,7 @@ def query_ollama_with_reprompt(
                 sample_xyz = [sample_xy[0], sample_xy[1], sample_z if sample_z is not None else z_height]
 
             if parsed is not None:
+                sample_xyz = parsed.get("samples_xyz", sample_xyz)
                 sample_disp = sample_xyz if sample_z is not None else sample_xy
                 is_valid_limits, limit_violation = validate_sample_limits(
                     sample_xyz,
@@ -2638,19 +2813,61 @@ class LCMBroadcaster:
 # Main Controller & Traffic Monitor
 # ==============================================================================
 
+def prepare_anything_prompt(template, num_objects):
+    """Expand object-count sections once; keep pose placeholders for each query."""
+    if num_objects < 1:
+        raise ValueError("The anything example must configure at least one object in sim_params.yaml")
+    current_poses, final_poses = [], []
+    output_lines = ["sample location: [x, y]"]
+    for i in range(num_objects):
+        current_poses.extend([
+            f"  Object {i} ({{object {i}}}) Pose:",
+            f"    Orientation [qw, qx, qy, qz]: {{object {i} orientation}}",
+            f"    Position    [x, y, z]:        {{object {i} position}}",
+        ])
+        final_poses.extend([
+            f"  Object {i} Pose:",
+            f"    Orientation [qw, qx, qy, qz]: {{object {i} final orientation goal}}",
+            f"    Position    [x, y, z]:        {{object {i} final position goal}}",
+        ])
+        output_lines.extend([
+            f"object {i} goal orientation: [w{i}, x{i}, y{i}, z{i}]",
+            f"object {i} goal position: [x{i}, y{i}, z{i}]",
+        ])
+    replacements = {
+        "{num_objects}": str(num_objects),
+        "{object current poses}": "\n".join(current_poses),
+        "{object final poses}": "\n".join(final_poses),
+        "{subgoal output format}": "\n".join(output_lines),
+        "{response line count}": str(1 + 2 * num_objects),
+    }
+    for placeholder, value in replacements.items():
+        template = template.replace(placeholder, value)
+    return template
+
+
 class LLMQueryController:
     """Monitors LCM traffic and triggers Ollama queries upon repositioning."""
+
+    num_end_effectors = 1
+    reasoning_trace_filename = "query_LLM_reasoning_trace.txt"
 
     def __init__(self, args):
         self.args = args
         self.demo_name = args.demo_name
         self.lcm_url = args.lcm_url
+        self.num_end_effectors = _end_effector_count(getattr(args, "num_end_effectors", 1))
 
         # Load parameters
-        demo_dir = op.join(DAIRLIB_DIR, "examples", "sampling_c3", self.demo_name)
+        demo_dir = getattr(args, "demo_dir", None) or op.join(DAIRLIB_DIR, "examples", "sampling_c3", self.demo_name)
+        self.demo_dir = op.abspath(demo_dir)
         params_dir = op.join(demo_dir, "parameters")
         if not op.exists(params_dir):
             raise FileNotFoundError(f"Parameters directory not found: {params_dir}")
+        self.reasoning_trace_logger = ReasoningTraceLogger(
+            op.join(demo_dir, self.reasoning_trace_filename)
+        )
+        print(f"[Config] Reasoning trace reset: {self.reasoning_trace_logger.filename}")
 
         # 1. Load LCM Channels
         channels_file = "lcm_channels_hardware.yaml" if args.hardware else "lcm_channels_simulation.yaml"
@@ -2691,7 +2908,21 @@ class LLMQueryController:
         # 3. Load Simulation Parameters (Object models)
         sim_params_path = op.join(params_dir, "sim_params.yaml")
         max_obj_lines = getattr(args, "max_obj_lines", 250)
-        self.object_contexts = load_object_files_context(sim_params_path, max_obj_lines=max_obj_lines)
+        self.object_contexts = load_object_files_context(
+            sim_params_path, max_obj_lines=max_obj_lines,
+            include_collision_meshes=(
+                self.demo_name == "T_in_hole"
+                or getattr(self, "include_collision_meshes", False)
+            ),
+            require_all_models=self.demo_name == "anything",
+        )
+        if self.num_end_effectors > 1:
+            self.response_format = (
+                f"Return sample locations: [[x,y,z], ...] with exactly {self.num_end_effectors} "
+                "ordered world XYZ blocks, followed by object i goal orientation: [w,x,y,z] "
+                "and object i goal position: [x,y,z] for every configured object. "
+                "All sample locations must satisfy the supplied per-fingertip workspaces."
+            )
         self.num_objects = len(self.object_contexts)
         print(f"[Config] Found {self.num_objects} object model(s) in sim_params:")
         for ctx in self.object_contexts:
@@ -2701,7 +2932,7 @@ class LLMQueryController:
         self.env_contexts = load_environment_files_context(self.demo_name)
         if self.env_contexts:
             for env in self.env_contexts:
-                print(f"[Config] Found fixed environment '{env['env_name']}': URDF {env['urdf_path']}, {len(env['objs'])} OBJ mesh(es)")
+                print(f"[Config] Found fixed environment '{env['env_name']}': {env.get('urdf_path', env.get('sdf_path'))}, {len(env['objs'])} OBJ mesh(es)")
 
         # 4. Fallback goal parameters
         goal_params_path = op.join(params_dir, "goal_params.yaml")
@@ -2742,10 +2973,12 @@ class LLMQueryController:
                 self.prompt_type = "jacktoy"
             elif self.demo_name == "3d_printer":
                 self.prompt_type = "3d_printer"
+            elif self.demo_name in ("T_in_hole", "wuji"):
+                self.prompt_type = self.demo_name
             else:
                 self.prompt_type = "anything"
         print(f"[Config] Prompt template type: '{self.prompt_type}' (demo: '{self.demo_name}')")
-        if self.prompt_type == "anything":
+        if self.prompt_type in ("anything", "T_in_hole"):
             self.z_height = self.load_sampling_z_height()
             print(f"[Config] Using planar sample z_height: {self.z_height:.4f} (from {self.sampling_params_path})")
         else:
@@ -2753,7 +2986,9 @@ class LLMQueryController:
 
         prompt_base_path = getattr(args, "prompt_base_file", None)
         if not prompt_base_path or not op.exists(prompt_base_path):
-            if self.prompt_type == "jacktoy":
+            if self.prompt_type in ("T_in_hole", "wuji") or getattr(args, "demo_dir", None):
+                candidates = [op.join(demo_dir, "model_prompt_base.txt")]
+            elif self.prompt_type == "jacktoy":
                 candidates = [
                     op.join(DAIRLIB_DIR, "examples", "sampling_c3", "jacktoy", "model_prompt_base.txt"),
                     op.join(DAIRLIB_DIR, "examples", "sampling_c3", "model_prompt_base_jacktoy.txt"),
@@ -2787,7 +3022,9 @@ class LLMQueryController:
 
         prompt_update_path = getattr(args, "prompt_update_file", None)
         if not prompt_update_path or not op.exists(prompt_update_path):
-            if self.prompt_type == "jacktoy":
+            if self.prompt_type in ("T_in_hole", "wuji") or getattr(args, "demo_dir", None):
+                candidates = [op.join(demo_dir, "model_prompt_update.txt")]
+            elif self.prompt_type == "jacktoy":
                 candidates = [
                     op.join(DAIRLIB_DIR, "examples", "sampling_c3", "jacktoy", "model_prompt_update.txt"),
                     op.join(DAIRLIB_DIR, "examples", "sampling_c3", "model_prompt_update_jacktoy.txt"),
@@ -2814,6 +3051,12 @@ class LLMQueryController:
         else:
             self.prompt_update_template = self.prompt_base_template
             print(f"[Config] Using base prompt template for updates.")
+
+        if self.prompt_type == "anything":
+            # Object models/count and template structure stay fixed until restart.
+            # build_prompt still fills every object's latest measured/goal pose.
+            self.prompt_base_template = prepare_anything_prompt(self.prompt_base_template, self.num_objects)
+            self.prompt_update_template = prepare_anything_prompt(self.prompt_update_template, self.num_objects)
 
         # Load Workspace & Radius Limits from the controller parameter file.
         self.workspace_limits, self.robot_radius_limits = self.load_c3_limits()
@@ -2851,7 +3094,7 @@ class LLMQueryController:
                 getattr(args, "api_key", None), getattr(args, "api_key_file", None)
             )
             self.api_base = getattr(args, "api_base", "https://api.openai.com/v1")
-            raw_model = args.model if args.model else "gpt-6.1-sol"
+            raw_model = args.model if args.model else "gpt-6-luna"
             self.model = normalize_model_name(raw_model)
             print(f"[Config] LLM Provider: OpenAI (model: {self.model}, service_tier: {self.service_tier}, reasoning_effort: {self.reasoning_effort}, API base: {self.api_base})")
             if self.api_key:
@@ -2968,8 +3211,28 @@ class LLMQueryController:
             return 0.035
         return 0.03
 
-    def parse_response(self, text, num_objects=2, prompt_type=None):
-        return parse_llm_response(text, num_objects=num_objects, prompt_type=prompt_type)
+    def parse_response(self, text, num_objects=None, prompt_type=None):
+        if not text:
+            return None
+        if num_objects is None:
+            num_objects = getattr(self, "num_objects", 2)
+        prompt_type = prompt_type or getattr(self, "prompt_type", None)
+        if prompt_type == "anything":
+            # Accept the parser's zero- and one-based labels, but reject extra
+            # objects rather than silently discarding their returned subgoals.
+            label_text = re.sub(r"[*`]", "", text)
+            labels = {int(i) for i in re.findall(
+                r"\b(?:object|obj)[\s_]*(\d+)(?:\s*\([^)]*\))?[\s_]*"
+                r"(?:goal[\s_]*)?(?:orientation|position)\b", label_text, re.IGNORECASE)}
+            if labels and labels not in (set(range(num_objects)), set(range(1, num_objects + 1))):
+                return None
+        parsed = parse_llm_response(text, num_objects=num_objects, prompt_type=prompt_type,
+                                    num_end_effectors=getattr(self, "num_end_effectors", 1))
+        if parsed is not None and prompt_type == "anything" and (
+            len(parsed["objects_quat"]) != num_objects or len(parsed["objects_pos"]) != num_objects
+        ):
+            return None
+        return parsed
 
     def publish_llm_messages(self, parsed_llm, sample_msg, subgoal_msg):
         self.broadcaster.start_broadcasting(sample_msg, subgoal_msg)
@@ -3195,6 +3458,15 @@ class LLMQueryController:
         ee_pos = actual_parsed.get("ee_position") if actual_parsed else None
         prompt = populate_ee_pose(prompt, ee_position=ee_pos)
 
+        if getattr(self, "demo_name", None) == "T_in_hole":
+            hole = next(env for env in self.env_contexts if env["env_name"] == "T_hole")
+            prompt = prompt.replace("{hole position}", json.dumps(hole["position_xyz"]))
+            prompt = prompt.replace("{hole orientation}", json.dumps(hole["quaternion_wxyz"]))
+            prompt = prompt.replace("{end-effector z height}", f"{self.load_sampling_z_height():g}")
+            prompt = prompt.replace("{workspace limits}", format_limits_summary(self.workspace_limits, self.robot_radius_limits))
+
+        if getattr(self, "num_end_effectors", 1) > 1:
+            prompt += "\n\n" + self.response_format
         return prompt
 
     def handle_repositioning_event(self):
@@ -3203,7 +3475,7 @@ class LLMQueryController:
 
         # 1. Stop any active broadcast immediately and clear sample target on controller
         self.broadcaster.stop()
-        clear_sample_msg = create_sample_message([0.0, 0.0, 0.0])
+        clear_sample_msg = create_sample_message(np.zeros(3 * self.num_end_effectors), num_end_effectors=self.num_end_effectors)
         self.lc.publish(self.sample_channel, clear_sample_msg.encode())
 
         # 2. Extract current object poses
@@ -3230,7 +3502,7 @@ class LLMQueryController:
                 self.handled_repositioning = False
             return
 
-        actual_parsed = parse_state_vector(act_msg.state)
+        actual_parsed = parse_state_vector(act_msg.state, num_end_effectors=self.num_end_effectors)
         print(f"[Query] Extracted current poses for {len(actual_parsed.get('objects', []))} object(s):")
         for obj in actual_parsed.get("objects", []):
             idx = obj["object_index"]
@@ -3239,7 +3511,7 @@ class LLMQueryController:
             print(f"  Object {idx} pos=[{p[0]:.4f}, {p[1]:.4f}, {p[2]:.4f}], quat=[{q[0]:.4f}, {q[1]:.4f}, {q[2]:.4f}, {q[3]:.4f}]")
 
         # Extract final target
-        final_parsed = parse_state_vector(fin_msg.state) if fin_msg is not None else None
+        final_parsed = parse_state_vector(fin_msg.state, num_end_effectors=self.num_end_effectors) if fin_msg is not None else None
         if final_parsed:
             print(f"[Query] Extracted final target goals for {len(final_parsed.get('objects', []))} object(s):")
             for obj in final_parsed.get("objects", []):
@@ -3285,7 +3557,7 @@ class LLMQueryController:
         # demo reads sampling z_height; 3D samples retain the LLM-provided z.
         self.workspace_limits, self.robot_radius_limits = self.load_c3_limits(prompt_text=selected_template)
         self.min_sample_clearance = self.load_sample_clearance(prompt_text=selected_template)
-        if self.prompt_type == "anything":
+        if self.prompt_type in ("anything", "T_in_hole"):
             self.z_height = self.load_sampling_z_height()
         if self.provider == "openai":
             if not self.api_key:
@@ -3325,6 +3597,7 @@ class LLMQueryController:
                 response_parser=self.parse_response,
                 response_format=getattr(self, "response_format", None),
                 request_timeout=getattr(self.args, "request_timeout", 600),
+                reasoning_trace_logger=getattr(self, "reasoning_trace_logger", None),
             )
         else:
             parsed_llm = query_ollama_with_reprompt(
@@ -3352,6 +3625,7 @@ class LLMQueryController:
                 state_from_images_only=getattr(self, "state_from_images_only", False),
                 response_parser=self.parse_response,
                 response_format=getattr(self, "response_format", None),
+                reasoning_trace_logger=getattr(self, "reasoning_trace_logger", None),
             )
         t_query = time.time() - t_query_start
 
@@ -3405,16 +3679,18 @@ class LLMQueryController:
             sample_3d = [sample_xy[0], sample_xy[1], sample_z if sample_z is not None else self.z_height]
             z_source = f"model-returned z={sample_z:.4f}" if sample_z is not None else f"sampling_params.z_height={self.z_height:.4f}"
 
-        sample_msg = create_sample_message(sample_3d)
-        subgoal_msg = create_subgoal_message(objects_pos=objects_pos, objects_quat=objects_quat)
+        sample_3d = parsed_llm.get("samples_xyz", sample_3d)
+        sample_msg = create_sample_message(sample_3d, num_end_effectors=self.num_end_effectors)
+        subgoal_msg = create_subgoal_message(objects_pos=objects_pos, objects_quat=objects_quat,
+                                             ee_pos=sample_3d if self.num_end_effectors > 1 else None, num_end_effectors=self.num_end_effectors)
 
         print("\n" + "=" * 50)
         print("[Query] Generated LCM Messages:")
         print(f"  Sample Target [x, y, z]: {sample_msg.state} ({z_source})")
         print(f"  Subgoal EE Pos [x, y, z]: {subgoal_msg.state[0:3]}")
         for i in range(len(objects_pos)):
-            q = subgoal_msg.state[3 + 7*i : 3 + 7*i + 4]
-            p = subgoal_msg.state[3 + 7*i + 4 : 3 + 7*i + 7]
+            q = subgoal_msg.state[3*self.num_end_effectors + 7*i : 3*self.num_end_effectors + 7*i + 4]
+            p = subgoal_msg.state[3*self.num_end_effectors + 7*i + 4 : 3*self.num_end_effectors + 7*i + 7]
             print(f"  Object {i} Goal: pos=[{p[0]:.4f}, {p[1]:.4f}, {p[2]:.4f}], quat=[{q[0]:.4f}, {q[1]:.4f}, {q[2]:.4f}, {q[3]:.4f}]")
         print("=" * 50 + "\n")
 
@@ -3477,6 +3753,10 @@ def main(controller_cls=LLMQueryController, configure_parser=None):
     parser = argparse.ArgumentParser(
         description="Query LLM (OpenAI API or Ollama) to guide LLM_c3_controller in repositioning mode."
     )
+    parser.add_argument("--num-end-effectors", type=int, default=1,
+                        help="Number of ordered Cartesian XYZ end-effectors (default: 1)")
+    parser.add_argument("--demo-dir", default=None,
+                        help="Example directory containing parameters and prompt templates")
     parser.add_argument(
         "--provider",
         type=str,
@@ -3537,8 +3817,8 @@ def main(controller_cls=LLMQueryController, configure_parser=None):
         "--prompt-type", "--prompt_type",
         type=str,
         default=None,
-        choices=["anything", "jacktoy", "3d_printer"],
-        help="Prompt template type: 'anything' (planar multi-object), 'jacktoy' (3D tumbling jack), or '3d_printer' (3D cone-on-ramp). If not specified, inferred from --demo-name (default: anything)",
+        choices=["anything", "jacktoy", "3d_printer", "T_in_hole", "wuji"],
+        help="Prompt template type: anything (planar multi-object), jacktoy (3D tumbling jack), 3d_printer (3D cone-on-ramp), or T_in_hole (planar peg insertion). Inferred from --demo-name by default.",
     )
     parser.add_argument(
         "--prompt-base-file", "--prompt_base_file",

@@ -1,0 +1,24 @@
+sampling_c3_options_file: examples/sampling_c3/T_in_hole/parameters/sampling_c3plus_options.yaml
+reposition_params_file: examples/sampling_c3/T_in_hole/parameters/reposition_params.yaml
+progress_params_file: examples/sampling_c3/T_in_hole/parameters/progress_params_c3plus.yaml
+sampling_params_file: examples/sampling_c3/T_in_hole/parameters/sampling_params.yaml
+goal_params_file: examples/sampling_c3/T_in_hole/parameters/goal_params.yaml
+
+sim_params_file: examples/sampling_c3/T_in_hole/parameters/sim_params.yaml
+vis_params_file: examples/sampling_c3/T_in_hole/parameters/vis_params.yaml
+osc_params_file: examples/sampling_c3/shared_parameters/osc_params.yaml
+osqp_settings_file: examples/sampling_c3/shared_parameters/sampling_c3_qp_settings.yaml
+osc_qp_settings_file: examples/sampling_c3/shared_parameters/osc_qp_settings.yaml
+franka_driver_channels_file: common/parameters/franka_drake_lcm_driver_channels.yaml
+lcm_channels_hardware_file: examples/sampling_c3/T_in_hole/parameters/lcm_channels_hardware.yaml
+lcm_channels_simulation_file: examples/sampling_c3/T_in_hole/parameters/lcm_channels_simulation.yaml
+
+# Only the peg moves. The welded hole is loaded from hole_pose.yaml.
+# Regenerate both assets with the geometry-only command documented in README.md.
+object_models: [examples/sampling_c3/urdf/T_peg/T_peg_controller.sdf]
+
+base_names: [T_peg]
+
+include_end_effector_orientation: false
+
+control_loop_delay_ms: 0

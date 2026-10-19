@@ -1,0 +1,54 @@
+# slotted_box.obj
+# Units: centimeters (cm)
+# Outer dimensions: 40 (X) x 20 (Y) x 4 (Z)
+# Cutout: 4.40 (X) x 16 (Y) x 4 (Z) centered on the +Y edge (y = 10)
+# Slot width 4.40 cm; peg stem width 4.00 cm; clearance 0.20 cm (2 mm) per side.
+# Retains centimeter coordinates; use mesh scale 0.01 0.01 0.01 for meters.
+
+# --- Bottom vertices (z = -2) ---
+v -20.00 -10.00  -2.00
+v  20.00 -10.00  -2.00
+v  20.00  10.00  -2.00
+v   2.20  10.00  -2.00
+v   2.20  -6.00  -2.00
+v  -2.20  -6.00  -2.00
+v  -2.20  10.00  -2.00
+v -20.00  10.00  -2.00
+
+# --- Top vertices (z = 2) ---
+v -20.00 -10.00   2.00
+v  20.00 -10.00   2.00
+v  20.00  10.00   2.00
+v   2.20  10.00   2.00
+v   2.20  -6.00   2.00
+v  -2.20  -6.00   2.00
+v  -2.20  10.00   2.00
+v -20.00  10.00   2.00
+
+# --- Top Face (+Z, normal: 0 0 1, decomposed into 3 convex quads) ---
+f 9 10 13 14
+f 9 14 15 16
+f 13 10 11 12
+
+# --- Bottom Face (-Z, normal: 0 0 -1, decomposed into 3 convex quads) ---
+f 6 5 2 1
+f 8 7 6 1
+f 4 3 2 5
+
+# --- Outer & Slot Perimeter Faces ---
+# Back outer edge (-Y, normal: 0 -1 0)
+f 1 2 10 9
+# Right outer edge (+X, normal: 1 0 0)
+f 2 3 11 10
+# Front right lip (+Y, normal: 0 1 0)
+f 3 4 12 11
+# Slot right inner wall (-X, normal: -1 0 0)
+f 4 5 13 12
+# Slot inner base (+Y, normal: 0 1 0)
+f 5 6 14 13
+# Slot left inner wall (+X, normal: 1 0 0)
+f 6 7 15 14
+# Front left lip (+Y, normal: 0 1 0)
+f 7 8 16 15
+# Left outer edge (-X, normal: -1 0 0)
+f 8 1 9 16

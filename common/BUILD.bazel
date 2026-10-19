@@ -87,6 +87,16 @@ cc_library(
     ],
 )
 
+cc_test(
+    name = "quaternion_error_hessian_test",
+    size = "small",
+    srcs = ["quaternion_error_hessian_test.cc"],
+    deps = [
+        ":quaternion_error_hessian",
+        "@googletest//:gtest_main",
+    ],
+)
+
 cc_library(
     name = "update_context",
     srcs = [

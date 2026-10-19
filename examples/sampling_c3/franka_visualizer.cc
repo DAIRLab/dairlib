@@ -107,6 +107,9 @@ int do_main(int argc, char* argv[]) {
   if (is_3d_printer_demo) {
     Add3DPrinterRampToFrankaPlant(&plant, &scene_graph);
   }
+  if (FLAGS_demo_name == "T_in_hole") {
+    AddTInHoleToFrankaPlant(&plant, &scene_graph);
+  }
 
   // Getting vector of object indices for all objects
   std::vector<ModelInstanceIndex> object_indices_plant =

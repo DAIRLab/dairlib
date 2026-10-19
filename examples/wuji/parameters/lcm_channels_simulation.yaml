@@ -1,0 +1,58 @@
+# All messages are lcmt_timestamped_saved_traj unless otherwise noted.
+# Empty channels correspond to sampling/best-plan/teleop outputs not used by
+# LLMC3Controller. Franka-named fields are shared-schema aliases for Wuji.
+
+franka_state_channel: WUJI_STATE   # lcmt_robot_output (20 joint positions and velocities)
+object_state_channels: [WUJI_CUBE_STATE]         # lcmt_object_state (cube pose7 + velocity6)
+franka_input_channel: WUJI_INPUT   # lcmt_robot_input (20 joint torques)
+
+osc_channel: WUJI_INPUT                         # lcmt_robot_input (20 joint torques)
+osc_debug_channel: WUJI_OSC_DEBUG             # lcmt_osc_output (five position tasks and joint posture tracking)
+
+c3_actor_curr_plan_channel: WUJI_C3_ACTOR_PLAN
+c3_object_curr_plan_channel: WUJI_C3_OBJECT_PLAN
+c3_force_curr_channel: ""           # lcmt_c3_forces
+c3_debug_output_curr_channel: ""     # lcmt_c3_output
+
+c3_actor_best_plan_channel: ""
+c3_object_best_plan_channel: ""
+c3_force_best_channel: ""           # lcmt_c3_forces
+c3_debug_output_best_channel: ""     # lcmt_c3_output
+
+c3_trajectory_exec_actor_channel: WUJI_C3_EXECUTION
+repos_trajectory_exec_actor_channel: WUJI_REPOS_EXECUTION
+
+tracking_trajectory_actor_channel: WUJI_TRACKING_TRAJECTORY
+tracking_trajectory_object_channel: ""
+
+c3_final_target_state_channel: WUJI_C3_FINAL_TARGET  # lcmt_c3_state
+c3_target_state_channel: WUJI_C3_TARGET              # lcmt_c3_state
+c3_actual_state_channel: WUJI_C3_ACTUAL              # lcmt_c3_state
+
+sample_locations_channel: ""
+sample_costs_channel: ""
+sample_buffer_channel: ""            # lcmt_sample_buffer
+unsuccessful_sample_buffer_channel: ""
+                                                # lcmt_sample_buffer
+
+dynamically_feasible_curr_actor_plan_channel: WUJI_FEASIBLE_ACTOR_PLAN
+dynamically_feasible_curr_plan_channel: WUJI_FEASIBLE_OBJECT_PLAN
+dynamically_feasible_best_actor_plan_channel: ""
+dynamically_feasible_best_plan_channel: ""
+
+is_c3_mode_channel: WUJI_IS_C3_MODE
+target_generator_info_channel: ""
+sampling_c3_debug_channel: WUJI_C3_DEBUG    # lcmt_sampling_c3_debug
+
+radio_channel: ""                # lcmt_radio_out
+franka_target_joint_position_channel: ""  # lcmt_franka_target_joint_position
+LLM_sample: WUJI_LLM_SAMPLE                          # lcmt_c3_state
+LLM_subgoal: WUJI_LLM_SUBGOAL                        # lcmt_c3_state
+LLM_ee_trajectory: WUJI_LLM_EE_TRAJECTORY            # lcmt_saved_traj
+
+# Wuji additions to the shared SamplingC3LcmChannels schema.
+wuji_state_channel: WUJI_STATE       # lcmt_robot_output, hand state
+wuji_input_channel: WUJI_INPUT       # lcmt_robot_input, twenty joint torques
+lcs_state_channel: WUJI_LCS_STATE    # lcmt_c3_state, reduced state (43)
+reposition_ready_channel: WUJI_REPOSITION_READY  # lcmt_c3_state, one boolean
+fingertip_contact_forces_channel: WUJI_FINGERTIP_CONTACT_FORCES # lcmt_c3_state, cube/palm reactions on fingertips

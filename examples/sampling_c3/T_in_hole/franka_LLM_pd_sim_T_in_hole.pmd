@@ -1,0 +1,112 @@
+group "simulations" {
+    cmd "franka_sim" {
+        exec = "bazel-bin/examples/sampling_c3/franka_sim --demo_name=T_in_hole";
+        host = "localhost";
+    }
+}
+
+group "operator" {
+    cmd "visualizer" {
+        exec = "bazel-bin/examples/sampling_c3/franka_visualizer --is_simulation=true --demo_name=T_in_hole";
+        host = "localhost";
+    }
+    cmd "drake-director" {
+        exec = "bazel-bin/director/drake-director";
+        host = "localhost";
+    }
+    cmd "xbox" {
+        exec = "bazel-bin/examples/sampling_c3/xbox_script";
+        host = "localhost";
+    }
+    cmd "move_to_target_joints" {
+        exec = "bazel-bin/examples/sampling_c3/move_to_target_joint_positions";
+        host = "localhost";
+    }
+    cmd "start_logging" {
+        exec = "python3 examples/sampling_c3/start_logging.py sim T_in_hole /home/ericcui/logs";
+        host = "localhost";
+    }
+    cmd "query_LLM_pd" {
+        exec = "python3 examples/sampling_c3/query_LLM_pd.py --demo-name=T_in_hole --prompt-type=T_in_hole --trajectory-json-file=examples/sampling_c3/T_in_hole/first_stage_trajectory.json";
+        host = "localhost";
+    }
+    cmd "generate_files" {
+        exec = "python3 examples/sampling_c3/multiyaml_rewrite.py --controller-params-file examples/sampling_c3/T_in_hole/parameters/sampling_c3_controller_params.yaml --geometry-only --geometry-models T_peg T_hole --mesh-scale 0.01 --exact-box-decomposition --recreate-sdf";
+        host = "localhost";
+    }
+    cmd "multi_rewrite" {
+        exec = "python3 examples/sampling_c3/multiyaml_rewrite.py --controller-params-file examples/sampling_c3/T_in_hole/parameters/sampling_c3_controller_params.yaml --geometry-only --geometry-models T_peg T_hole --mesh-scale 0.01 --exact-box-decomposition --recreate-sdf";
+        host = "localhost";
+    }
+    cmd "install_dependencies" {
+        exec = "pip install -r examples/sampling_c3/sampling_generation/python_requirements.txt";
+        host = "localhost";
+    }
+}
+
+group "controllers" {    
+    cmd "move_to_init" {
+        exec = "bazel-bin/examples/sampling_c3/franka_joint_osc_controller --is_simulation=true --demo_name=T_in_hole";
+        host = "localhost";
+    }
+    cmd "franka_osc" {
+        exec = "bazel-bin/examples/sampling_c3/franka_osc_controller --is_simulation=true --demo_name=T_in_hole --force_tracking=false";
+        host = "localhost";
+    }
+    cmd "LLM_pd_controller" {
+        exec = "bazel-bin/examples/sampling_c3/franka_LLM_pd_controller --is_simulation=true --demo_name=T_in_hole";
+        host = "localhost";
+    }
+}
+script "init_experiment" {
+    stop cmd "query_LLM_pd";
+    stop cmd "franka_sim";
+    stop cmd "franka_osc";
+    stop cmd "LLM_pd_controller";
+    wait ms 1000;
+    start cmd "move_to_init";
+    start cmd "franka_sim";
+    wait ms 10000;
+    stop cmd "franka_sim";
+    stop cmd "move_to_init";
+}
+
+script "move_to_target_joints" {
+    stop cmd "query_LLM_pd";
+    stop cmd "franka_sim";
+    stop cmd "franka_osc";
+    stop cmd "LLM_pd_controller";
+    stop cmd "move_to_init";
+    wait ms 1000;
+    start cmd "move_to_init";
+    start cmd "franka_sim";
+    wait ms 10000;
+    start cmd "move_to_target_joints";
+}
+
+group "debug" {
+    cmd "lcm-spy" {
+        exec = "bazel-bin/lcmtypes/dair-lcm-spy";
+        host = "localhost";
+    }
+}
+
+script "start_experiment_no_logs"{
+    stop cmd "query_LLM_pd";
+    stop cmd "start_logging";
+    wait ms 1000;
+    restart cmd "franka_sim";
+    restart cmd "franka_osc";
+    wait ms 50;
+    restart cmd "LLM_pd_controller";
+    restart cmd "query_LLM_pd";
+}
+
+script "end_experiment"{
+    stop cmd "query_LLM_pd";
+    stop cmd "LLM_pd_controller";
+    stop cmd "franka_osc";
+    stop cmd "franka_sim";
+    wait ms 10;
+    stop cmd "start_logging";
+}

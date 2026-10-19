@@ -13,6 +13,21 @@ Eigen::MatrixXd hessian_of_squared_quaternion_angle_difference(
   // Check the inputs are of expected shape.
   DRAKE_DEMAND(quat.size() == 4);
   DRAKE_DEMAND(quat_desired.size() == 4);
+  DRAKE_DEMAND(quat.allFinite() && quat.squaredNorm() > 0);
+  DRAKE_DEMAND(quat_desired.allFinite() && quat_desired.squaredNorm() > 0);
+
+  // q and -q describe the same rotation. Use the closest representative so
+  // the cost measures the shortest rotation, including at antipodal inputs.
+  const Eigen::VectorXd desired = quat.dot(quat_desired) < 0
+      ? (-quat_desired).eval() : quat_desired;
+  const Eigen::VectorXd q_unit = quat.normalized();
+  const Eigen::VectorXd r_unit = desired.normalized();
+  if ((q_unit - r_unit).squaredNorm() < 1e-8) {
+    // The symbolic expression below divides by powers of sin(angle/2).
+    // Its finite limit at zero error is 8 times the tangent-space projector.
+    return 8.0 / quat.squaredNorm() *
+        (Eigen::Matrix4d::Identity() - r_unit * r_unit.transpose());
+  }
 
   // Extract the quaternion components.
   double q_w = quat(0);
@@ -20,10 +35,10 @@ Eigen::MatrixXd hessian_of_squared_quaternion_angle_difference(
   double q_y = quat(2);
   double q_z = quat(3);
 
-  double r_w = quat_desired(0);
-  double r_x = quat_desired(1);
-  double r_y = quat_desired(2);
-  double r_z = quat_desired(3);
+  double r_w = desired(0);
+  double r_x = desired(1);
+  double r_y = desired(2);
+  double r_z = desired(3);
 
   // Define reusable expressions.
   double exp_1 = std::atan2(

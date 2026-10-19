@@ -93,19 +93,23 @@ group "debug" {
     }
 }
 
+
 script "start_experiment_no_logs"{
+    stop cmd "query_LLM";
     stop cmd "start_logging";
     wait ms 1000;
     restart cmd "franka_sim";
     restart cmd "franka_osc";
     wait ms 50;
     restart cmd "LLM_c3";
+    restart cmd "query_LLM";
 }
 
 script "end_experiment"{
     stop cmd "LLM_c3";
     stop cmd "franka_osc";
     stop cmd "franka_sim";
+    stop cmd "query_LLM";
     wait ms 10;
     stop cmd "start_logging";
 }

@@ -1,5 +1,7 @@
 package(default_visibility = ["//visibility:public"])
 
+exports_files(["query_LLM.py", "query_LLM_pd.py"])
+
 cc_library(
     name = "urdfs",
     data = glob([
@@ -12,6 +14,7 @@ filegroup(
     visibility = ["//visibility:public"],
     data = [
         "//examples/sampling_c3/3d_printer:parameters",
+        "//examples/sampling_c3/T_in_hole:parameters",
         "//examples/sampling_c3/jacktoy:parameters",
     ],
 )

@@ -1,4 +1,4 @@
-object_models: [examples/sampling_c3/urdf/H_shape_cad/H_shape_cad.sdf, examples/sampling_c3/urdf/N_shape_cad/N_shape_cad.sdf]
+object_models: [examples/sampling_c3/urdf/H_shape_cad/H_shape_cad.sdf, examples/sampling_c3/urdf/N_shape_cad/N_shape_cad.sdf, examples/sampling_c3/urdf/H_shape_cad_2/H_shape_cad_2.sdf, examples/sampling_c3/urdf/N_shape_cad_2/N_shape_cad_2.sdf]
 franka_publish_rate: 1000
 object_publish_rate: 10
 actuator_delay: 0.000
@@ -10,5 +10,7 @@ dt: 0.001
 realtime_rate: 1
 
 q_init_franka: [2.191, 1.1, -1.33, -2.22, 1.30, 2.02, 0.08]
-q_init_objects: [[1, 0, 0, 0, 0.5, -0.06, 0.0], 
-                [0, 0, 0, 1, 0.55, 0.06, 0.0]]
+q_init_objects: [[0.707, 0, 0, 0.707, 0.5, -0.24, 0.0],
+                [0.707, 0, 0, 0.707, 0.5, -0.08, 0.0], 
+                [0.707, 0, 0, 0.707, 0.5, 0.08, 0.0],
+                [0.707, 0, 0, 0.707, 0.5, 0.24, 0.0]]

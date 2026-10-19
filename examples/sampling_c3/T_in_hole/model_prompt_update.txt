@@ -1,0 +1,113 @@
+Select the next spherical end-effector sample and intermediate object pose for the same manipulation problem using C3. Apply the initial message's general planning rules and exact output contract.
+
+C3 uses locally approximated contact dynamics and an approximately 0.25–0.5 second MPC horizon. It will pursue the selected subgoal over many receding-horizon updates. Select a substantial useful stage, not a displacement limited to one MPC horizon.
+
+Reconstruct the current configuration from measured state and execution results. Do not assume the previous subgoal was achieved.
+
+## Current inputs
+
+Object 0: {object 0}
+- Current orientation [w, x, y, z]: {object 0 orientation}
+- Current model-origin position [x, y, z]: {object 0 position}
+- Final orientation [w, x, y, z]: {object 0 final orientation goal}
+- Final model-origin position [x, y, z]: {object 0 final position goal}
+- Allowed object motions and support requirements: {constraints}
+- Goal tolerances and other completion conditions: {details, or unspecified}
+
+Fixed objects:
+- Geometry, model scale, orientation [w, x, y, z], and position [x, y, z] for each fixed object: {fixed objects and poses}
+
+End-effector:
+- Sphere radius: 0.02 m.
+- CENTER workspace bounds:
+  - 0.085 <= x <= 0.74.
+  - -0.447 <= y <= 0.447.
+  - 0.29 <= sqrt(x*x + y*y) <= 0.74.
+- Center height or permitted z range and sample-height convention: {details}.
+- Robot kinematics and joint limits: {details, or unavailable}.
+- Velocity, acceleration, actuator, or contact-force limits: {details, or unavailable}.
+- Sample semantics: {reset to selected sample / collision-free repositioning to selected sample / supplied current state only}.
+- Current end-effector state, if relevant: {state, or unavailable}.
+- Reset/reposition sample clearance: sphere center at least 0.03 m from every object and obstacle surface, unless explicitly overridden.
+
+Geometry and execution:
+- OBJ/SDF files, mesh scales, and link/collision transforms: {supplied geometry}.
+- Table geometry and pose: {details}.
+- Other obstacles: {details, or none}.
+- Mass, inertia, and friction: {supplied values, or unknown}.
+- C3 model update behavior: {details, or unknown}.
+- C3 target costs, tracking behavior, and termination rules: {details, or unknown}.
+- Stage execution budget and conditions for requesting another high-level decision: {details, or unknown}.
+- End-effector repositioning mechanism: {details, or unavailable}.
+- Available force/contact feedback and online guards: {details, or unavailable}.
+- Pose, geometry, and tracking error bounds: {details, or unknown}.
+- Previous samples/subgoals, observed motions, execution durations, termination reasons, and outcomes: {history, or none}.
+- Available geometry and rollout tools: {details, or none}.
+
+## Decisions for this stage
+
+1. Diagnose the preceding result.
+
+Compare the previous subgoal and commanded pursuit with observed object motion. Distinguish a successfully reached small target, productive execution interrupted early, missed contact, poor leverage, misleading target direction, and obstruction.
+
+Do not automatically respond to weak progress with a smaller target. Do not automatically respond with a farther target either. Change the quantity that the evidence identifies as limiting progress.
+
+2. Identify the next useful change in configuration.
+
+Use full geometry, current contacts, and a qualitative continuation toward the final task. A preparatory motion may temporarily increase final-goal error when it enables a specific subsequent action.
+
+Select the sample and subgoal together so the contact C3 can establish supports the required motion.
+
+3. Check immediate C3 pursuit.
+
+Ask what C3 is likely to do during its first few updates under this sample and target. Reducing target error should encourage the required first action.
+
+Reject a target that depends on C3 discovering a missing detour, externally required repositioning, or a maneuver that initially worsens its target cost. Encode the necessary first action in the subgoal.
+
+Do not assume C3 will achieve position and orientation changes in a preferred order unless its behavior supports that assumption.
+
+4. Extend the stage as far as the same productive strategy remains credible.
+
+Start with a substantial milestone. Do not limit its distance to one MPC horizon or retain an arbitrary small increment from an earlier exploratory stage.
+
+If the previous small target was reached successfully, extend the next target unless a new restriction intervenes. If useful progress was interrupted by the execution budget, preserve the productive strategy when appropriate.
+
+End the stage where a materially different decision, external repositioning, or consequential unresolved outcome makes further pursuit unsupported. A predictable local contact transition alone does not require another prompt.
+
+5. Assess consequences under actual feedback.
+
+Consider nominal motion, reduced progress, and the most relevant plausible rotation, slip, or tracking deviations. Check intermediate geometry, support, loading, and remaining access for correction.
+
+Account for C3's ability to correct local errors through feedback, while retaining its limitations in geometry and foresight. A feasible imagined path is insufficient if C3's target-driven motion is likely to take a different route.
+
+Prefer a better sample, direction, or intermediate pose before shortening an otherwise useful stage. Do not infer unknown error bounds, compliance, force limits, or stop capabilities.
+
+6. Audit small targets and stalled behavior.
+
+For a target close to the measured pose, identify the specific reason a larger useful stage is unsupported. If none exists, extend the stage or choose a more effective contact.
+
+If the current target already creates substantial error and C3 is stalled, increasing target distance alone does not resolve the cause. Reassess contact, target-induced direction, constraints, and observed execution.
+
+If uncertainty is the limiting factor, choose a feasible stage that yields useful progress or an observation that can change the next decision. Avoid repeated micro-stages that do neither.
+
+7. Check output feasibility and completion.
+
+Enforce sample semantics, reset/reposition clearance, the supplied height convention, workspace bounds, and available joint/motion constraints. Check the full anticipated sphere/object motion and the accessibility of the next useful action.
+
+A subgoal does not itself impose speed, force, or a conditional stop. Assess what continued C3 pursuit would do if the object responds less than expected.
+
+Use measured state and task-relevant geometric conditions to assess completion. Do not infer success from the previous target. The selected object pose is a target to pursue, not an assertion of achieved motion.
+
+## Output contract
+
+Return only these three lines, with numerical coordinates and a normalized [w, x, y, z] quaternion:
+
+sample location: [x, y]
+object 0 goal orientation: [w0, x0, y0, z0]
+object 0 goal position: [x0, y0, z0]
+
+Do not return a trajectory, candidate comparison, stage label, or explanatory narrative.
+
+The sample must follow the supplied reset/reposition/current-state semantics. Its omitted z must be determined by the supplied height convention.
+
+If a truly essential input is missing or every candidate fails a concrete feasibility condition, state that specific blocker rather than fabricate coordinates. Otherwise return one usable sample/subgoal pair.

@@ -2,9 +2,9 @@
 """Query an LLM for sample/subgoals and first-order-held end-effector states.
 
 Uses query_LLM's providers, retries, conversation history, response chaining,
-token accounting, and context resets. The PD prompt templates are initially
-empty; fill model_prompt_pd_base.txt and model_prompt_pd_update.txt with the
-task instructions. Trajectory times are seconds relative to playback start.
+token accounting, and context resets. Loads model_prompt_pd_base.txt and
+model_prompt_pd_update.txt from the selected demo. Trajectory times are
+seconds relative to playback start.
 """
 
 import copy
@@ -21,18 +21,51 @@ import numpy as np
 import query_LLM as base
 
 
-TRAJECTORY_FORMAT = """Also return a JSON object with an "end_effector_states" array:
-{"end_effector_states": [
-  {"time": 0.0, "position": [x, y, z], "velocity": [vx, vy, vz]},
-  {"time": 1.0, "position": [x, y, z], "velocity": [vx, vy, vz]}
-]}
-Use at least two states. Each position and velocity must contain exactly three
-finite numbers in world coordinates (meters and meters/second). Times must be
-finite, nonnegative seconds and strictly increasing; the first time is zero.
-Include the usual sample location and each object's goal orientation [w,x,y,z]
-and goal position [x,y,z], either in the same JSON object or preceding text.
-The first position must be the end-effector sample location.
+TRAJECTORY_DT = 0.05
+TRAJECTORY_NUM_STATES = 100
+TRAJECTORY_DURATION = TRAJECTORY_NUM_STATES * TRAJECTORY_DT
+PD_PLANNING_GUIDANCE = """For this request, return a best-effort trajectory reference
+using the geometry retained in this context and the supplied motion limits.
+No dynamics rollout or robot joint-feasibility tool is available. Dynamic
+validation and exhaustive collision proof are not prerequisites for returning
+a candidate; do not claim either was performed. Estimate contact effects from
+the supplied geometry. Plan a few straight approach/push phases, then expand
+them into exactly 100 explicit states at dt = 0.05 seconds, with velocities
+computed from consecutive positions and a zero final velocity. Include
+stationary states if the motion finishes early. Return failure JSON only for
+a specific essential input actually missing from context or a concrete
+constraint that prevents a candidate, not for unavailable verification tools,
+uncertain predicted object motion, or the length of the output.
 """
+TRAJECTORY_FORMAT = """Return first_stage_trajectory.json as one JSON code block:
+Use {"dt": 0.05, "trajectory": [...]} with exactly 100 records of the form
+{"t": ..., "position": [x, y, z], "velocity": [vx, vy, vz]}.
+The trajectory must last exactly 5 seconds (100 timesteps). Each position and
+velocity must contain exactly three finite numbers in world coordinates
+(meters and meters/second). Set t[k] to
+k * 0.05 for k = 0, ..., 99 (t = 0 through 4.95 seconds); the controller holds
+the final state until t = 5.00 seconds. Set velocity[k] to
+(position[k+1] - position[k]) / 0.05 for every nonfinal state and the final
+velocity to [0, 0, 0]. The first position must
+match the sample. Follow the JSON with only the accompanying sample/subgoal
+lines: sample location: [x, y] (or [x, y, z] for spatial demos), then object i
+goal orientation: [w, x, y, z] and object i goal position: [x, y, z] for each
+object. For N configured objects, return exactly 1 + 2*N sample/subgoal lines.
+""" + "\n" + PD_PLANNING_GUIDANCE
+
+
+def resolve_prompt_path(script_dir, demo_name, kind, explicit_path=None):
+    """Prefer the demo's PD template; never silently substitute a C3 prompt."""
+    if explicit_path:
+        path = Path(explicit_path)
+        if not path.is_file():
+            raise FileNotFoundError(f"PD {kind} prompt not found: {path}")
+        return path
+    filename = f"model_prompt_pd_{kind}.txt"
+    for path in (script_dir / demo_name / filename, script_dir / filename):
+        if path.is_file():
+            return path
+    return None
 
 
 def extract_trajectory_json(text):
@@ -45,21 +78,38 @@ def extract_trajectory_json(text):
         except json.JSONDecodeError:
             continue
         if isinstance(value, dict) and (
-            "end_effector_states" in value or
+            "trajectory" in value or "end_effector_states" in value or
             "end_effector_position" in value
         ):
             return value
-    raise ValueError("Return a JSON object containing end_effector_states")
+        if isinstance(value, dict) and (
+            "failure" in value or "error" in value or
+            value.get("status") in ("failure", "failed", "error") or
+            value.get("success") is False
+        ):
+            raise ValueError("LLM reported no usable stage: " + json.dumps(value))
+    raise ValueError("Return first_stage_trajectory.json with dt and trajectory records")
 
 
-def validate_end_effector_states(data):
+def validate_end_effector_states(data, num_end_effectors=1):
     """Return times (N,), positions (N,3), velocities (N,3), and canonical JSON.
 
-    Accepts timestamped state dictionaries or column arrays named times,
-    end_effector_position, and end_effector_velocity.
+    Accepts the prompt's dt/trajectory/t schema, plus legacy timestamped
+    end_effector_states or end_effector_position/velocity column arrays.
     """
+    n_ee = 3 * base._end_effector_count(num_end_effectors)
     try:
-        if "end_effector_states" in data:
+        stage_format = "trajectory" in data
+        if stage_format:
+            dt = data["dt"]
+            if (isinstance(dt, bool) or not isinstance(dt, numbers.Real) or
+                    not np.isfinite(dt) or not np.isclose(dt, TRAJECTORY_DT, rtol=0, atol=1e-12)):
+                raise ValueError("Trajectory dt must be 0.05 seconds")
+            states = data["trajectory"]
+            times = [state["t"] for state in states]
+            positions = [state["position"] for state in states]
+            velocities = [state["velocity"] for state in states]
+        elif "end_effector_states" in data:
             states = data["end_effector_states"]
             times = [state["time"] for state in states]
             positions = [state["position"] for state in states]
@@ -69,9 +119,9 @@ def validate_end_effector_states(data):
             positions = data["end_effector_position"]
             velocities = data["end_effector_velocity"]
         if not all(isinstance(values, list) and all(
-            isinstance(row, list) and len(row) == 3 for row in values
+            isinstance(row, list) and len(row) == n_ee for row in values
         ) for values in (positions, velocities)):
-            raise ValueError("Each trajectory state requires exactly 3 position and 3 velocity values")
+            raise ValueError("Each trajectory state requires exactly 3 position and 3 velocity values per end-effector")
         def numeric_values(value):
             if isinstance(value, list):
                 return all(numeric_values(item) for item in value)
@@ -86,26 +136,45 @@ def validate_end_effector_states(data):
         times, positions, velocities = [array.astype(float) for array in arrays]
     except (KeyError, TypeError, ValueError) as error:
         raise ValueError(f"Invalid end-effector trajectory JSON: {error}") from error
-    if times.ndim != 1 or times.size < 2:
-        raise ValueError("Trajectory requires at least two timestamped states")
-    if positions.shape != (times.size, 3) or velocities.shape != (times.size, 3):
-        raise ValueError("Each trajectory state requires exactly 3 position and 3 velocity values")
+    if times.ndim != 1 or times.size != TRAJECTORY_NUM_STATES:
+        raise ValueError("Trajectory requires exactly 100 timestamped states for 5 seconds")
+    if positions.shape != (times.size, n_ee) or velocities.shape != (times.size, n_ee):
+        raise ValueError("Each trajectory state requires exactly 3 position and 3 velocity values per end-effector")
     if not all(np.isfinite(array).all() for array in (times, positions, velocities)):
         raise ValueError("Trajectory times, positions, and velocities must be finite")
     if times[0] != 0 or np.any(np.diff(times) <= 0):
         raise ValueError("Trajectory times must start at zero and strictly increase")
-    canonical = {"end_effector_states": [
-        {"time": float(t), "position": p.tolist(), "velocity": v.tolist()}
-        for t, p, v in zip(times, positions, velocities)
-    ]}
+    if not np.allclose(times, np.arange(TRAJECTORY_NUM_STATES) * TRAJECTORY_DT, rtol=0, atol=1e-8):
+        raise ValueError("Trajectory t[k] must equal k * 0.05 seconds for k = 0, ..., 99")
+    if not np.allclose(velocities[-1], 0, rtol=0, atol=1e-8):
+        raise ValueError("The final trajectory velocity must be [0, 0, 0]")
+    if stage_format:
+        expected_velocity = np.diff(positions, axis=0) / dt
+        if not np.allclose(velocities[:-1], expected_velocity, rtol=1e-5, atol=1e-5):
+            raise ValueError("Nonfinal velocity[k] must equal (position[k+1] - position[k]) / dt")
+        canonical = {"dt": float(dt), "trajectory": [
+            {"t": float(t), "position": p.tolist(), "velocity": v.tolist()}
+            for t, p, v in zip(times, positions, velocities)
+        ]}
+    else:
+        canonical = {"end_effector_states": [
+            {"time": float(t), "position": p.tolist(), "velocity": v.tolist()}
+            for t, p, v in zip(times, positions, velocities)
+        ]}
     return times, positions, velocities, canonical
 
 
-def create_trajectory_message(data, plan_id=None):
+def create_trajectory_message(data, plan_id=None, num_end_effectors=1):
     """Construct both FOHs and serialize their knots into lcmt_saved_traj."""
     from pydrake.trajectories import PiecewisePolynomial
 
-    times, positions, velocities, _ = validate_end_effector_states(data)
+    n_ee = 3 * base._end_effector_count(num_end_effectors)
+    times, positions, velocities, _ = validate_end_effector_states(data, num_end_effectors)
+    # The 100 states cover 100 intervals: the last interval holds the final
+    # stationary state. Include its endpoint so C++ playback ends at 5 s.
+    times = np.append(times, TRAJECTORY_DURATION)
+    positions = np.vstack((positions, positions[-1]))
+    velocities = np.vstack((velocities, np.zeros(n_ee)))
     message = base.dairlib.lcmt_saved_traj()
     message.metadata.name = "LLM end-effector trajectory"
     # Stable across retransmissions, unique for every newly generated plan.
@@ -119,12 +188,12 @@ def create_trajectory_message(data, plan_id=None):
         block = base.dairlib.lcmt_trajectory_block()
         block.trajectory_name = name
         block.num_points = times.size
-        block.num_datatypes = 3
+        block.num_datatypes = n_ee
         block.time_vec = times.tolist()
         block.datapoints = np.column_stack([
-            trajectory.value(float(t)).reshape(3) for t in times
+            trajectory.value(float(t)).reshape(n_ee) for t in times
         ]).tolist()
-        block.datatypes = ["double"] * 3
+        block.datatypes = ["double"] * n_ee
         message.trajectories.append(block)
     return message
 
@@ -163,16 +232,42 @@ class PDLCMBroadcaster(base.LCMBroadcaster):
 
 class LLMPDQueryController(base.LLMQueryController):
     response_format = TRAJECTORY_FORMAT
+    reasoning_trace_filename = "query_LLM_pd_reasoning_trace.txt"
+    # The PD prompt requires checks against the SDF collision geometry. Let the
+    # shared context pipeline retain these OBJ files along with the main mesh.
+    include_collision_meshes = True
 
     def __init__(self, args):
         script_dir = Path(__file__).resolve().parent
-        if not args.prompt_base_file:
-            args.prompt_base_file = str(script_dir / "model_prompt_pd_base.txt")
-        if not args.prompt_update_file:
-            args.prompt_update_file = str(script_dir / "model_prompt_pd_update.txt")
+        demo_dir = Path(getattr(args, "demo_dir", None) or script_dir / args.demo_name)
+        base_path = resolve_prompt_path(demo_dir.parent, demo_dir.name, "base", args.prompt_base_file)
+        update_path = resolve_prompt_path(demo_dir.parent, demo_dir.name, "update", args.prompt_update_file)
+        args.prompt_base_file = str(base_path) if base_path else None
+        args.prompt_update_file = str(update_path) if update_path else None
         super().__init__(args)
+        if self.num_end_effectors > 1:
+            self.response_format += (
+                " Return a single JSON code block with dt: 0.05 and trajectory: exactly 100 "
+                "records {t, position, velocity}. Each position and velocity must be a flat "
+                f"array of {3 * self.num_end_effectors} values (ordered XYZ blocks). "
+                "t[k]=k*0.05; velocity[k]=(position[k+1]-position[k])/0.05, "
+                "final velocity all zero. First position equals the flattened sample locations. "
+                + PD_PLANNING_GUIDANCE
+            )
+        # Keep the templates loaded and expanded for the startup object count by
+        # the shared initializer. Rereading them would restore raw placeholders.
+        # Demos without PD templates use only the generic PD output schema.
+        if base_path is None:
+            self.prompt_base_template = ""
+        if update_path is None:
+            self.prompt_update_template = self.prompt_base_template
+        self.max_trajectory_duration = getattr(args, "max_trajectory_duration", None)
+        if self.max_trajectory_duration is not None and (
+            not np.isfinite(self.max_trajectory_duration) or self.max_trajectory_duration < TRAJECTORY_DURATION
+        ):
+            raise ValueError("Maximum trajectory duration must be finite and at least 5 seconds")
         channels_file = "lcm_channels_hardware.yaml" if args.hardware else "lcm_channels_simulation.yaml"
-        channels_path = script_dir / args.demo_name / "parameters" / channels_file
+        channels_path = demo_dir / "parameters" / channels_file
         channels = base.yaml.safe_load(channels_path.read_text()) if channels_path.exists() else {}
         self.trajectory_channel = args.trajectory_channel or channels.get("LLM_ee_trajectory", "LLM_ee_trajectory")
         self.trajectory_json_file = Path(args.trajectory_json_file)
@@ -181,43 +276,186 @@ class LLMPDQueryController(base.LLMQueryController):
             rate_hz=args.publish_rate, trajectory_channel=self.trajectory_channel,
         )
 
-    def build_prompt(self, *args, **kwargs):
-        return super().build_prompt(*args, **kwargs) + "\n\n" + TRAJECTORY_FORMAT
+    def build_prompt(self, template_or_actual, actual_or_final=None, final_parsed=None):
+        prompt = super().build_prompt(template_or_actual, actual_or_final, final_parsed)
+        if getattr(self, "demo_name", None) == "wuji":
+            config_path = Path(self.demo_dir) / "parameters" / f"{getattr(self.args, 'hand', 'right')}_kinematics.json"
+            prompt = prompt.replace("{wuji geometry and workspaces}", config_path.read_text())
+            return prompt + "\n\n" + self.response_format
+        actual = actual_or_final if isinstance(template_or_actual, str) else template_or_actual
+        actual = actual or {}
+        options_path = getattr(self, "c3plus_options_path", None)
+        options = base.yaml.safe_load(Path(options_path).read_text()) if options_path and Path(options_path).is_file() else {}
+        options = options or {}
+        controller_path = Path(getattr(self, "demo_dir", Path(base.DAIRLIB_DIR) / "examples/sampling_c3" / self.demo_name)) / "parameters/sampling_c3_controller_params.yaml"
+        controller_options = base.yaml.safe_load(controller_path.read_text()) if controller_path.is_file() else {}
+        osc_path = (controller_options or {}).get("osc_params_file")
+        osc_options = base.yaml.safe_load((Path(base.DAIRLIB_DIR) / osc_path).read_text()) if osc_path else {}
+        osc_options = osc_options or {}
 
-    def parse_response(self, text, num_objects=2, prompt_type=None):
+        planar = self.prompt_type in ("anything", "T_in_hole")
+        if planar:
+            self.z_height = self.load_sampling_z_height()
+            vertical = f"planar motion at fixed center height z = {self.z_height:g} m"
+        else:
+            z_limits = [row[3:5] for row in (self.workspace_limits or []) if row[:3] == [0, 0, 1]]
+            vertical = f"spatial motion; permitted center z range: {z_limits or 'not supplied'}"
+        velocity_bounds = options.get("ee_velocity_limits")
+        velocity_limits = "not supplied"
+        if velocity_bounds and len(velocity_bounds) == 2:
+            cap = min(abs(float(value)) for value in velocity_bounds)
+            velocity_limits = json.dumps([cap, cap, 0.0 if planar else cap]) + " m/s"
+        additional_limits = "No robot joint or actuator bounds are supplied for LLM verification."
+        if osc_options.get("enforce_acceleration_constraints"):
+            additional_limits += (
+                f" OSC clamps commanded end-effector acceleration componentwise to "
+                f"{osc_options['end_effector_acceleration']} m/s^2; this is a controller bound, "
+                "not a smooth reference interpolation. This pipeline supports first-order holds only."
+            )
+        else:
+            additional_limits += " No finite acceleration limit is imposed on the reference."
+
+        # Use the environment model and transform definitions from the same
+        # resources as the simulator, rather than guessing table/obstacle poses.
+        resource_dir = Path(base.DAIRLIB_DIR) / "examples/sampling_c3"
+        constants = (resource_dir / "sampling_c3_utils.h").read_text()
+        def environment_model(name, offset):
+            model = resource_dir / "urdf" / f"{name}.urdf"
+            translation = re.search(rf"{offset}\s*=\s*\{{([^}}]+)\}}", constants).group(1)
+            return (f"{name}.urdf, identity rotation, world translation [{translation}]. "
+                    f"Collision origins below are relative to that frame:\n{model.read_text()}")
+
+        obstacles = [environment_model("platform", "kFrankaToPlatformOffset")]
+        if options.get("include_walls") and self.demo_name != "3d_printer":
+            wall_constants = re.findall(
+                r"static const [^;]*(?:kWall|kGroundTo(?:Left|Right|Front|Back)WallOffset)[^;]*;", constants
+            )
+            obstacles.append(
+                "Fixed left/right/front/back box walls from AddWallsToPlant. Their dimensions "
+                "and ground-relative center offsets are defined below; add the ground world "
+                "translation above. Side box sizes are [kWallLengthX, kWallWidth, kWallHeight]; "
+                "front/back sizes are [kWallWidth, kWallLengthY + 2*kWallWidth, kWallHeight].\n" +
+                "\n".join(wall_constants)
+            )
+        for environment in getattr(self, "env_contexts", []):
+            obstacles.append(f"{environment['env_name']}: geometry retained in the OBJ/URDF context")
+        raw = actual.get("raw_vector", [])
+        n_ee = 3 * getattr(self, "num_end_effectors", 1)
+        velocity_start = n_ee + 7 * self.num_objects
+        ee_state = {
+            "position": actual.get("ee_position"),
+            "velocity": raw[velocity_start:velocity_start + n_ee] or None,
+        }
+        object_velocities = []
+        for i in range(self.num_objects):
+            start = velocity_start + n_ee + 6 * i
+            if len(raw) >= start + 6:
+                object_velocities.append({
+                    "object_index": i,
+                    "angular_velocity_xyz": raw[start:start + 3],
+                    "linear_velocity_xyz": raw[start + 3:start + 6],
+                })
+        history = (
+            "Previous plans are retained in the conversation context; the current measured object poses "
+            "and velocities are the observed outcome. Do not assume previous subgoals were reached."
+            if self.conversation_history else "none"
+        )
+        observed_history = json.dumps({
+            "history": history,
+            "object_velocities": object_velocities or None,
+        })
+        start_mode = "The controller repositions to the selected sample before t=0; the five-second playback starts at that sample."
+        replacements = {
+            "fixed center height z, or permitted z range": vertical,
+            "velocity limits": velocity_limits,
+            "limits or explicitly none": additional_limits,
+            "duration": "5 s (exactly 100 timesteps at dt = 0.05 s)",
+            "a reset location / a location that must be reached from the supplied current end-effector state":
+                "a reset location for playback: the controller reaches it with its separate repositioning phase before t=0",
+            "reset to selected sample / start from supplied current state": start_mode,
+            "reset to selected sample / start from current state": start_mode,
+            "position and velocity": json.dumps(ee_state),
+            "state": json.dumps(ee_state),
+            "sample or none": json.dumps(getattr(self, "previous_sample", None)),
+            "current ee velocity": json.dumps(ee_state["velocity"]) if ee_state["velocity"] is not None else "not available",
+            "details or none": additional_limits + " OSC tracks the supplied position and velocity references independently.",
+            "parameters": "Mass, inertia, friction, and collision/contact parameters are provided in the object SDF and environment URDF files retained in this context.",
+            "history and velocities or none": observed_history,
+            "velocities and history or none": observed_history,
+            "history or none": observed_history,
+            "changes or none": f"No additional changes reported. Current componentwise end-effector velocity limits: {velocity_limits}. {additional_limits}",
+            "table geometry and pose": environment_model("ground", "kFrankaToGroundOffset"),
+            "geometry and poses, or none": "\n".join(obstacles),
+            "details, or none": "Physical parameters are supplied in the object SDF and environment URDF files. No dynamics rollout or robot joint-feasibility tool is available to the LLM. Return a best-effort trajectory reference with estimated contact effects; do not claim dynamic validation.",
+            "history, or none": history,
+        }
+        for key, value in replacements.items():
+            prompt = prompt.replace("{" + key + "}", value)
+        prompt += (
+            "\n\nRuntime Cartesian constraints also apply (use the intersection with template bounds):\n" +
+            base.format_limits_summary(self.workspace_limits, self.robot_radius_limits)
+        )
+        # A text API cannot create an attached file. Match the template's fallback
+        # exactly; avoid appending a competing legacy end_effector_states schema.
+        if "first_stage_trajectory.json" in prompt:
+            return prompt + "\n\n" + PD_PLANNING_GUIDANCE + "\nReturn the JSON in one code block followed by the requested sample/subgoal lines."
+        return prompt + "\n\n" + (self.response_format if getattr(self, "num_end_effectors", 1) > 1 else TRAJECTORY_FORMAT)
+
+    def parse_response(self, text, num_objects=None, prompt_type=None):
         data = extract_trajectory_json(text)
         # Keep trajectory arrays out of the legacy single-object goal parser.
         goals = {key: value for key, value in data.items() if key not in (
-            "end_effector_states", "times", "end_effector_position", "end_effector_velocity"
+            "dt", "trajectory", "sample_index", "end_effector_states", "times", "end_effector_position", "end_effector_velocity"
         )}
         goal_text = json.dumps(goals) if any("sample" in key.lower() for key in goals) else text
         parsed = super().parse_response(goal_text, num_objects=num_objects, prompt_type=prompt_type)
         if parsed is None:
             return None
-        _, positions, _, canonical = validate_end_effector_states(data)
+        count = getattr(self, "num_end_effectors", 1)
+        _, positions, _, canonical = validate_end_effector_states(data, count)
+        if getattr(self, "demo_name", None) == "T_in_hole" and not np.allclose(
+            positions[:, 2::3], self.z_height, rtol=0, atol=1e-6
+        ):
+            raise ValueError("T_in_hole trajectories must keep every end-effector position at the configured planar z-height")
+        if "sample_index" in data and (
+            isinstance(data["sample_index"], bool) or not isinstance(data["sample_index"], numbers.Integral)
+            or data["sample_index"] != 0
+        ):
+            raise ValueError("PD playback starts at the sample; sample_index must be 0 if provided")
+        duration = getattr(self, "max_trajectory_duration", None)
+        if duration is not None and TRAJECTORY_DURATION > duration + 1e-8:
+            raise ValueError(f"Trajectory duration exceeds the {duration:g}-second maximum")
         sample_z = parsed.get("sample_z")
-        if sample_z is None and self.z_height is None:
+        if sample_z is None and self.z_height is None and "samples_xyz" not in parsed:
             raise ValueError("A 3D sample location is required for this demo")
-        sample = np.array([*parsed["sample_xy"], self.z_height if sample_z is None else sample_z])
-        if sample.shape != (3,) or not np.allclose(positions[0], sample, atol=0.005, rtol=0):
+        sample = np.asarray(parsed.get("samples_xyz", [*parsed["sample_xy"], self.z_height if sample_z is None else sample_z])).reshape(-1)
+        if sample.shape != (3 * count,) or not np.allclose(positions[0], sample, atol=0.005, rtol=0):
             raise ValueError("The first trajectory position must match the sample within 5 mm")
         parsed["end_effector_trajectory"] = canonical
         return parsed
 
     def publish_llm_messages(self, parsed_llm, sample_msg, subgoal_msg):
         data = parsed_llm["end_effector_trajectory"]
-        message = create_trajectory_message(data)
+        message = create_trajectory_message(data, num_end_effectors=self.num_end_effectors)
         self.trajectory_json_file.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
+        self.previous_sample = list(sample_msg.state)
         print(f"[PD] Saved end-effector states to {self.trajectory_json_file}")
         self.broadcaster.start_broadcasting(sample_msg, subgoal_msg, message)
 
 
 def configure_parser(parser):
     parser.description = "Query an LLM for LLM_pd_controller samples, subgoals, and trajectories."
+    # Leave room for 100 complete trajectory records alongside reasoning.
+    parser.set_defaults(max_tokens=16384)
+    for action in parser._actions:
+        if action.dest == "max_tokens":
+            action.help = "Maximum generation/completion tokens for LLM response (PD default: 16384; use -1 for unlimited)"
     parser.add_argument("--trajectory-channel", default=None,
                         help="Override LLM_ee_trajectory LCM channel")
-    parser.add_argument("--trajectory-json-file", default="llm_ee_trajectory.json",
+    parser.add_argument("--trajectory-json-file", default="first_stage_trajectory.json",
                         help="Write validated end-effector states to this JSON file")
+    parser.add_argument("--max-trajectory-duration", type=float, default=None,
+                        help="Optional duration cap in seconds; must allow the required 5-second trajectory")
 
 
 if __name__ == "__main__":

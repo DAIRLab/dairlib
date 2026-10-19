@@ -1,0 +1,6 @@
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "parameters",
+    srcs = glob(["parameters/*.yaml"]),
+)

@@ -299,7 +299,14 @@ class OperationalSpaceControl : public drake::systems::LeafSystem<double> {
     return id_qp_.HasAccelerationConstraints();
   }
 
+  // Configure application-specific bounds before evaluating the command.
+  // Add constraints after Build(), before the first solve; update their
+  // coefficients without changing sparsity on subsequent control cycles.
+  InverseDynamicsQp& get_mutable_inverse_dynamics_qp() { return id_qp_; }
+  bool last_solution_success() const { return last_solution_success_; }
+
  private:
+  mutable bool last_solution_success_{false};
   // Osc checkers and constructor-related methods
   void CheckCostSettings();
   void CheckConstraintSettings();

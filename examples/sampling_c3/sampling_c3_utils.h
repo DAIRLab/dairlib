@@ -97,6 +97,16 @@ drake::multibody::ModelInstanceIndex Add3DPrinterRampToFrankaPlant(
     drake::multibody::MultibodyPlant<double>* plant,
     drake::geometry::SceneGraph<double>* scene_graph = nullptr);
 
+/// Add the welded slot fixture using T_in_hole/parameters/hole_pose.yaml.
+drake::multibody::ModelInstanceIndex AddTInHoleToFrankaPlant(
+    drake::multibody::MultibodyPlant<double>* plant,
+    drake::geometry::SceneGraph<double>* scene_graph = nullptr);
+
+/// Contact groups: EE/ground, EE/peg, EE/hole, peg/ground, peg/hole.
+std::vector<std::vector<drake::SortedPair<drake::geometry::GeometryId>>>
+BuildTInHoleContactPairs(const drake::multibody::MultibodyPlant<double>& plant,
+                         const std::vector<std::string>& base_names);
+
 /// Build contact-pair groups for the cone-on-ramp task.  Groups are ordered as
 /// EE/environment, EE/cone, cone/ground, and cone/ramp.
 std::vector<std::vector<drake::SortedPair<drake::geometry::GeometryId>>>

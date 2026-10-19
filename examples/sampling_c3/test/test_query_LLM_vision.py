@@ -66,8 +66,8 @@ Keep the output schema.
 
     def test_all_shipped_prompts_remove_state_blocks(self):
         prompt_paths = [
-            op.join(SCRIPT_DIR, "model_prompt_base.txt"),
-            op.join(SCRIPT_DIR, "model_prompt_update.txt"),
+            op.join(SCRIPT_DIR, "anything", "model_prompt_base.txt"),
+            op.join(SCRIPT_DIR, "anything", "model_prompt_update.txt"),
             op.join(SCRIPT_DIR, "jacktoy", "model_prompt_base.txt"),
             op.join(SCRIPT_DIR, "jacktoy", "model_prompt_update.txt"),
             op.join(SCRIPT_DIR, "3d_printer", "model_prompt_base.txt"),
@@ -80,7 +80,10 @@ Keep the output schema.
         for prompt_path in prompt_paths:
             with self.subTest(prompt_path=prompt_path):
                 with open(prompt_path, "r") as stream:
-                    result = vision.strip_object_pose_text(stream.read(), contexts)
+                    template = stream.read()
+                if op.basename(op.dirname(prompt_path)) == "anything":
+                    template = base.prepare_anything_prompt(template, len(contexts))
+                result = vision.strip_object_pose_text(template, contexts)
                 self.assertEqual(result.count(vision.VISION_STATE_REPLACEMENT), 1)
                 self.assertIsNone(vision._POSE_PLACEHOLDER.search(result))
                 self.assertNotIn("with the following poses", result)

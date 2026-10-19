@@ -466,6 +466,7 @@ VectorXd OperationalSpaceControl::SolveQp(
   }
 
   // Update tracking cost for external forces
+  int force_offset = 0;
   for (auto& force_tracking_data : *force_tracking_data_vec_) {
     int port_index =
         traj_name_to_port_index_map_.at(force_tracking_data->GetName());
@@ -478,9 +479,13 @@ VectorXd OperationalSpaceControl::SolveQp(
                                 t);
     const MatrixXd W = force_tracking_data->GetWeight();
     const VectorXd lambda_des = force_tracking_data->GetLambdaDes();
-    id_qp_.UpdateCost(force_tracking_data->GetName(), 2 * W,
-                      -2 * W * lambda_des,
+    MatrixXd full_W = MatrixXd::Zero(id_qp_.ne(), id_qp_.ne());
+    VectorXd full_b = VectorXd::Zero(id_qp_.ne());
+    full_W.block(force_offset, force_offset, W.rows(), W.cols()) = 2 * W;
+    full_b.segment(force_offset, W.rows()) = -2 * W * lambda_des;
+    id_qp_.UpdateCost(force_tracking_data->GetName(), full_W, full_b,
                       lambda_des.transpose() * W * lambda_des);
+    force_offset += W.rows();
   }
 
   // Add joint limit constraints
@@ -562,6 +567,7 @@ VectorXd OperationalSpaceControl::SolveQp(
   result = solver_->Solve(id_qp_.get_prog());
   solve_time_ = result.get_solver_details<OsqpSolver>().run_time;
 
+  last_solution_success_ = result.is_success();
   if (result.is_success()) {
     // Extract solutions
     *dv_sol_ = result.GetSolution(id_qp_.dv());

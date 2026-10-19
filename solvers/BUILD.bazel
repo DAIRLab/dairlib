@@ -3,6 +3,8 @@
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files(["osqp_options_default.yaml"])
+
 cc_library(
     name = "constraints",
     deps = [

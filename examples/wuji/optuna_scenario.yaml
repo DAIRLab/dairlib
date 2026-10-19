@@ -1,0 +1,25 @@
+# Fixed experiment setup. Optuna changes only its trial copy of C3 costs.
+# The 20-second MPC interval begins after fixed-posture settling.
+duration: 20.0
+settling_duration: 0.5
+goal_yaw: 1.5707963267948966  # +90 degrees CCW about world +Z, for both hands
+fall_penalty: 1000.0
+fall_drop_below_palm: 0.025  # cube center below the palm by half its side
+max_cube_distance: 0.20     # m from the initial center: outside the hand
+
+# Cube centers are the centroids of each leveled URDF palm support polygon.
+cube_center_right: [0.00222752581122568, 0.0685771400292799, 0.0509929492723627]
+cube_center_left: [-0.00222898261334419, 0.0685768344118371, 0.0509930380136852]
+
+# Curled URDF-feasible postures; all five tip surfaces start 2-3 mm from the cube.
+# At least 0.03 rad of joint-limit margin and 0.8 mm of non-tip clearance.
+q_init_right: [-0.924749509167644, 0.62877388691746, 1.5307891937495, 0.906298205478849,
+               0.361642259481544, 0.258046974469964, 1.50425206813951, 1.10374033544002,
+               0.357039194948415, 0.314581911839555, 1.77856676417246, 0.412934326756221,
+               0.221473791751368, 0.276815961522811, 1.58775166092002, 0.859048714236268,
+               0.465535525211531, 0.5439549628661, 1.57701403590082, 1.20967347370855]
+q_init_left: [-0.924781677036629, 0.628773764232331, 1.53079036619676, 0.906283468550875,
+              0.361639734849532, 0.257967628840768, 1.50426599214143, 1.10373396337311,
+              0.357047208456305, 0.31449260803458, 1.77856512529949, 0.412951934350623,
+              0.221483941619292, 0.276735343626728, 1.58775784357574, 0.859050186257798,
+              0.465540607979034, 0.543851989719642, 1.57705077109961, 1.20962204821833]

@@ -17,6 +17,7 @@ def main(
     j=0,
     volume_shrinkage=1.0,
     scale=None,
+    exact_box_decomposition=False,
 ):
     if scale is not None:
         volume_shrinkage = scale
@@ -46,13 +47,48 @@ def main(
         'resolution': resolution,
         'minimumVolumePercentErrorAllowed': 0.001
     }
-    convex_dicts = trimesh.decomposition.convex_decomposition(mesh, **vhacd_kwargs)
-    convex_meshes = [trimesh.Trimesh(**d) for d in convex_dicts]
+    if exact_box_decomposition:
+        # Preserve narrow slots in orthogonal extrusions exactly. VHACD can
+        # round the slot's back wall enough to make a tightly fitted peg fail.
+        from shapely.geometry import Polygon, Point, box
+        from shapely.ops import unary_union
+        z_values = np.unique(mesh.vertices[:, 2])
+        if len(z_values) != 2:
+            raise ValueError("Exact box decomposition requires a two-plane extrusion")
+        top_faces = mesh.faces[np.all(np.isclose(mesh.vertices[mesh.faces, 2], z_values[-1]), axis=1)]
+        silhouette = unary_union([Polygon(mesh.vertices[face, :2]) for face in top_faces])
+        xs = np.unique(mesh.vertices[:, 0])
+        ys = np.unique(mesh.vertices[:, 1])
+        rectangles = []
+        for ymin, ymax in zip(ys[:-1], ys[1:]):
+            start = None
+            for i in range(len(xs) - 1):
+                filled = silhouette.covers(Point((xs[i] + xs[i + 1]) / 2, (ymin + ymax) / 2))
+                if filled and start is None:
+                    start = xs[i]
+                if start is not None and (not filled or i == len(xs) - 2):
+                    end = xs[i] if not filled else xs[i + 1]
+                    rectangles.append((start, ymin, end, ymax))
+                    start = None
+        if silhouette.symmetric_difference(unary_union([box(*r) for r in rectangles])).area > 1e-12:
+            raise ValueError("Mesh silhouette is not an orthogonal extrusion")
+        convex_meshes = []
+        for xmin, ymin, xmax, ymax in rectangles:
+            part = trimesh.creation.box(extents=[xmax - xmin, ymax - ymin, z_values[-1] - z_values[0]])
+            part.apply_translation([(xmin + xmax) / 2, (ymin + ymax) / 2, z_values.mean()])
+            convex_meshes.append(part)
+    else:
+        convex_dicts = trimesh.decomposition.convex_decomposition(mesh, **vhacd_kwargs)
+        convex_meshes = [trimesh.Trimesh(**d) for d in convex_dicts]
 
     # Export convex hulls (and original file) as separate OBJs
     mesh.vertex_normals  # include this call to ensure vn lines in obj
     mesh.export(obj_file)
     convex_paths = []
+    # Remove stale pieces when regenerating with fewer hulls.
+    import glob
+    for stale_path in glob.glob(os.path.join(output_dir, f"{obj_name}_convex_*.obj")):
+        os.remove(stale_path)
     for i, m in enumerate(convex_meshes):
         out_path = os.path.join(output_dir, f"{obj_name}_convex_{i}.obj")
         # Translate to origin, rescale vertices, then translate back if volume_shrinkage != 1.0.

@@ -1,5 +1,9 @@
+# Joint-space C3 (URDF collision meshes): the options of the successful
+# fingertip_c3 joint-model run (test/fingertip_c3/opts/O14_qj1000_n3a3.yaml;
+# 1 resolved contact per finger + 4 palm, N 3, 3 ADMM iterations, ~14 Hz).
 ### C3 options
-admm_iter: 4
+# Full 53-state articulated-hand torque MPC.
+admm_iter: 3
 # rho: 0  #This isn't used anywhere!
 rho_scale: 3
 num_threads: 2
@@ -8,8 +12,8 @@ delta_option: 1
 projection_type: 'C3+'     # 'MIQP' or 'QP' or 'C3+'
 contact_model: 'anitescu'   # 'stewart_and_trinkle' or 'anitescu'.
 warm_start: false
-scale_lcs: true
-end_on_qp_step: false
+scale_lcs: true  # Normalize complementarity dynamics inside C3.
+end_on_qp_step: true  # Publish the joint-limit-constrained dynamics solution.
 solve_time_filter_alpha: 0.5
 publish_frequency: 0
 penalize_input_change: false  # Penalize (u-u_prev) instead of u.
@@ -17,7 +21,7 @@ num_friction_directions: 2
 planar_normal_direction: [0, 0, 1]  # If treating as planar contact, this is the normal direction.
 spring_stiffness: 0.0  # Not used in C3+.
 
-N: 4
+N: 3
 gamma: 1.0  # discount factor on MPC costs
 
 # As alpha -> 0, any complimentarity constraint error in QP projection -> 0.
@@ -31,30 +35,31 @@ workspace_limits: [[1, 0, 0, -0.25, 0.25],
                    [0, 0, 1, -0.08, 0.23]]
 
 robot_radius_limits: [0, 0.45]
-workspace_margins: 0.001
+workspace_margins: 20
 
-# Per-fingertip forces in newtons and Cartesian velocities in meters/second.
+# Joint mode uses URDF torque limits in N m; the shared input limits below
+# are inactive. ee_velocity_limits caps joint velocities in rad/s.
 u_horizontal_limits: [-2, 2]
 u_vertical_limits: [-2, 2]
-ee_velocity_limits: [-0.04, 0.04]
+ee_velocity_limits: [-1.5, 1.5]
 
 ### Whether to use a predicted EE location for each mode.
 use_predicted_x0_c3: false
 use_predicted_x0_repos: false
 use_predicted_x0_reset_mechanism: false  # Resets if prediction is too far.
 
-### Wuji five-fingertip demo parameters:
-# Contact groups: 1) five fingertip-cube, 2) four cube-palm support
-# patches. There are 9 contacts in both cost modes.
+### Wuji articulated hand parameters:
+# Five finger-segment/cube groups resolve two contacts each; the final palm
+# corner-sphere/palm-box group resolves all eight. There are 18 contacts and 72 force rays.
 # Friction is a conservative bound for the tip/cube and URDF palm materials.
-mu_per_pair_type: [0.7, 0.7]  # matched dynamic friction
+mu_per_pair_type: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5]  # matched dynamic friction
 
-resolve_contacts_to_lists: [[5, 4]]
+resolve_contacts_to_lists: [[1, 1, 1, 1, 1, 4]]
 
 # Per-group contact model flags (same length/order as resolve_contacts_to_lists):
 #   0 → keep original friction directions (use all num_friction_directions)
 #   1 → treat as planar contact (reduce to 2 friction directions per contact)
-resolve_as_planar_contacts_list: [0, 0]
+resolve_as_planar_contacts_list: [0, 0, 0, 0, 0, 0]
 
 # Index into this list to choose number of contacts for C3 solve and cost.
 num_contacts_index: 0
@@ -64,8 +69,8 @@ planning_dt_position: 0.05
 planning_dt_pose: 0.05
 
 lcs_dt_resolution: 4
-# Heuristic acceleration bound (m/s^2) used only to clamp the predicted x0,
-# not by the C3 solve.
+# Heuristic joint acceleration bound (rad/s^2) for optional prediction;
+# predicted x0 is disabled for the articulated model.
 nominal_ee_accel: 2
 
 # The palm is the fixed environment for cube support. No bin walls.
@@ -77,79 +82,80 @@ include_fixed_environment: true
 ### If list of lists, then index into them with num_contact_index(_for_cost).
 # Set 4x4 portion of Q for quaternion based on current and desired quaternion.
 use_quaternion_dependent_cost: true
-q_quaternion_dependent_weight: 300
+# Replaces Q's quaternion block directly; w_Q does not multiply this weight.
+q_quaternion_dependent_weight: 1000
 q_quaternion_dependent_regularizer_fraction: 0
 
-Kp_for_ee_pd_rollout: [200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200,
-                       200]
-Kd_for_ee_pd_rollout: [28.284271, 28.284271, 28.284271, 28.284271, 28.284271, 28.284271,
-                       28.284271, 28.284271, 28.284271, 28.284271,
-                       28.284271, 28.284271, 28.284271, 28.284271,
-                       28.284271]
+Kp_for_ee_pd_rollout: [80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80]
+Kd_for_ee_pd_rollout: [18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18]
 
 ### Pose tracking cost parameters
 # Matrix scaling
-w_Q: 40
-w_R: 6
-w_G: 5
-w_U: 0.5
+# Keep tracking and consensus costs on the tested absolute numerical scale.
+# Increasing all of them together substantially increases OSQP solve time.
+w_Q: 1
+w_R: 1
+w_G: 1
+w_U: 1
 
-q_vector: [0.01, 0.01, 0.01,  # five fingertip XYZ positions
-           0.01, 0.01, 0.01,
-           0.01, 0.01, 0.01,
-           0.01, 0.01, 0.01,
-           0.01, 0.01, 0.01,
-           0.2, 0.2, 0.2, 0.2,  # cube quaternion WXYZ
-           150, 150, 300,  # cube position XYZ
-           0.5, 0.5, 0.5,  # five fingertip XYZ velocities
-           0.5, 0.5, 0.5,
-           0.5, 0.5, 0.5,
-           0.5, 0.5, 0.5,
-           0.5, 0.5, 0.5,
-           0.01, 0.01, 0.01,  # cube angular velocity
-           0.1, 0.1, 0.1]  # cube linear velocity
-r_vector: [0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05,
-           0.05]
+q_vector: [10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 1, 1, 1, 1, 100, 100, 100, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 5, 5, 5]
+r_vector: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
 
 final_augmented_cost_contact_scaling: 10
-final_augmented_cost_contact_indices: [0, 1, 2, 3, 4, 5, 6, 7, 8]
+final_augmented_cost_contact_indices: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35]
 planar_demo: false
 
 # Penalty on matching projected variables
-g_x: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-g_u: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-# One contact budget: 9 contacts, with 4 friction rays per contact.
+g_x: [0, 0, 0, 0,  # twenty hand joint positions
+      0, 0, 0, 0,
+      0, 0, 0, 0,
+      0, 0, 0, 0,
+      0, 0, 0, 0,
+      0, 0, 0, 0,  # cube quaternion WXYZ
+      0, 0, 0,  # cube position XYZ
+      0, 0, 0, 0,  # twenty hand joint velocities
+      0, 0, 0, 0,
+      0, 0, 0, 0,
+      0, 0, 0, 0,
+      0, 0, 0, 0,
+      0, 0, 0,  # cube angular velocity
+      0, 0, 0]  # cube linear velocity
+g_u: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+# One contact budget: 18 contacts, with 4 friction rays per contact.
 g_gamma_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1]]
 g_lambda_n_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1]]
-g_lambda_t_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-                   1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+g_lambda_t_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
 g_eta_slack_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1]]
 g_eta_n_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1]]
-g_eta_t_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-                1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
-g_lambda_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-                 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
-g_eta_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-              1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+g_eta_t_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+g_lambda_list: [[20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+g_eta_list: [[20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
 
 # Penalty on matching the QP variables. In C3+, we only match \eta and \lambda
-u_x: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-u_u: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-# One contact budget: 9 contacts, with 4 friction rays per contact.
+u_x: [0, 0, 0, 0,  # twenty hand joint positions
+      0, 0, 0, 0,
+      0, 0, 0, 0,
+      0, 0, 0, 0,
+      0, 0, 0, 0,
+      0, 0, 0, 0,  # cube quaternion WXYZ
+      0, 0, 0,  # cube position XYZ
+      0, 0, 0, 0,  # twenty hand joint velocities
+      0, 0, 0, 0,
+      0, 0, 0, 0,
+      0, 0, 0, 0,
+      0, 0, 0, 0,
+      0, 0, 0,  # cube angular velocity
+      0, 0, 0]  # cube linear velocity
+u_u: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+# One contact budget: 18 contacts, with 4 friction rays per contact.
 u_gamma_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1]]
 u_lambda_n_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1]]
-u_lambda_t_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-                   1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+u_lambda_t_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
 u_eta_slack_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1]]
 u_eta_n_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1]]
-u_eta_t_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-                1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
-u_lambda_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-                 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
-u_eta_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-              1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+u_eta_t_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+u_lambda_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+u_eta_list: [[0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100]]
 
 ### Position tracking cost parameters
 # Matrix scaling
@@ -158,60 +164,75 @@ w_R_position: 6
 w_G_position: 0.18
 w_U_position: 0.26
 
-q_vector_position: [0.01, 0.01, 0.01,  # five fingertip XYZ positions
-                    0.01, 0.01, 0.01,
-                    0.01, 0.01, 0.01,
-                    0.01, 0.01, 0.01,
-                    0.01, 0.01, 0.01,
-                    0.2, 0.2, 0.2, 0.2,  # cube quaternion WXYZ
+q_vector_position: [1, 1, 1, 1,  # twenty hand joint positions
+                    1, 1, 1, 1,
+                    1, 1, 1, 1,
+                    1, 1, 1, 1,
+                    1, 1, 1, 1,
+                    1, 1, 1, 1,  # cube quaternion WXYZ
                     150, 150, 300,  # cube position XYZ
-                    0.5, 0.5, 0.5,  # five fingertip XYZ velocities
-                    0.5, 0.5, 0.5,
-                    0.5, 0.5, 0.5,
-                    0.5, 0.5, 0.5,
-                    0.5, 0.5, 0.5,
+                    0.5, 0.5, 0.5, 0.5,  # twenty hand joint velocities
+                    0.5, 0.5, 0.5, 0.5,
+                    0.5, 0.5, 0.5, 0.5,
+                    0.5, 0.5, 0.5, 0.5,
+                    0.5, 0.5, 0.5, 0.5,
                     0.01, 0.01, 0.01,  # cube angular velocity
                     0.1, 0.1, 0.1]  # cube linear velocity
 
-r_vector_position: [0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05,
-                    0.05, 0.05, 0.05]
+r_vector_position: [1, 1, 1, 1, 1,  25.0, 11.11111111, 11.11111111, 0.25, 25.0, 11.11111111, 11.11111111, 0.25, 25.0, 11.11111111, 11.11111111, 0.25, 25.0, 11.11111111, 11.11111111]
 
 # Penalty on matching projected variables
-g_x_position: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-               0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-g_u_position: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-# One contact budget: 9 contacts, with 4 friction rays per contact.
+g_x_position: [0, 0, 0, 0,  # twenty hand joint positions
+               0, 0, 0, 0,
+               0, 0, 0, 0,
+               0, 0, 0, 0,
+               0, 0, 0, 0,
+               0, 0, 0, 0,  # cube quaternion WXYZ
+               0, 0, 0,  # cube position XYZ
+               0, 0, 0, 0,  # twenty hand joint velocities
+               0, 0, 0, 0,
+               0, 0, 0, 0,
+               0, 0, 0, 0,
+               0, 0, 0, 0,
+               0, 0, 0,  # cube angular velocity
+               0, 0, 0]  # cube linear velocity
+g_u_position: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+# One contact budget: 18 contacts, with 4 friction rays per contact.
 g_gamma_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1]]
 g_lambda_n_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1]]
-g_lambda_t_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-                            1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+g_lambda_t_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
 g_eta_slack_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1]]
 g_eta_n_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1]]
-g_eta_t_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-                         1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
-g_lambda_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-                          1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
-g_eta_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-                       1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+g_eta_t_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+g_lambda_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+g_eta_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
 
 # Penalty on matching the QP variables
-u_x_position: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-               0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-u_u_position: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-# One contact budget: 9 contacts, with 4 friction rays per contact.
+u_x_position: [0, 0, 0, 0,  # twenty hand joint positions
+               0, 0, 0, 0,
+               0, 0, 0, 0,
+               0, 0, 0, 0,
+               0, 0, 0, 0,
+               0, 0, 0, 0,  # cube quaternion WXYZ
+               0, 0, 0,  # cube position XYZ
+               0, 0, 0, 0,  # twenty hand joint velocities
+               0, 0, 0, 0,
+               0, 0, 0, 0,
+               0, 0, 0, 0,
+               0, 0, 0, 0,
+               0, 0, 0,  # cube angular velocity
+               0, 0, 0]  # cube linear velocity
+u_u_position: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+# One contact budget: 18 contacts, with 4 friction rays per contact.
 u_gamma_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1]]
 u_lambda_n_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1]]
-u_lambda_t_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-                            1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+u_lambda_t_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
 u_eta_slack_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1]]
 u_eta_n_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1]]
-u_eta_t_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-                         1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+u_eta_t_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
 # u_lambda is not used for the QP projection; overwritten by alpha*F.
-u_lambda_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-                          1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
-u_eta_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-                       1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+u_lambda_position_list: [[15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100]]
+u_eta_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
 
 
 ### NO NEED TO CHANGE THE BELOW.  Parameters needed for the C3Options struct but

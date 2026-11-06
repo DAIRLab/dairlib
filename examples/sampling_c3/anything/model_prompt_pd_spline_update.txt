@@ -1,0 +1,86 @@
+Plan the next substantial executable stage using the geometry, end-effector limits, planning rules, and output contract established at the start of this context.
+
+The poses below are the CURRENT observed poses. They supersede previous observations and predicted endpoints. Previously returned subgoals are not evidence that those poses were reached.
+
+## Updated state
+
+Configured object count: {num_objects}.
+
+Current object poses:
+{object current poses}
+
+Final object goals:
+{object final poses}
+
+End-effector:
+- Start mode: {reset to selected sample / start from current state}.
+- Current position and velocity, if applicable: {state}.
+- Previous selected sample: {sample or none}.
+
+Environment changes: {changes or none}.
+Previous command and observed outcome: {history or none}.
+Updated limits or physical parameters: {changes or none}.
+
+All unchanged geometry and limits remain in force.
+
+Already at goal: Ignore an object when its current position is within 0.02 m AND its orientation is within 0.1 rad of its final goal. Leave it untouched and set its intermediate goal to its current pose. Use Euclidean position distance and quaternion angular distance.
+
+## Select and extend the next stage
+
+Evaluate the useful manipulation available from the current arrangement before changing strategies or choosing a nearby subgoal.
+
+If the previous push worked and its continuation remains useful, prefer continuing that manipulation. Do not introduce another small subgoal merely because a new prompt has arrived.
+
+If the previous command produced little actual object motion, identify a plausible contact or geometric cause and adjust the approach or strategy. Do not assume that increasing commanded travel alone resolves ineffective contact.
+
+Compare direct continuation/progress with one purposeful alternative addressing a concrete difficulty. Keep the continuation to all final goals qualitative.
+
+For the selected candidate:
+1. Choose the sample and intended contact.
+2. Estimate approach time and the remaining useful pushing time.
+3. Extend the manipulation until a meaningful enabling/final arrangement, a concrete restriction, a necessary strategy change, or the execution horizon is reached.
+4. Derive all object subgoals from the predicted endpoint of that extended trajectory.
+
+Do not choose a tiny subgoal first and then pad the trajectory to five seconds.
+
+Before accepting the endpoint, test whether the same sample and contact sequence permit substantially more useful progress within the remaining time. If they do, extend the motion. Do not stop at an arbitrary displacement, add unnecessary holds, or select artificially low velocities to make a short motion occupy the horizon.
+
+A small stage is justified only by a specific nearby event requiring it. Preserve access to subsequent pushes and avoid overshooting a useful arrangement merely to increase travel.
+
+## Trajectory and checks
+
+Return a best-effort trajectory reference. A dynamics rollout or exhaustive collision proof is not required.
+
+Use exactly 20 explicit position knots:
+- knot_dt = 0.25.
+- t_k = k × 0.25, k = 0, ..., 19.
+- Each knot contains `t` and `position` only; every knot's z equals the fixed center height.
+- The controller interpolates a cubic Hermite spline (MuJoCo MPC style): zero velocity at the first and last knot, and (position[k+1] − position[k−1]) / 0.5 at every other knot k.
+- Between knots, speed can reach 1.5 × |position[k+1] − position[k]| / 0.25 per component. The spline can bulge slightly past a knot where the direction changes.
+- The motion comes to rest only at the final knot; repeat a position on consecutive knots to slow down or wait.
+- Hold the last knot from 4.75 through 5.00 s.
+
+Check the serialized numbers, all supplied workspace and velocity limits, and the whole interpolated spline, not just the knots, including the forbidden inner radial region. Apply the established start-clearance rule for newly selected reset samples.
+
+Assess the intended first contact, full-sphere clearance, anticipated object contacts, intermediate-pose nonoverlap, and accessibility of the next required push. Preserve model-origin coordinates and normalized quaternions.
+
+Confirm that an earlier endpoint or stationary padding is justified by a specific event or restriction. Otherwise extend the useful motion before returning.
+
+Do not claim dynamic validation unless performed. Lack of rollout tools or uncertainty in predicted contact motion is not a reason to return failure.
+
+## Output
+
+Return one intermediate subgoal for EVERY configured object, including objects to leave untouched.
+
+Return `first_stage_trajectory.json` containing:
+- `knot_dt`: 0.25.
+- `knots`: exactly 20 explicit records with `t` and `position`.
+
+Then return exactly these {response line count} lines:
+
+{subgoal output format}
+
+The sample must match the first knot position's x and y coordinates. The subgoals must match the estimated outcome of this trajectory.
+
+No planning narrative. If file creation is unavailable, return one JSON code block followed by the {response line count} lines.
+

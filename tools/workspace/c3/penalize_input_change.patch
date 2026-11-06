@@ -1,0 +1,12 @@
+diff --git a/core/c3.cc b/core/c3.cc
+--- a/core/c3.cc
++++ b/core/c3.cc
+@@ -299,7 +299,7 @@
+     }
+   }
+ 
+-  if (options_.penalize_input_change) {
++  if (options_.penalize_input_change.value_or(true)) {
+     for (int i = 0; i < N_; ++i) {
+       // Penalize deviation from previous input solution:  input cost is
+       // (u-u_prev)' * R * (u-u_prev).

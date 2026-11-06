@@ -1,0 +1,6 @@
+# Right-hand yaw; the left-hand launcher mirrors the sign.
+goal_yaw_degrees: -30.0
+max_subgoal_yaw_degrees: 30.0
+stage_duration: 8.0
+orientation_success_threshold: 0.08  # Absolute yaw tolerance cap; each stage also requires 2/3 progress
+realtime_rate: 0.1

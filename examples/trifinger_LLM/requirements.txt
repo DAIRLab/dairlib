@@ -1,0 +1,7 @@
+# Use the repository's Drake installation and generated dairlib LCM Python types.
+numpy
+PyYAML
+lcm
+trimesh
+scipy
+optuna

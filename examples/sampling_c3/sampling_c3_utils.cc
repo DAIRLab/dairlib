@@ -29,6 +29,23 @@ struct HolePoseParams {
     a->Visit(DRAKE_NVP(position_xyz));
   }
 };
+struct BlockRampParams {
+  std::string model;
+  std::string body;
+  Eigen::Vector4d quaternion_wxyz;
+  Eigen::Vector3d position_xyz;
+  double ground_friction;
+  template <typename Archive>
+  void Serialize(Archive* a) {
+    a->Visit(DRAKE_NVP(model));
+    a->Visit(DRAKE_NVP(body));
+    a->Visit(DRAKE_NVP(quaternion_wxyz));
+    a->Visit(DRAKE_NVP(position_xyz));
+    a->Visit(DRAKE_NVP(ground_friction));
+  }
+};
+constexpr char kBlockRampParams[] =
+    "examples/sampling_c3/block_ramp/parameters/ramp_pose.yaml";
 }  // namespace
 
 ModelInstanceIndex AddFrankaToPlant(MultibodyPlant<double>* plant,
@@ -136,6 +153,91 @@ ModelInstanceIndex AddTInHoleToFrankaPlant(
                     RigidTransform<double>(rotation, params.position_xyz));
   plant->set_gravity_enabled(model, false);
   return model;
+}
+
+ModelInstanceIndex AddBlockRampToFrankaPlant(MultibodyPlant<double>* plant,
+                                             SceneGraph<double>* scene_graph) {
+  const auto params = drake::yaml::LoadYamlFile<BlockRampParams>(
+      FindResourceOrThrow(kBlockRampParams));
+  Parser parser(plant, scene_graph);
+  const auto model = parser.AddModels(FindResourceOrThrow(params.model))[0];
+  const auto& q = params.quaternion_wxyz;
+  const Eigen::Quaterniond rotation(q[0], q[1], q[2], q[3]);
+  plant->WeldFrames(plant->world_frame(),
+                    plant->GetBodyByName(params.body, model).body_frame(),
+                    RigidTransform<double>(rotation, params.position_xyz));
+  plant->set_gravity_enabled(model, false);
+  if (scene_graph != nullptr) {
+    // The shared ground.urdf has mu=1, the same as the end effector, so the
+    // cube could not see different table and end-effector friction. Drake
+    // reads friction from SceneGraph's proximity properties at simulation
+    // time, so replacing them here changes the table for this demo only.
+    for (const auto& id :
+         plant->GetCollisionGeometriesForBody(plant->GetBodyByName("ground"))) {
+      drake::geometry::ProximityProperties properties(
+          *scene_graph->model_inspector().GetProximityProperties(id));
+      const drake::multibody::CoulombFriction<double> friction(
+          params.ground_friction, params.ground_friction);
+      if (properties.HasProperty("material", "coulomb_friction")) {
+        properties.UpdateProperty("material", "coulomb_friction", friction);
+      } else {
+        properties.AddProperty("material", "coulomb_friction", friction);
+      }
+      scene_graph->AssignRole(*plant->get_source_id(), id, properties,
+                              drake::geometry::RoleAssign::kReplace);
+    }
+  }
+  return model;
+}
+
+std::vector<std::vector<drake::SortedPair<drake::geometry::GeometryId>>>
+BuildBlockRampContactPairs(const MultibodyPlant<double>& plant_lcs,
+                           const std::vector<std::string>& base_names) {
+  using drake::SortedPair;
+  using drake::geometry::GeometryId;
+
+  DRAKE_DEMAND(base_names.size() == 1);
+  const auto params = drake::yaml::LoadYamlFile<BlockRampParams>(
+      FindResourceOrThrow(kBlockRampParams));
+  const GeometryId ee_geom = plant_lcs.GetCollisionGeometriesForBody(
+      plant_lcs.GetBodyByName("end_effector_simple"))[0];
+  const GeometryId ground_geom = plant_lcs.GetCollisionGeometriesForBody(
+      plant_lcs.GetBodyByName("ground"))[0];
+  const std::vector<GeometryId>& ramp_geoms =
+      plant_lcs.GetCollisionGeometriesForBody(
+          plant_lcs.GetBodyByName(params.body));
+  const std::vector<GeometryId>& cube_geoms =
+      plant_lcs.GetCollisionGeometriesForBody(
+          plant_lcs.GetBodyByName(base_names[0]));
+
+  // cube_controller.sdf contains the box followed by its eight corner
+  // spheres, which select the cube's ground contacts.
+  DRAKE_DEMAND(cube_geoms.size() == 9);
+  DRAKE_DEMAND(!ramp_geoms.empty());
+
+  std::vector<SortedPair<GeometryId>> ee_environment{
+      SortedPair(ee_geom, ground_geom)};
+  for (const GeometryId& ramp_geom : ramp_geoms) {
+    ee_environment.emplace_back(ee_geom, ramp_geom);
+  }
+
+  std::vector<SortedPair<GeometryId>> ee_cube{
+      SortedPair(ee_geom, cube_geoms[0])};
+  std::vector<SortedPair<GeometryId>> cube_ground;
+  for (auto it = cube_geoms.begin() + 1; it != cube_geoms.end(); ++it) {
+    cube_ground.emplace_back(*it, ground_geom);
+  }
+
+  // The box and its corners both meet the ramp: corners on an incline or
+  // landing, and the box face on a ridge between them.
+  std::vector<SortedPair<GeometryId>> cube_ramp;
+  for (const GeometryId& ramp_geom : ramp_geoms) {
+    for (const GeometryId& cube_geom : cube_geoms) {
+      cube_ramp.emplace_back(ramp_geom, cube_geom);
+    }
+  }
+
+  return {ee_environment, ee_cube, cube_ground, cube_ramp};
 }
 
 std::vector<std::vector<drake::SortedPair<drake::geometry::GeometryId>>>

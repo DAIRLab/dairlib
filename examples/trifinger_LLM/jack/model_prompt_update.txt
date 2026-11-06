@@ -1,0 +1,25 @@
+Select the next intermediate pose per object and the next simultaneous three-fingertip sample set. Use the supplied URDF and the initial message's completion rule, clearances, workspace limits, two-phase reset and output contract. C3 starts from the returned centers, tracks the intermediate pose, applies its first control and replans. Its locally linearized contact model and approximately 0.09 s horizon can exploit nearby contacts but can stall when a useful contact or its payoff lies beyond prediction.
+
+CURRENT INPUT
+Configured object count: {num_objects}
+Observed object poses: {object current poses}
+Final object poses: {object final poses}
+Per-finger workspaces: {trifinger workspaces}
+
+Use the previous command as a prediction to compare with the new observation. Use fingertip states, velocities, contact data, elapsed time and controller limits when supplied.
+
+1. Reconstruct what actually changed. Compare the observed supporting features, labeled heading and position with both the previous observation and the intended milestone. Identify any useful change in contact access even if pose error barely changed. If the jack is tilted, use its actual height and support rather than rounding it to a stable pose. Freeze each completed object at its observed pose.
+
+2. Locate the first point at which the previous proposal may have failed: reaching the samples, closing the free gap, reaching the intended collision feature first, producing the intended object motion, or continuing after motion began. Use measured finger displacement, contacts or saturation when available. Object pose alone cannot distinguish these cases. If evidence is limited, retain the uncertainty and choose an adjustment that remains useful across plausible causes. Retain a productive incomplete milestone when justified. After a stall, repeat a proposal only if an observed change or a specific correction makes its initiation more credible.
+
+3. Re-evaluate two continuations from the observation: continuing direct progress and addressing the main obstacle differently. Compare the remaining labeled support changes, heading and translation, accessible contact sides, and all-finger resets needed to finish. For each proposed milestone, identify the next action it enables. If the same access problem will still block that action, revise the milestone. Do not inherit an assumed route from the previous command. Ensure that the subgoal is a STABLE configuration
+
+4. Select the milestone and samples as one proposal. For each active finger trace the motion from its proposed sample to its first physical contact on the transformed jack. Check the first collision feature encountered, travel required, available compressive direction and moment, and what the jack can do while the other fingers are still acquiring contact. Could the 0.09 s local prediction favor that initiating motion for this particular subgoal? Use supplied limits and costs. If tipping is intended, check support-edge moment, gravity and sliding. If only a later contact would make the stage useful, revise the proposal. Choose the farthest milestone that remains actionable without another strategic decision or external reset. Account for the trifinger's entire collision geometry when choosing samples. Samples which lead to unintentional contact with the finger stalks should be avoided. Choose finger locations that are ROBUST to errors in either tracking, bad C3 solutions, or modeling errors. ACCOUNT for the fact that C3 will attempt to make contact with the closest face
+
+5. Validate the actual rounded numbers using the initial message's checks. In particular, check the 0.013 m center-to-surface clearance against every transformed object and apply the workspace sampling margin once. Recompute both reset legs from current fingertip observations when available, including waiting fingers and timing-independent separation in each phase. Check all nine workspace coordinates, intermediate support height, quaternion normalization, and access at the next handoff. Keep every finger feasible, including idle fingers.
+
+OUTPUT
+Return one intermediate pose per configured object, including completed objects at their current poses, and the samples for fingertip_1, fingertip_2, fingertip_3 in that order. Return exactly {response line count} lines matching the format below. Include no explanation or code fences.
+"""
+{subgoal output format}
+"""

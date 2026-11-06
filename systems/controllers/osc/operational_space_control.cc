@@ -404,7 +404,11 @@ VectorXd OperationalSpaceControl::SolveQp(
   const auto active_contact_names = contact_names_map_.count(fsm_state) > 0
                                         ? contact_names_map_.at(fsm_state)
                                         : std::vector<std::string>();
-  id_qp_.UpdateDynamics(x_w_spr, active_contact_names, {});
+  std::vector<std::string> active_external_forces;
+  if (force_tracking_enabled_)
+    for (const auto& force : *force_tracking_data_vec_)
+      active_external_forces.push_back(force->GetName());
+  id_qp_.UpdateDynamics(x_w_spr, active_contact_names, active_external_forces);
 
   //  Invariant Impacts
   //  Only update when near an impact
@@ -456,7 +460,12 @@ VectorXd OperationalSpaceControl::SolveQp(
       const VectorXd& JdotV_t = tracking_data->GetJdotTimesV();
       const VectorXd constant_term = (JdotV_t - ddy_t);
 
-      id_qp_.UpdateCost(tracking_data->GetName(), 2 * J_t.transpose() * W * J_t,
+      // Regularize J^T W J, which is rank deficient for low-dimensional tasks,
+      // as the iC3 tracking branch does to avoid OSQP instability.
+      const MatrixXd cost_regularized =
+          J_t.transpose() * W * J_t +
+          1e-8 * MatrixXd::Identity(J_t.cols(), J_t.cols());
+      id_qp_.UpdateCost(tracking_data->GetName(), 2 * cost_regularized,
                         2 * J_t.transpose() * W * (JdotV_t - ddy_t),
                         constant_term.transpose() * W * constant_term);
     } else {
@@ -478,7 +487,9 @@ VectorXd OperationalSpaceControl::SolveQp(
     force_tracking_data->Update(x_w_spr, *context_, x_wo_spr, *context_, traj,
                                 t);
     const MatrixXd W = force_tracking_data->GetWeight();
-    const VectorXd lambda_des = force_tracking_data->GetLambdaDes();
+    const VectorXd lambda_des = force_tracking_enabled_
+        ? force_tracking_data->GetLambdaDes()
+        : VectorXd::Zero(force_tracking_data->GetLambdaDes().size());
     MatrixXd full_W = MatrixXd::Zero(id_qp_.ne(), id_qp_.ne());
     VectorXd full_b = VectorXd::Zero(id_qp_.ne());
     full_W.block(force_offset, force_offset, W.rows(), W.cols()) = 2 * W;
@@ -577,6 +588,11 @@ VectorXd OperationalSpaceControl::SolveQp(
     *lambda_e_sol_ = result.GetSolution(id_qp_.lambda_e());
     *epsilon_sol_ = result.GetSolution(id_qp_.epsilon());
   } else {
+    const auto& details = result.get_solver_details<OsqpSolver>();
+    std::cerr << "OSC QP failed at t = " << t << ": "
+              << result.get_solution_result()
+              << ", OSQP status_val = " << details.status_val
+              << ", iterations = " << details.iter << std::endl;
     *u_prev_ = 0.99 * *u_sol_ + VectorXd::Random(n_u_);
     solver_->DisableWarmStart();
   }

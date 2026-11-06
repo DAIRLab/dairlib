@@ -255,6 +255,37 @@ TEST_F(LLMPDControllerTest, OscReceivesIndependentVelocityWithLegacyFallback) {
   EXPECT_TRUE(tracking.GetYdotDes().isApprox(Vector3d(0.1, 0.1, 0.01)));
 }
 
+TEST_F(LLMPDControllerTest, CubicSplinePlaybackResamplesHermiteKnots) {
+  controller_->UseCubicSpline(0.1);
+  SetPosition(Vector3d(0.4, 0.1, 0.05));
+  controller_->get_input_port_ee_trajectory().FixValue(context_.get(),
+                                                       MakeTrajectory());
+  Step(10);
+  ASSERT_TRUE(Debug().is_c3_mode);
+  const auto playback = LcmTrajectory(Output().saved_traj);
+  const auto& p = playback.GetTrajectory("end_effector_position_target");
+  const auto& v = playback.GetTrajectory("end_effector_velocity_target");
+  ASSERT_EQ(p.time_vector.size(), 11);
+  EXPECT_DOUBLE_EQ(p.time_vector[0], 10);
+  EXPECT_DOUBLE_EQ(p.time_vector[10], 11);
+  // Knots and their slopes are reproduced at the ends.
+  EXPECT_TRUE(p.datapoints.col(0).isApprox(Vector3d(0.4, 0.1, 0.05)));
+  EXPECT_TRUE(p.datapoints.col(10).isApprox(Vector3d(0.5, 0.2, 0.06)));
+  EXPECT_TRUE(v.datapoints.col(0).isApprox(Vector3d(0.02, 0, 0)));
+  EXPECT_TRUE(v.datapoints.col(10).isApprox(Vector3d(0.04, 0.01, 0)));
+  // Hermite midpoint: (p0 + p1) / 2 + h (m0 - m1) / 8, h = 1.
+  const Vector3d midpoint = Vector3d(0.45, 0.15, 0.055) +
+                            (Vector3d(0.02, 0, 0) - Vector3d(0.04, 0.01, 0)) / 8;
+  EXPECT_TRUE(p.datapoints.col(5).isApprox(midpoint, 1e-12));
+  // Velocity: 1.5 (p1 - p0) / h - (m0 + m1) / 4.
+  const Vector3d mid_velocity =
+      1.5 * Vector3d(0.1, 0.1, 0.01) -
+      (Vector3d(0.02, 0, 0) + Vector3d(0.04, 0.01, 0)) / 4;
+  EXPECT_TRUE(v.datapoints.col(5).isApprox(mid_velocity, 1e-12));
+  Step(11);
+  EXPECT_FALSE(Debug().is_c3_mode);
+}
+
 }  // namespace
 }  // namespace systems
 }  // namespace dairlib

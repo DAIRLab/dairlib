@@ -1,0 +1,9 @@
+# Shared LLM query pipeline: providers, retries, conversation history, LCM
+# broadcasting (query_LLM.py) and the PD trajectory layer (query_LLM_pd.py).
+# Examples subclass these or run them directly with --demo-name/--demo-dir.
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "query_LLM.py",
+    "query_LLM_pd.py",
+])

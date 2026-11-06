@@ -1,0 +1,28 @@
+# Position-actuated quasidynamic LCS; all units are SI.
+dt: 0.05
+stiffness: 4.0  # N m/rad; identical in planning and implicit PD execution
+mass_scale: 1.0
+friction: 0.7
+palm_friction: 0.7
+command_step: 0.05  # Local joint-command bound, intersected with hardware limits
+orientation_weight: 100000.0
+position_weight: 100.0
+input_weight: 1.0
+contact_weight: 40.0  # Initial C3 consensus metric; physical parameters are fixed
+rho_scale: 1.6  # Consensus growth per ADMM iteration
+servo_speed_fraction: 0.25  # Reserve velocity margin for mesh contact impulses
+servo_damping_ratio: 2.0
+orientation_step: 0.08726646259971647  # Local 5 degree orientation target
+contact_tolerance: 0.00005  # 50 micrometers of linearized contact tolerance
+polish: false
+urdf_surface_linearization: true  # Calibrate local contact gaps/witnesses to URDF CAD
+horizon: 5
+iterations: 3
+eta_weight: 0.1
+terminal_weight: 1.0
+input_difference_cost: true  # Preserve spring preload between commands
+contacts_per_finger: 2
+stewart_trinkle: false
+friction_directions: 4
+palm_slip_projection_weight: 1.0
+slip_dual_weight: 100.0

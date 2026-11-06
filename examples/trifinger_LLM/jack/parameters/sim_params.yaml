@@ -1,0 +1,17 @@
+# Shared sampling_c3 schema: legacy Franka names refer to the nine-joint Trifinger.
+# sampling_c3's jacktoy model at 2/3 size: three welded capsules, 0.05 kg in total.
+object_models: [examples/trifinger_LLM/urdf/jack.sdf]
+franka_publish_rate: 1000
+object_publish_rate: 1000
+actuator_delay: 0.0
+
+visualize_drake_sim: false
+publish_efforts: true
+
+dt: 0.0005
+realtime_rate: 1.0
+
+q_init_franka: [0.0, -1.1562132703997137, -1.5844686293246406, 0.0001832181806566962, -1.1563861651504361, -1.5842602378018318, -0.00018321818065704894, -1.156386165150436, -1.5842602378018318]
+# kQuatAllUp (goal_generator.h) resting on three capsule ends, with the upper
+# arms pointing at the three fingers. z = (0.0625/sqrt(3) + 0.025) * 2/3.
+q_init_objects: [[0.88047623921714, 0.279848142333121, -0.36470519963100, -0.115916895959295, 0, 0, 0.04072292788290108]]

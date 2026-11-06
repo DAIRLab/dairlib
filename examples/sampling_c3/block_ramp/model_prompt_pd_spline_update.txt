@@ -1,0 +1,91 @@
+Plan the next end-effector trajectory for the cube-and-ramp task using the geometry, limits, execution contract, and output format established at the start of this context.
+
+The low-level controller repositions to the selected pre-contact sample, then tracks the spline through your end-effector position knots. Explicitly plan the required approach and pushing motions from that sample.
+
+STATE
+
+Object geometry: cube.sdf and cube.obj.
+Current orientation [w,x,y,z]: {object 0 orientation}
+Current model-origin position: {object 0 position}
+Final orientation [w,x,y,z]: {object 0 final orientation goal}
+Final model-origin position: {object 0 final position goal}
+Current end-effector position: {current ee position}
+Current end-effector velocity, if available: {current ee velocity}
+Observed object velocities and previous execution outcome: {velocities and history or none}
+Updated limits or controller information: {changes or none}
+
+Environment: table surface at z=-0.029 m and fixed ramp.sdf with ramp.obj and collision parts ramp_convex_0.obj–ramp_convex_5.obj.
+Ramp-link world orientation [w,x,y,z]: {ramp link world orientation}
+Ramp-link world position: {ramp link world position}
+
+These observations supersede previous predicted states. All unchanged geometry, physical parameters, and limits remain in force.
+
+RE-CHECK THE ROUTE AND ACTIVE MANEUVER
+
+Re-check the route retained in context against the observed state. Identify the first unmet transition prerequisite and its required approach configuration. Keep the current maneuver active if it remains useful and physically plausible.
+
+Measure progress toward that maneuver, including useful changes in orientation, support, clearance, and contact access. Do not judge progress solely by final-goal distance.
+
+If the previous trajectory was effective but ended before the maneuver was complete, continue it. A five-second chunk boundary is not itself a reason to choose a new strategy or a smaller nearby goal.
+
+If commanded end-effector motion produced little useful object motion, diagnose the contact mechanism or tracking outcome. Reconsider the pushing side, approach, support, contact maintenance, or route as appropriate. Do not simply repeat the failed path with slightly changed coordinates or greater travel.
+
+CONSTRUCT AND EXTEND THE NEXT EXECUTION CHUNK
+
+Choose an accessible pre-contact sample and an explicit trajectory starting at that sample into the intended push. The controller handles repositioning separately and starts playback within 5 mm of the sample. Repositioning is outside the five-second time budget.
+
+The sample’s approach must reach the intended cube surface, and the compressive push must advance the selected maneuver. Motion away from the required approach configuration must resolve a specific obstruction or contact-access problem.
+
+Build the useful end-effector motion first, then derive the object subgoal from its estimated endpoint.
+
+Extend the motion until a meaningful arrangement, a concrete restriction, a necessary contact change that cannot credibly be included, or the available time is reached. Preserve the longer-horizon route and access to the next pushing contact.
+
+Before accepting an early stop, check whether the same contact sequence permits substantially more useful progress within the remaining time. If so, extend it. Do not pad a tiny push with unnecessary holds, retreat prematurely, or use arbitrarily low velocities to occupy the horizon.
+
+If the meaningful arrangement lies beyond this chunk, make substantial progress toward it and retain the maneuver for the next update. Do not label an unreachable future arrangement as this trajectory’s predicted endpoint.
+
+GEOMETRY AND CONSTRAINTS
+
+Use the complete transformed cube and ramp collision geometry, retaining the ramp’s separate convex parts. Account for the whole cube’s anticipated motion, support, and contact evolution.
+
+End-effector radius: 0.02 m. Its center must remain within:
+0.23 <= x <= 0.75
+-0.40 <= y <= 0.40
+0.28 <= sqrt(x*x+y*y) <= 0.75
+0.015 <= z <= 0.50
+
+At the selected pre-contact sample, the center must be outside and at least 0.035 m from every cube and ramp collision solid in the current observed configuration. Subsequent intentional contact is allowed. Avoid penetration throughout approach and pushing.
+
+Check bounds along the whole interpolated spline, not just at the knots, including the inner radial exclusion. Enforce the supplied velocity and other applicable motion limits. Preserve support and accessibility for the next required push.
+
+TRAJECTORY AND VALIDATION
+
+Return exactly 20 explicit position knots:
+- knot_dt=0.25.
+- t_k=k×0.25 for k=0,...,19.
+- First position equals the selected pre-contact sample.
+- No velocities; the controller interpolates a cubic Hermite spline (MuJoCo MPC style) through the knots.
+- Velocity is zero at the first and last knot; for 0<k<19 it is (position[k+1]−position[k−1])/0.5.
+- Between knots, speed can reach 1.5×|position[k+1]−position[k]|/0.25 per component, and the spline can bulge slightly past a knot where the direction changes.
+- Motion comes to rest only at the final knot; repeat a position on consecutive knots to slow down or wait.
+- Hold the final knot from 4.75 through 5.00 s.
+
+Check the serialized numbers, sample clearance, intended contact, anticipated nonpenetration, support, and correspondence between the trajectory and predicted object subgoal. Verify that any discretionary stationary padding has a concrete justification.
+
+Use a rollout if available. Otherwise return a best-effort reference without claiming dynamic verification. Uncertain contact outcomes or unavailable exhaustive verification are not reasons to return failure.
+
+OUTPUT
+
+Return `first_stage_trajectory.json` containing:
+- `knot_dt`: 0.25.
+- `knots`: exactly 20 records containing `t` and `position`.
+
+Then return exactly:
+
+sample location: [x, y, z]
+object 0 goal orientation: [w, x, y, z]
+object 0 goal position: [x, y, z]
+
+The sample must match knots[0].position. The object subgoal must describe the estimated outcome of this trajectory, using model-origin coordinates and a normalized quaternion.
+
+No planning narrative. If file creation is unavailable, return one JSON code block followed by the three lines.

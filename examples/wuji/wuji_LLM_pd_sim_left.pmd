@@ -1,0 +1,108 @@
+group "simulations" {
+    cmd "wuji_sim" {
+        exec = "bazel-bin/examples/wuji/wuji_sim --hand=left";
+        host = "localhost";
+    }
+}
+
+group "operator" {
+    cmd "visualizer" {
+        exec = "bazel-bin/examples/wuji/wuji_visualizer --hand=left";
+        host = "localhost";
+    }
+    cmd "query_wuji_pd" {
+        exec = "bazel-bin/examples/wuji/query_wuji_pd --hand=left";
+        host = "localhost";
+    }
+    cmd "query_wuji_pd_spline" {
+        exec = "bazel-bin/examples/wuji/query_wuji_pd --hand=left --spline";
+        host = "localhost";
+    }
+}
+
+group "controllers" {
+    cmd "wuji_osc" {
+        exec = "bazel-bin/examples/wuji/wuji_osc_controller --trajectory_playback --force_tracking=false --hand=left";
+        host = "localhost";
+    }
+    cmd "wuji_LLM_pd" {
+        exec = "bazel-bin/examples/wuji/wuji_LLM_pd_controller --hand=left";
+        host = "localhost";
+    }
+    cmd "wuji_LLM_pd_spline" {
+        exec = "bazel-bin/examples/wuji/wuji_LLM_pd_controller --hand=left --spline";
+        host = "localhost";
+    }
+}
+
+group "debug" {
+    cmd "lcm-spy" {
+        exec = "bazel-bin/lcmtypes/dair-lcm-spy";
+        host = "localhost";
+    }
+}
+
+script "init_experiment" {
+    stop cmd "wuji_LLM_pd_spline";
+    stop cmd "query_wuji_pd_spline";
+    stop cmd "wuji_sim";
+    stop cmd "wuji_osc";
+    stop cmd "wuji_LLM_pd";
+    wait ms 1000;
+    start cmd "wuji_sim";
+    start cmd "visualizer";
+    start cmd "wuji_osc";
+    wait ms 50;
+    start cmd "wuji_LLM_pd";
+    start cmd "query_wuji_pd";
+}
+
+script "init_experiment_spline" {
+    stop cmd "wuji_LLM_pd";
+    stop cmd "query_wuji_pd";
+    stop cmd "wuji_sim";
+    stop cmd "wuji_osc";
+    stop cmd "wuji_LLM_pd_spline";
+    wait ms 1000;
+    start cmd "wuji_sim";
+    start cmd "visualizer";
+    start cmd "wuji_osc";
+    wait ms 50;
+    start cmd "wuji_LLM_pd_spline";
+    start cmd "query_wuji_pd_spline";
+}
+
+script "start_experiment_text_llm" {
+    stop cmd "wuji_LLM_pd_spline";
+    stop cmd "query_wuji_pd_spline";
+    stop cmd "query_wuji_pd";
+    wait ms 1000;
+    restart cmd "wuji_sim";
+    restart cmd "wuji_osc";
+    wait ms 50;
+    restart cmd "wuji_LLM_pd";
+    restart cmd "query_wuji_pd";
+}
+
+script "start_experiment_text_llm_spline" {
+    stop cmd "wuji_LLM_pd";
+    stop cmd "query_wuji_pd";
+    stop cmd "query_wuji_pd_spline";
+    wait ms 1000;
+    restart cmd "wuji_sim";
+    restart cmd "wuji_osc";
+    wait ms 50;
+    restart cmd "wuji_LLM_pd_spline";
+    restart cmd "query_wuji_pd_spline";
+}
+
+script "end_experiment" {
+    stop cmd "wuji_LLM_pd";
+    stop cmd "wuji_LLM_pd_spline";
+    stop cmd "wuji_osc";
+    stop cmd "wuji_sim";
+    stop cmd "query_wuji_pd";
+    stop cmd "query_wuji_pd_spline";
+    wait ms 10;
+    stop cmd "visualizer";
+}

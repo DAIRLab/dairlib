@@ -102,6 +102,20 @@ drake::multibody::ModelInstanceIndex AddTInHoleToFrankaPlant(
     drake::multibody::MultibodyPlant<double>* plant,
     drake::geometry::SceneGraph<double>* scene_graph = nullptr);
 
+/// Add the welded block_ramp ramp using block_ramp/parameters/ramp_pose.yaml.
+/// When scene_graph is given, the table's friction is also replaced with that
+/// file's ground_friction, so the cube-table friction matches the task.
+drake::multibody::ModelInstanceIndex AddBlockRampToFrankaPlant(
+    drake::multibody::MultibodyPlant<double>* plant,
+    drake::geometry::SceneGraph<double>* scene_graph = nullptr);
+
+/// Build contact-pair groups for the cube-on-ramp task.  Groups are ordered as
+/// EE/environment (ground and ramp), EE/cube, cube/ground, and cube/ramp.
+std::vector<std::vector<drake::SortedPair<drake::geometry::GeometryId>>>
+BuildBlockRampContactPairs(
+    const drake::multibody::MultibodyPlant<double>& plant_lcs,
+    const std::vector<std::string>& base_names);
+
 /// Contact groups: EE/ground, EE/peg, EE/hole, peg/ground, peg/hole.
 std::vector<std::vector<drake::SortedPair<drake::geometry::GeometryId>>>
 BuildTInHoleContactPairs(const drake::multibody::MultibodyPlant<double>& plant,

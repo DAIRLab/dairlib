@@ -85,15 +85,15 @@ def load_osc_parameters():
     }
     extra = {
         "JointSpaceKp", "JointSpaceKd", "W_posture", "W_reposition", "joint_acceleration",
-        "joint_velocity", "joint_limit_horizon", "reference_update_period", "reposition_joint_speed",
-        "reposition_tip_speed", "flatten_tolerance", "approach_joint_tolerance",
-        "settled_joint_velocity", "target_tolerance", "non_tip_clearance",
-        "collision_influence_distance", "collision_kp", "collision_kd", "collision_slack_weight", "force_contact_distance",
-        "force_limit", "force_tracking", "max_plan_age", "transition_duration", "force_admittance", "max_force_offset", "contact_approach_speed",
+        "joint_velocity", "joint_limit_horizon", "reposition_joint_speed",
+        "flatten_tolerance", "settled_joint_velocity", "non_tip_clearance",
+        "force_tracking", "max_plan_age", "W_joint_torque", "cartesian_proposal_speed", "contact_torque_compensation",
     }
     missing, unknown = (shared | extra) - gains.keys(), gains.keys() - (shared | extra)
     if missing or unknown:
         raise ValueError(f"OSC parameters: missing={sorted(missing)}, unknown={sorted(unknown)}")
+    if not 0 <= gains["contact_torque_compensation"] < 1:
+        raise ValueError("contact_torque_compensation must lie in [0, 1)")
     # Inapplicable shared features remain explicitly disabled, rather than ignored.
     disabled = ("w_soft_constraint", "w_lambda", "impact_threshold", "impact_tau",
                 "teleop_neutral_position", "x_scale", "y_scale", "z_scale", "w_elbow",
@@ -103,12 +103,12 @@ def load_osc_parameters():
         raise ValueError("Wuji has no teleop, orientation, elbow, holonomic, or impact task")
     for name in ("EndEffectorRotW", "EndEffectorRotKp", "EndEffectorRotKd"):
         if np.any(matrix(gains[name], 3, name)):
-            raise ValueError("Wuji sphere actors do not track orientation")
+            raise ValueError("Wuji joint tracking does not use Cartesian orientation gains")
     for name in ("EndEffectorW", "EndEffectorKp", "EndEffectorKd", "LambdaEndEffectorW"):
         matrix(gains[name], 3, name)
-    for name in ("W_accel", "W_input_reg", "JointSpaceKp", "JointSpaceKd", "W_posture", "W_reposition"):
+    for name in ("W_accel", "W_input_reg", "JointSpaceKp", "JointSpaceKd", "W_posture", "W_reposition", "W_joint_torque"):
         diagonal(gains[name], 20, name)
-    positive = extra - {"force_tracking", "JointSpaceKp", "JointSpaceKd", "W_posture", "W_reposition"}
+    positive = extra - {"force_tracking", "JointSpaceKp", "JointSpaceKd", "W_posture", "W_reposition", "W_joint_torque", "non_tip_clearance", "contact_torque_compensation"}
     for name in positive | {"controller_frequency", "end_effector_acceleration", "mu"}:
         if not np.isfinite(gains[name]) or gains[name] <= 0:
             raise ValueError(f"{name} must be positive and finite")
@@ -121,7 +121,7 @@ def load_osc_parameters():
 def hand_configuration(hand):
     if hand not in ("right", "left"):
         raise ValueError("hand must be right or left")
-    config = json.loads((ROOT / "parameters" / f"{hand}_kinematics.json").read_text())
+    config = json.loads((ROOT / "calibration" / f"{hand}_kinematics.json").read_text())
     sim = load_sim_parameters()
     config["initial_q"] = sim["q_init_wuji"] if hand == "right" else sim["q_init_wuji_left"]
     cube = list(sim["q_init_objects"][0])

@@ -1,0 +1,91 @@
+Plan the next substantial executable stage using the geometry, end-effector limits, planning rules, and output contract established at the start of this context.
+
+The poses below are the CURRENT observed poses. They supersede previous observations and predicted endpoints. Previously returned subgoals are not evidence that those poses were reached.
+
+## Updated state
+
+Configured object count: {num_objects}.
+
+Current object poses:
+{object current poses}
+
+Final object goals:
+{object final poses}
+
+Three end-effectors (fixed order fingertip_1, fingertip_2, fingertip_3):
+- Start mode: {reset to selected sample / start from current state}.
+- Current position and velocity, if applicable: {state}.
+- Previous selected sample: {sample or none}.
+
+Environment changes: {changes or none}.
+Previous command and observed outcome: {history or none}.
+Updated limits or physical parameters: {changes or none}.
+
+All unchanged geometry and limits remain in force.
+
+Already at goal: Ignore an object when its current position is within 0.02 m AND its orientation is within 0.1 rad of its final goal. Leave it untouched and set its intermediate goal to its current pose. Use Euclidean position distance and quaternion angular distance.
+
+## Select and extend the next stage
+
+Evaluate the useful manipulation available from the current arrangement before changing strategies or choosing a nearby subgoal.
+
+If the previous push worked and its continuation remains useful, prefer continuing that manipulation. Do not introduce another small subgoal merely because a new prompt has arrived.
+
+If the previous command produced little actual object motion, identify a plausible contact or geometric cause and adjust the approach or strategy. Do not assume that increasing commanded travel alone resolves ineffective contact.
+
+Compare direct continuation/progress with one purposeful alternative addressing a concrete difficulty. Keep the continuation to all final goals qualitative.
+
+For the selected candidate:
+1. Choose the sample and intended contact.
+2. Estimate approach time and the remaining useful pushing time.
+3. Extend the manipulation until a meaningful enabling/final arrangement, a concrete restriction, a necessary strategy change, or the execution horizon is reached.
+4. Derive all object subgoals from the predicted endpoint of that extended trajectory.
+
+Do not choose a tiny subgoal first and then pad the trajectory to five seconds.
+
+Before accepting the endpoint, test whether the same sample and contact sequence permit substantially more useful progress within the remaining time. If they do, extend the motion. Do not stop at an arbitrary displacement, add unnecessary holds, or select artificially low velocities to make a short motion occupy the horizon.
+
+A small stage is justified only by a specific nearby event requiring it. Preserve access to subsequent pushes and avoid overshooting a useful arrangement merely to increase travel.
+
+## Trajectory and checks
+
+Return a best-effort trajectory reference. A dynamics rollout or exhaustive collision proof is not required.
+
+Use exactly 20 explicit spline knots:
+- knot_dt = 0.25.
+- t_k = k × 0.25, k = 0, ..., 19.
+- Each knot has `t` and nine-value `position` only; no velocity field.
+- MuJoCo MPC-style cubic Hermite interpolation: zero velocity at the first and last knot; at interior knot k, velocity = (position[k+1] − position[k−1]) / 0.5.
+- The path passes through every knot and can bulge slightly past a knot where the direction changes; keep a margin from bounds, obstacles, and objects.
+- Between knots, speed can reach 1.5 × |position[k+1] − position[k]| / 0.25 per component; keep each knot-to-knot step at most 0.02 m per component.
+- Motion comes to rest only at the final knot; repeat a position on consecutive knots to slow down or wait.
+- Hold the last knot from 4.75 through 5.00 s.
+
+Check the serialized numbers, all supplied workspace and velocity limits, and the whole interpolated spline, not only the knots, using each finger's individual workspace. Apply the established start-clearance rule for newly selected reset samples.
+
+Assess the intended first contact, full-sphere clearance, anticipated object contacts, intermediate-pose nonoverlap, and accessibility of the next required push. Preserve model-origin coordinates and normalized quaternions.
+
+Confirm that an earlier endpoint or stationary padding is justified by a specific event or restriction. Otherwise extend the useful motion before returning.
+
+Do not claim dynamic validation unless performed. Lack of rollout tools or uncertainty in predicted contact motion is not a reason to return failure.
+
+## Output
+
+Every selected sample, including an unused finger's sample, MUST satisfy that finger's supplied lower/upper XYZ bounds. These sample bounds include the 0.003 m inward sample margin: +/-0.077 m in x/y for finger 1, +/-0.057 m in x/y for fingers 2/3, and [-0.007, +0.047] m in z from its reference initial position. Check all nine coordinates, all knot positions, and the interpolated spline between knots before returning.
+
+Return one intermediate subgoal for EVERY configured object, including objects to leave untouched.
+
+Return `first_stage_trajectory.json` containing:
+- `knot_dt`: 0.25.
+- `knots`: exactly 20 explicit records with `t` and nine-value `position` (no `velocity`).
+
+Then return exactly these {response line count} lines:
+
+{subgoal output format}
+
+The flattened three samples must match all nine coordinates of the first knot position. The subgoals must match the estimated outcome of this trajectory.
+
+No planning narrative. If file creation is unavailable, return one JSON code block followed by the {response line count} lines.
+
+
+Pivot task: reach final WXYZ [0,1,0,0] at center [0,0,0.052]. Tip the cube over its ground edges; tilted intermediate orientations are allowed. For rotation matrix R, a ground-supported center has z = 0.05*(abs(R[2,0])+abs(R[2,1])+abs(R[2,2]))+0.002 m. Do not hold z=0.052 through the tip: the center must rise over each edge. The original top corners become ground supports. Preserve labeled orientation despite cube symmetry.

@@ -490,6 +490,9 @@ int DoMain(int argc, char* argv[]) {
   auto controller = builder.AddSystem<systems::SamplingC3Controller>(
       plant_lcs, &plant_lcs_context, *plant_lcs_autodiff,
       plant_lcs_context_ad.get(), contact_pairs, controller_params);
+  // The OSC (sim) or Franka driver (hardware) compensates the arm's gravity;
+  // do not also send the LCS end effector's weight as a force target.
+  controller->set_remove_actor_gravity_from_force_target(true);
 
   // Systems for publishing the current and best planned trajectories.
   auto actor_trajectory_sender_curr_plan = builder.AddSystem(

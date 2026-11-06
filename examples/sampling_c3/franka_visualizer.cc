@@ -101,11 +101,16 @@ int do_main(int argc, char* argv[]) {
   // Build the visualizer plant.
   MultibodyPlant<double> plant(0.0);
   const bool is_3d_printer_demo = FLAGS_demo_name == "3d_printer";
+  const bool is_block_ramp_demo = FLAGS_demo_name == "block_ramp";
   ModelInstanceIndex franka_index = AddFrankaToPlant(
       &plant, &scene_graph, true, true,
-      sampling_c3_options.include_walls && !is_3d_printer_demo);
+      sampling_c3_options.include_walls && !is_3d_printer_demo &&
+          !is_block_ramp_demo);
   if (is_3d_printer_demo) {
     Add3DPrinterRampToFrankaPlant(&plant, &scene_graph);
+  }
+  if (is_block_ramp_demo) {
+    AddBlockRampToFrankaPlant(&plant, &scene_graph);
   }
   if (FLAGS_demo_name == "T_in_hole") {
     AddTInHoleToFrankaPlant(&plant, &scene_graph);

@@ -28,7 +28,11 @@ except ImportError as exc:
         "Install it with `pip install Pillow`."
     ) from exc
 
-import query_LLM as base
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "systems" / "llm"))
+import query_LLM as base  # noqa: E402
 
 
 OBJECT_COLORS = [

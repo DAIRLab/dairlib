@@ -1,0 +1,4 @@
+# XY offset along the segment's perpendicular bisector, opposite the cube.
+outward_distance: 0.075
+tolerance: 0.003
+settled_velocity: 0.02

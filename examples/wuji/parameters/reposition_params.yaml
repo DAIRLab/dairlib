@@ -11,7 +11,7 @@
 traj_type: 3
 
 ### Parameters used for multiple repositioning trajectory types.
-speed: 0.04    # m/s
+speed: 0.30  # rad/s for joint-space reposition prediction
 
 # Thresholds for switching to straight line trajectories.
 use_straight_line_traj_under_spline: 0.01             # xyz meters for spline

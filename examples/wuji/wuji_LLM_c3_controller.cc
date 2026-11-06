@@ -1,186 +1,526 @@
-#include <chrono>
-#include <iostream>
-#include <thread>
-
 #include <gflags/gflags.h>
 
-#include "dairlib/lcmt_c3_state.hpp"
 #include "dairlib/lcmt_radio_out.hpp"
-#include "examples/sampling_c3/parameter_headers/lcm_channels.h"
-#include "examples/wuji/wuji_planner.h"
+#include "examples/wuji/wuji_utils.h"
+#include "examples/wuji/wuji_reduced_model.h"
+#include "lcm/lcm_trajectory.h"
+#include "systems/framework/lcm_driven_loop.h"
+#include "systems/robot_lcm_systems.h"
 
-#include "drake/common/yaml/yaml_io.h"
-#include "drake/geometry/shape_specification.h"
+#include "drake/common/trajectories/piecewise_polynomial.h"
 #include "drake/lcm/drake_lcm.h"
-#include "drake/multibody/plant/multibody_plant.h"
-#include "drake/multibody/tree/prismatic_joint.h"
+#include "drake/multibody/parsing/parser.h"
 #include "drake/systems/framework/diagram_builder.h"
+#include "drake/systems/lcm/lcm_publisher_system.h"
+#include "drake/systems/lcm/lcm_subscriber_system.h"
+
+namespace dairlib::wuji {
+using drake::math::RigidTransformd;
+using drake::multibody::SpatialInertia;
+using drake::multibody::UnitInertia;
+constexpr int kActors = 5;
+WujiC3Controller::WujiC3Controller(const Settings& settings)
+    : params_(settings.controller) {
+  auto& params = params_;
+  auto& options = params.sampling_c3_options;
+  DRAKE_THROW_UNLESS(!options.warm_start && options.scale_lcs);
+  // Full articulated hand: the first twenty q/v entries are hardware joints.
+  options.end_effector_workspace_limits.clear();
+  drake::systems::DiagramBuilder<double> builder;
+  auto [plant, scene_graph] =
+      drake::multibody::AddMultibodyPlantSceneGraph(&builder, 0.0);
+  // The URDF collision meshes (convex hulls): C3 resolves the closest
+  // link/cube contacts on the true geometry.
+  const auto hand = AddHand(&plant, &scene_graph, settings.hand, "", false);
+  const auto cube = drake::multibody::Parser(&plant)
+                        .AddModels(params.object_models.at(0))
+                        .at(0);
+  const auto palm_contacts = AddLcsPalmContacts(&plant, &scene_graph, cube, settings);
+  pairs_ = HandCubeContactPairs(plant, hand, cube, settings.hand, palm_contacts);
+  // Selection is refreshed by GetNClosestContactPairs at every C3 solve and
+  // contact/cost query, independently for each finger (1 or 2 closest links)
+  // and the palm.
+  {
+    const auto& lists = options.resolve_contacts_to_lists;
+    DRAKE_THROW_UNLESS(lists.size() == 1 && lists[0].size() == 6);
+    for (int f = 0; f < 5; ++f)
+      DRAKE_THROW_UNLESS(lists[0][f] == lists[0][0] &&
+                         (lists[0][f] == 1 || lists[0][f] == 2));
+    DRAKE_THROW_UNLESS(lists[0][5] > 0);
+  }
+  plant.Finalize();
+  DRAKE_THROW_UNLESS(plant.num_positions() == 27 &&
+                     plant.num_velocities() == 26 &&
+                     plant.num_actuators() == 20);
+  plant_ad_ = drake::systems::System<double>::ToAutoDiffXd(plant);
+  diagram_ = builder.Build();
+  model_context_ = diagram_->CreateDefaultContext();
+  auto& pc = plant.GetMyMutableContextFromRoot(model_context_.get());
+  autodiff_context_ = plant_ad_->CreateDefaultContext();
+  controller_ = std::make_unique<dairlib::systems::LLMC3Controller>(
+      plant, &pc, *plant_ad_, autodiff_context_.get(), pairs_, params,
+      systems::LLMC3Controller::JointSpaceActor{20, 5});
+  context_ = controller_->CreateDefaultContext();
+}
+void WujiC3Controller::Update(const VectorXd& measured, const VectorXd& sample,
+                              const VectorXd& subgoal, const VectorXd& final,
+                              bool ready, double t, bool force_c3) {
+  auto& controller = *controller_;
+  auto* context = context_.get();
+  context->SetTime(t);
+  systems::TimestampedVector<double> state(measured);
+  state.set_timestamp(t);
+  lcmt_radio_out radio{};
+  radio.channel[12] = force_c3 ? 1 : 0;
+  controller.get_input_port_radio().FixValue(context, radio);
+  controller.get_input_port_lcs_state().FixValue(context, state);
+  controller.get_input_port_target().FixValue(context, subgoal);
+  controller.get_input_port_final_target().FixValue(context, final);
+  controller.get_input_port_sample().FixValue(context, sample);
+  controller.get_input_port_reposition_ready().FixValue(
+      context, VectorXd::Constant(1, ready));
+  auto discrete = controller.AllocateDiscreteVariables();
+  controller.CalcForcedDiscreteVariableUpdate(*context, discrete.get());
+  context->get_mutable_discrete_state().SetFrom(*discrete);
+}
+}  // namespace dairlib::wuji
+
+namespace dairlib::wuji {
+namespace {
+lcmt_c3_state StateMessage(const VectorXd& value, double time,
+                           std::vector<std::string> names = {}) {
+  lcmt_c3_state message{};
+  message.utime = std::llround(time * 1e6);
+  message.num_states = value.size();
+  message.state.assign(value.data(), value.data() + value.size());
+  if (names.empty())
+    for (int i = 0; i < value.size(); ++i)
+      names.push_back("x_" + std::to_string(i));
+  message.state_names = std::move(names);
+  return message;
+}
+VectorXd Read(const lcmt_c3_state& message, int size) {
+  DRAKE_THROW_UNLESS(message.num_states == size &&
+                     message.state.size() == static_cast<size_t>(size));
+  VectorXd value = Eigen::Map<const Eigen::VectorXf>(message.state.data(), size)
+                       .cast<double>();
+  DRAKE_THROW_UNLESS(value.allFinite());
+  return value;
+}
+double CubeYawError(const Eigen::Vector4d& goal,
+                    const Eigen::Vector4d& measured) {
+  const auto yaw = [](const Eigen::Vector4d& orientation) {
+    const Eigen::Vector4d q = orientation.normalized();
+    return std::atan2(2 * (q[0] * q[3] + q[1] * q[2]),
+                      1 - 2 * (q[2] * q[2] + q[3] * q[3]));
+  };
+  return std::abs(std::remainder(yaw(goal) - yaw(measured), 2 * M_PI));
+}
+bool ValidReducedSubgoal(const lcmt_c3_state& message, const Settings& settings,
+                         const VectorXd& measured, double max_angle,
+                         const VectorXd& lower, const VectorXd& upper) {
+  if (message.num_states != 53 || message.state.size() != 53 ||
+      message.utime < 0)
+    return false;
+  const VectorXd value =
+      Eigen::Map<const Eigen::VectorXf>(message.state.data(), 53)
+          .cast<double>();
+  // The query checks its proposal against an earlier measured pose. Allow a
+  // half degree of passive settling between that check and LCM receipt.
+  constexpr double kReceiptAngleTolerance = M_PI / 360.;
+  if (!value.allFinite() || (value.head(20) - lower).minCoeff() < -1e-6 ||
+      (upper - value.head(20)).minCoeff() < -1e-6 ||
+      std::abs(value.segment<4>(20).norm() - 1) > .001 ||
+      value.segment<2>(21).norm() > .01 ||
+      std::abs(value[26] - (settings.geometry.palm_top + kCubeSize / 2)) > .001 ||
+      QuaternionError(value.segment<4>(20), measured.segment<4>(20)) >
+          max_angle + kReceiptAngleTolerance)
+    return false;
+  const auto& polygon = settings.geometry.palm_support_polygon;
+  for (size_t i = 0; i < polygon.size(); ++i) {
+    const Eigen::Vector2d edge = polygon[(i + 1) % polygon.size()] - polygon[i];
+    const Eigen::Vector2d offset = value.segment<2>(24) - polygon[i];
+    if ((edge.x() * offset.y() - edge.y() * offset.x()) / edge.norm() < .005)
+      return false;
+  }
+  return true;
+}
+}  // namespace
+
+WujiC3System::WujiC3System(const Settings& settings, bool continuous,
+                           double yaw, bool reduced, bool llm_subgoals,
+                           bool roll_mode, double goal_roll)
+    : settings_(settings),
+      continuous_c3_(continuous),
+      goal_yaw_(yaw),
+      reduced_model_(reduced),
+      llm_subgoals_(llm_subgoals),
+      roll_mode_(roll_mode),
+      goal_roll_(goal_roll) {
+  DRAKE_THROW_UNLESS(!llm_subgoals_ || (reduced_model_ && continuous_c3_));
+  if (llm_subgoals_) {
+    const auto llm = Load<ReducedLlmParams>(settings.reduced_llm_params_file);
+    DRAKE_THROW_UNLESS(
+        llm.stage_duration > 0 && llm.orientation_success_threshold > 0 &&
+        llm.max_subgoal_yaw_degrees > 0 && llm.max_subgoal_yaw_degrees <= 180);
+    llm_stage_duration_ = llm.stage_duration;
+    llm_success_threshold_ = llm.orientation_success_threshold;
+    llm_max_subgoal_angle_ = llm.max_subgoal_yaw_degrees * M_PI / 180.;
+  }
+  if (reduced_model_)
+    reduced_planner_ = std::make_shared<WujiReducedModel>(
+        settings, Load<ReducedOptions>(settings.reduced_c3_options_file));
+  else
+    planner_ = std::make_unique<WujiC3Controller>(settings);
+  set_name("wuji_c3");
+  DeclareVectorInputPort("lcs_state", systems::TimestampedVector<double>(53));
+  for (const std::string name : {"sample", "subgoal", "reposition_ready"})
+    DeclareAbstractInputPort(name, drake::Value<lcmt_c3_state>{});
+  Output initial;
+  initial.goal.head(20) = settings.initial_q;
+  initial.goal.segment<4>(20) =
+      settings.controller.goal_params.fixed_target_orientations.at(0);
+  initial.goal.segment<3>(24) =
+      settings.controller.goal_params.fixed_target_positions.at(0);
+  if (settings.hand == "left") initial.goal[24] *= -1;
+  initial.target = initial.final = StateMessage(initial.goal, 0);
+  output_state_ = DeclareAbstractState(drake::Value<Output>(initial));
+  DeclareForcedUnrestrictedUpdateEvent(&WujiC3System::Update);
+  for (int i = 0; i < kNumTrajectories; ++i)
+    DeclareAbstractOutputPort(
+        "trajectory_" + std::to_string(i),
+        [] {
+          return drake::AbstractValue::Make(lcmt_timestamped_saved_traj{});
+        },
+        [this, i](const Context& c, drake::AbstractValue* value) {
+          value->get_mutable_value<lcmt_timestamped_saved_traj>() =
+              c.get_abstract_state<Output>(output_state_).trajectories[i];
+        });
+  DeclareAbstractOutputPort(
+      "debug",
+      [] { return drake::AbstractValue::Make(lcmt_sampling_c3_debug{}); },
+      [this](const Context& c, drake::AbstractValue* value) {
+        value->get_mutable_value<lcmt_sampling_c3_debug>() =
+            c.get_abstract_state<Output>(output_state_).debug;
+      });
+  for (int i = 0; i < 3; ++i)
+    DeclareAbstractOutputPort(
+        "state_" + std::to_string(i),
+        [] { return drake::AbstractValue::Make(lcmt_c3_state{}); },
+        [this, i](const Context& c, drake::AbstractValue* value) {
+          const auto& cached = c.get_abstract_state<Output>(output_state_);
+          value->get_mutable_value<lcmt_c3_state>() =
+              i == 0 ? cached.actual : (i == 1 ? cached.target : cached.final);
+        });
+}
+drake::systems::EventStatus WujiC3System::Update(
+    const Context& context, drake::systems::State<double>* state) const {
+  const auto* input = EvalVectorInput<systems::TimestampedVector>(context, 0);
+  const double t = input->get_timestamp();
+  const auto& old = context.get_abstract_state<Output>(output_state_);
+  const double period =
+      reduced_model_
+          ? reduced_planner_->options().dt
+          : settings_.controller.sampling_c3_options.planning_dt_pose;
+  if (t >= old.stamp && old.stamp >= 0 && t - old.stamp < period - 1e-9)
+    return drake::systems::EventStatus::Succeeded();
+  auto& out = state->get_mutable_abstract_state<Output>(output_state_);
+  if (t < old.stamp) {
+    if (reduced_model_)
+      reduced_planner_ = std::make_shared<WujiReducedModel>(
+          settings_, Load<ReducedOptions>(settings_.reduced_c3_options_file));
+    else
+      planner_ = std::make_unique<WujiC3Controller>(settings_);
+    out.stamp = -1;
+    out.accepted_subgoal_stamp = -1;
+    out.llm_active = false;
+  }
+  const VectorXd measured = input->get_data();
+  if (continuous_c3_ && out.stamp < 0) {
+    out.goal = measured;
+    if (roll_mode_) {
+      out.goal.segment<4>(20) = RollGoal(measured.segment<4>(20), goal_roll_);
+    } else {
+      out.goal.segment<4>(20) = YawGoal(measured.segment<4>(20), goal_yaw_);
+    }
+    out.goal.segment<3>(24) = settings_.initial_cube.tail<3>();
+    out.goal.tail(26).setZero();
+    out.hold_command = measured.head(20);
+    out.llm_target = out.goal;
+  }
+  const auto& sample_msg = get_input_port_sample().Eval<lcmt_c3_state>(context);
+  const auto& target_msg =
+      get_input_port_subgoal().Eval<lcmt_c3_state>(context);
+  const auto& ready_msg = get_input_port_ready().Eval<lcmt_c3_state>(context);
+  const VectorXd sample = !continuous_c3_ && sample_msg.num_states == 20
+                              ? Read(sample_msg, 20)
+                              : VectorXd::Zero(20);
+  VectorXd target = out.goal;
+  if (!continuous_c3_ && target_msg.num_states == 53)
+    target = Read(target_msg, 53);
+  const bool ready = ready_msg.num_states == 1 && Read(ready_msg, 1)[0] > .5 &&
+                     !sample.isZero(1e-8);
+  if (reduced_model_) {
+    const auto& options = reduced_planner_->options();
+    if (llm_subgoals_) {
+      bool accepted_this_update = false;
+      if (target_msg.utime > out.accepted_subgoal_stamp &&
+          ValidReducedSubgoal(target_msg, settings_, measured,
+                              llm_max_subgoal_angle_, reduced_planner_->lower(),
+                              reduced_planner_->upper())) {
+        out.llm_target = Read(target_msg, 53);
+        out.accepted_subgoal_stamp = target_msg.utime;
+        out.stage_start = t;
+        // Require at least two thirds of the requested yaw step, with the
+        // configured absolute tolerance as a cap. A small LLM stage must not
+        // start inside its own completion tolerance; larger stages can hand
+        // control back for replanning before contact stiction traps the loop.
+        out.stage_success_threshold = std::min(
+            llm_success_threshold_,
+            std::max(1e-4, CubeYawError(out.llm_target.segment<4>(20),
+                                      measured.segment<4>(20)) / 3));
+        out.llm_active = true;
+        accepted_this_update = true;
+      }
+      target = out.llm_target;
+      // Publish one active update even for an already reached subgoal. The
+      // query's stage coordinator needs the active-to-hold transition to ask
+      // for another proposal; skipping it silently deadlocks the query loop.
+      if (out.llm_active && !accepted_this_update &&
+          (t - out.stage_start >= llm_stage_duration_ - 1e-9 ||
+           CubeYawError(target.segment<4>(20), measured.segment<4>(20)) <
+               out.stage_success_threshold))
+        out.llm_active = false;
+    }
+    const bool active = !llm_subgoals_ || out.llm_active;
+    const VectorXd command =
+        active ? reduced_planner_->Plan(measured.head(27), target.head(27))
+               : out.hold_command;
+    out.hold_command = command;
+    const auto packet = PositionCommandTrajectory(command, options.stiffness, t,
+                                                  options.dt * options.horizon);
+    for (const auto port : {kTracking, kActorPlan, kC3Execution})
+      out.trajectories[port] = packet;
+    out.debug.utime = std::llround(t * 1e6);
+    out.debug.is_c3_mode = active;
+    out.debug.llm_sample_is_valid = llm_subgoals_ && active;
+    out.debug.in_pose_tracking_mode = true;
+    out.debug.current_rot_error =
+        CubeYawError(target.segment<4>(20), measured.segment<4>(20));
+    out.debug.current_pos_error =
+        (target.segment<3>(24) - measured.segment<3>(24)).norm();
+    out.actual = StateMessage(measured, t);
+    out.target = StateMessage(target, t);
+    out.final = StateMessage(out.goal, t);
+    out.stamp = t;
+    return drake::systems::EventStatus::Succeeded();
+  }
+  planner_->Update(measured, sample, target, out.goal, ready, t,
+                   continuous_c3_);
+  auto& controller = planner_->controller();
+  const auto& c = planner_->context();
+  const std::array<const drake::systems::OutputPort<double>*, kNumTrajectories>
+      ports{&controller.get_output_port_traj_execute_actor(),
+            &controller.get_output_port_c3_solution_curr_plan_actor(),
+            &controller.get_output_port_c3_solution_curr_plan_object(),
+            &controller.get_output_port_c3_traj_execute_actor(),
+            &controller.get_output_port_repos_traj_execute_actor(),
+            &controller.get_output_port_dynamically_feasible_curr_plan_actor(),
+            &controller.get_output_port_dynamically_feasible_curr_plan_object(),
+            &controller.get_output_port_is_c3_mode()};
+  for (int i = 0; i < kNumTrajectories; ++i)
+    out.trajectories[i] = ports[i]->Eval<lcmt_timestamped_saved_traj>(c);
+  out.debug =
+      controller.get_output_port_debug().Eval<lcmt_sampling_c3_debug>(c);
+  out.actual = StateMessage(measured, t);
+  out.target = StateMessage(target, t);
+  out.final = StateMessage(out.goal, t);
+  out.stamp = t;
+  return drake::systems::EventStatus::Succeeded();
+}
+}  // namespace dairlib::wuji
+
+#ifndef DAIRLIB_WUJI_NO_MAIN
 
 DEFINE_string(hand, "right", "left or right hand");
 DEFINE_string(lcm_url, "udpm://239.255.76.67:7667?ttl=0", "LCM URL");
 DEFINE_int32(steps, 0,
-             "Run this many synthetic planning steps, then exit (0: live LCM)");
+             "Synthetic planner smoke-test steps (0: live LCM diagram)");
+DEFINE_bool(optuna_scenario, false,
+            "Continuous +90 degree C3 MPC, without LLM or repositioning");
+DEFINE_bool(reduced_model, false,
+            "Use sphere-contact, joint-position-actuated quasidynamic C3");
+DEFINE_bool(yaw_mpc, false, "Run continuous full-model yaw MPC without an LLM");
+DEFINE_double(yaw_degrees, -30., "Signed yaw goal for reduced C3");
+DEFINE_bool(roll_mpc, false, "Run continuous full-model roll MPC without an LLM");
+DEFINE_double(roll_degrees, -90., "Signed roll goal for full C3");
+DEFINE_bool(yaw_grasp, false,
+            "Start from the yaw grasp (calibration/<hand>_contact_spheres.json), "
+            "as --yaw_mpc, but with LLM samples/subgoals instead of continuous MPC");
+DEFINE_bool(llm_subgoals, false,
+            "Wait for LLM cube subgoals and retain the current grasp (requires "
+            "reduced_model)");
+DEFINE_string(c3_options_file, "",
+              "Override C3 options with a private trial YAML");
 
+namespace dairlib::wuji {
 namespace {
-using dairlib::lcmt_c3_state;
-using drake::math::RigidTransformd;
-using drake::multibody::SpatialInertia;
-using drake::multibody::UnitInertia;
-using Eigen::Vector3d;
-using Eigen::VectorXd;
-constexpr int kActors = 5;
-constexpr int kActorDofs = 15;
-constexpr int kStateSize = 43;
-
-VectorXd ReadState(const lcmt_c3_state& message, int size) {
-  if (message.num_states != size ||
-      message.state.size() != static_cast<size_t>(size)) {
-    throw std::runtime_error("Incorrect Wuji state message dimensions");
+int Synthetic(const Settings& settings) {
+  WujiC3Controller planner(settings);
+  HandModel model(settings);
+  VectorXd object = VectorXd::Zero(13);
+  object.head(7) = settings.initial_cube;
+  const VectorXd measured =
+      model.State(settings.initial_q, VectorXd::Zero(20), object);
+  VectorXd goal = measured;
+  goal.segment<4>(20) =
+      settings.controller.goal_params.fixed_target_orientations.at(0);
+  for (int i = 0; i < FLAGS_steps; ++i) {
+    planner.Update(measured, VectorXd::Zero(20), goal, goal, false, 1 + i * .05,
+                   true);
+    const auto& solution =
+        planner.controller()
+            .get_output_port_c3_solution_curr_plan()
+            .Eval<c3::systems::C3Output::C3Solution>(planner.context());
+    DRAKE_THROW_UNLESS(solution.x_sol_.rows() == 53 &&
+                       solution.u_sol_.rows() == 20);
+    DRAKE_THROW_UNLESS(solution.x_sol_.allFinite() &&
+                       solution.u_sol_.allFinite());
+    DRAKE_THROW_UNLESS(solution.u_sol_.cwiseAbs().maxCoeff() > 1e-7);
+    const auto& actor =
+        planner.controller()
+            .get_output_port_c3_solution_curr_plan_actor()
+            .Eval<lcmt_timestamped_saved_traj>(planner.context());
+    DRAKE_THROW_UNLESS(LcmTrajectory(actor.saved_traj)
+                           .GetTrajectory("joint_position_target")
+                           .datapoints.rows() == 40);
   }
-  VectorXd value = Eigen::Map<const Eigen::VectorXf>(message.state.data(), size)
-                       .cast<double>();
-  if (!value.allFinite()) throw std::runtime_error("Non-finite Wuji state");
-  return value;
-}
-
-void PublishState(drake::lcm::DrakeLcm* lcm, const std::string& channel,
-                  const VectorXd& state, int64_t utime) {
-  lcmt_c3_state msg{};
-  msg.utime = utime;
-  msg.num_states = state.size();
-  msg.state.assign(state.data(), state.data() + state.size());
-  msg.state_names.resize(state.size());
-  for (int i = 0; i < state.size(); ++i)
-    msg.state_names[i] = "x_" + std::to_string(i);
-  drake::lcm::Publish(lcm, channel, msg);
-}
-
-int Main(int argc, char** argv) {
-  gflags::ParseCommandLineFlags(&argc, &argv, true);
-  DRAKE_THROW_UNLESS(FLAGS_hand == "left" || FLAGS_hand == "right");
-  const dairlib::wuji::Settings settings(FLAGS_hand);
-  const auto& config = settings.geometry;
-  const auto& params = settings.controller;
-  const auto& channels = settings.channels;
-  dairlib::wuji::WujiPlanner planner(settings);
-  auto& controller = planner.controller();
-  const auto* context = &planner.context();
-  VectorXd measured = VectorXd::Zero(kStateSize);
-  for (int i = 0; i < kActors; ++i)
-    measured.segment<3>(3 * i) = config.initial_positions[i];
-  measured.segment<7>(15) = settings.initial_cube;
-  VectorXd final = measured;
-  final.segment<4>(15) = params.goal_params.fixed_target_orientations.at(0);
-  final.segment<3>(19) = params.goal_params.fixed_target_positions.at(0);
-  if (FLAGS_hand == "left") final[19] *= -1;
-  final.tail(21).setZero();
-  VectorXd subgoal = final, sample = VectorXd::Zero(kActorDofs);
-  bool have_state = FLAGS_steps > 0, ready = false;
-  bool have_sample = false;
-  int64_t state_time = 0, last_state_time = -1;
-  drake::lcm::DrakeLcm lcm(FLAGS_lcm_url);
-  drake::lcm::Subscribe<lcmt_c3_state>(&lcm, channels.lcs_state_channel,
-                                       [&](const auto& msg) {
-                                         measured = ReadState(msg, kStateSize);
-                                         state_time = msg.utime;
-                                         have_state = true;
-                                       });
-  drake::lcm::Subscribe<lcmt_c3_state>(&lcm, channels.LLM_sample,
-                                       [&](const auto& msg) {
-                                         sample = ReadState(msg, kActorDofs);
-                                         have_sample = !sample.isZero(1e-8);
-                                       });
-  drake::lcm::Subscribe<lcmt_c3_state>(
-      &lcm, channels.LLM_subgoal,
-      [&](const auto& msg) { subgoal = ReadState(msg, kStateSize); });
-  drake::lcm::Subscribe<lcmt_c3_state>(
-      &lcm, channels.reposition_ready_channel,
-      [&](const auto& msg) { ready = ReadState(msg, 1)[0] > 0.5; });
-  int steps = 0;
-  while (FLAGS_steps == 0 || steps < FLAGS_steps) {
-    if (FLAGS_steps == 0) {
-      lcm.HandleSubscriptions(10);
-      if (!have_state || state_time == last_state_time) continue;
-    } else {
-      state_time = static_cast<int64_t>((1 + steps * 0.05) * 1e6);
-    }
-    last_state_time = state_time;
-    const double t = state_time * 1e-6;
-    planner.Update(measured, sample, subgoal, final, ready && have_sample, t,
-                   FLAGS_steps > 0);
-    drake::lcm::Publish(
-        &lcm, channels.tracking_trajectory_actor_channel,
-        controller.get_output_port_traj_execute_actor()
-            .Eval<dairlib::lcmt_timestamped_saved_traj>(*context));
-    drake::lcm::Publish(&lcm, channels.sampling_c3_debug_channel,
-                        controller.get_output_port_debug()
-                            .Eval<dairlib::lcmt_sampling_c3_debug>(*context));
-    PublishState(&lcm, channels.c3_actual_state_channel, measured, state_time);
-    PublishState(&lcm, channels.c3_final_target_state_channel, final,
-                 state_time);
-    PublishState(&lcm, channels.c3_target_state_channel, subgoal, state_time);
-    const auto publish_trajectory =
-        [&](const std::string& channel,
-            const drake::systems::OutputPort<double>& port) {
-          if (!channel.empty()) {
-            drake::lcm::Publish(
-                &lcm, channel,
-                port.Eval<dairlib::lcmt_timestamped_saved_traj>(*context));
-          }
-        };
-    publish_trajectory(
-        channels.c3_actor_curr_plan_channel,
-        controller.get_output_port_c3_solution_curr_plan_actor());
-    publish_trajectory(
-        channels.c3_object_curr_plan_channel,
-        controller.get_output_port_c3_solution_curr_plan_object());
-    publish_trajectory(channels.c3_trajectory_exec_actor_channel,
-                       controller.get_output_port_c3_traj_execute_actor());
-    publish_trajectory(channels.repos_trajectory_exec_actor_channel,
-                       controller.get_output_port_repos_traj_execute_actor());
-    publish_trajectory(
-        channels.dynamically_feasible_curr_actor_plan_channel,
-        controller.get_output_port_dynamically_feasible_curr_plan_actor());
-    publish_trajectory(
-        channels.dynamically_feasible_curr_plan_channel,
-        controller.get_output_port_dynamically_feasible_curr_plan_object());
-    publish_trajectory(channels.is_c3_mode_channel,
-                       controller.get_output_port_is_c3_mode());
-    if (FLAGS_steps > 0) {
-      const auto& solution =
-          controller.get_output_port_c3_solution_curr_plan()
-              .Eval<c3::systems::C3Output::C3Solution>(*context);
-      DRAKE_THROW_UNLESS(solution.x_sol_.rows() == kStateSize);
-      DRAKE_THROW_UNLESS(solution.u_sol_.rows() == kActorDofs);
-      DRAKE_THROW_UNLESS(solution.x_sol_.allFinite() &&
-                         solution.u_sol_.allFinite());
-      // Unsupported sphere actors need gravity-compensating input; a zero-input
-      // fallback is not a successful reduced-model solve.
-      DRAKE_THROW_UNLESS(solution.u_sol_.cwiseAbs().maxCoeff() > 0.05);
-      const auto& actor_plan =
-          controller.get_output_port_c3_solution_curr_plan_actor()
-              .Eval<dairlib::lcmt_timestamped_saved_traj>(*context);
-      DRAKE_THROW_UNLESS(dairlib::LcmTrajectory(actor_plan.saved_traj)
-                             .GetTrajectory("end_effector_position_target")
-                             .datapoints.rows() == 30);
-      controller.get_output_port_c3_solution_curr_plan_object()
-          .Eval<dairlib::lcmt_timestamped_saved_traj>(*context);
-      controller.get_output_port_dynamically_feasible_curr_plan_actor()
-          .Eval<dairlib::lcmt_timestamped_saved_traj>(*context);
-      controller.get_output_port_dynamically_feasible_curr_plan_object()
-          .Eval<dairlib::lcmt_timestamped_saved_traj>(*context);
-      controller.get_output_port_c3_traj_execute_actor()
-          .Eval<dairlib::lcmt_timestamped_saved_traj>(*context);
-      controller.get_output_port_repos_traj_execute_actor()
-          .Eval<dairlib::lcmt_timestamped_saved_traj>(*context);
-    }
-    ++steps;
-  }
-  std::cout << "Wuji " << FLAGS_hand << ": " << steps
-            << " planning steps; 5 actors, 43 states, "
-            << params.sampling_c3_options.num_contacts.value() << " contacts"
-            << std::endl;
+  std::cout << "Wuji " << settings.hand << ": " << FLAGS_steps
+            << " synthetic C3 solves" << std::endl;
   return 0;
 }
 }  // namespace
-int main(int argc, char** argv) { return Main(argc, argv); }
+
+int DoMain(int argc, char** argv) {
+  gflags::ParseCommandLineFlags(&argc, &argv, true);
+  const auto scenario =
+      FLAGS_optuna_scenario
+          ? Load<OptunaScenario>("examples/wuji/optuna_scenario.yaml")
+          : OptunaScenario{};
+  auto settings =
+      FLAGS_reduced_model ? ReducedSettings(FLAGS_hand)
+      : FLAGS_roll_mpc ? RollGraspSettings(FLAGS_hand)
+      : FLAGS_yaw_mpc || FLAGS_yaw_grasp ? YawGraspSettings(FLAGS_hand)
+      : FLAGS_optuna_scenario
+          ? OptunaSettings(FLAGS_hand, scenario, FLAGS_c3_options_file)
+          : Settings(FLAGS_hand);
+  DRAKE_THROW_UNLESS(!FLAGS_llm_subgoals || FLAGS_reduced_model);
+  double yaw_degrees = FLAGS_yaw_degrees;
+  if (gflags::GetCommandLineFlagInfoOrDie("yaw_degrees").is_default) {
+    if (FLAGS_llm_subgoals)
+      yaw_degrees = Load<ReducedLlmParams>(settings.reduced_llm_params_file)
+                        .goal_yaw_degrees;
+    if (FLAGS_hand == "left") yaw_degrees *= -1;
+  }
+  if (!FLAGS_optuna_scenario && !FLAGS_c3_options_file.empty())
+    settings.controller.sampling_c3_options =
+        Load<SamplingC3Options>(FLAGS_c3_options_file);
+  if (FLAGS_steps > 0) return Synthetic(settings);
+  Plant hand_plant(0), object_plant(0);
+  AddHand(&hand_plant, nullptr, settings.hand);
+  hand_plant.Finalize();
+  drake::multibody::Parser(&object_plant)
+      .AddModels(settings.sim.object_models.at(0));
+  object_plant.Finalize();
+  drake::lcm::DrakeLcm lcm(FLAGS_lcm_url);
+  drake::systems::DiagramBuilder<double> builder;
+  using drake::systems::lcm::LcmPublisherSystem;
+  using drake::systems::lcm::LcmSubscriberSystem;
+  const drake::systems::TriggerTypeSet forced{
+      drake::systems::TriggerType::kForced};
+  auto* hand_receiver =
+      builder.AddSystem<systems::RobotOutputReceiver>(hand_plant);
+  auto* cube_sub =
+      builder.AddSystem(LcmSubscriberSystem::Make<lcmt_object_state>(
+          settings.channels.object_state_channels.at(0), &lcm));
+  auto* cube_receiver =
+      builder.AddSystem<systems::ObjectStateReceiver>(object_plant);
+  auto* kinematics = builder.AddSystem<WujiKinematics>(settings);
+  auto* controller = builder.AddSystem<WujiC3System>(
+      settings,
+      FLAGS_optuna_scenario || FLAGS_reduced_model || FLAGS_yaw_mpc ||
+          FLAGS_roll_mpc,
+      (FLAGS_reduced_model || FLAGS_yaw_mpc) ? yaw_degrees * M_PI / 180.
+                                             : scenario.goal_yaw,
+      FLAGS_reduced_model, FLAGS_llm_subgoals, FLAGS_roll_mpc,
+      FLAGS_roll_degrees * M_PI / 180.);
+  builder.Connect(cube_sub->get_output_port(), cube_receiver->get_input_port());
+  builder.Connect(hand_receiver->get_output_port(),
+                  kinematics->get_input_port_hand_state());
+  builder.Connect(cube_receiver->get_output_port(),
+                  kinematics->get_input_port_object_state());
+  builder.Connect(kinematics->get_output_port_lcs_state(),
+                  controller->get_input_port_lcs_state());
+  for (const auto& [channel, port] : std::vector<
+           std::pair<std::string, const drake::systems::InputPort<double>*>>{
+           {settings.channels.LLM_sample, &controller->get_input_port_sample()},
+           {settings.channels.LLM_subgoal,
+            &controller->get_input_port_subgoal()},
+           {settings.channels.reposition_ready_channel,
+            &controller->get_input_port_ready()}}) {
+    auto* sub = builder.AddSystem(
+        LcmSubscriberSystem::Make<lcmt_c3_state>(channel, &lcm));
+    builder.Connect(sub->get_output_port(), *port);
+  }
+  const std::array<std::string, WujiC3System::kNumTrajectories>
+      trajectory_channels{
+          settings.channels.tracking_trajectory_actor_channel,
+          settings.channels.c3_actor_curr_plan_channel,
+          settings.channels.c3_object_curr_plan_channel,
+          settings.channels.c3_trajectory_exec_actor_channel,
+          settings.channels.repos_trajectory_exec_actor_channel,
+          settings.channels.dynamically_feasible_curr_actor_plan_channel,
+          settings.channels.dynamically_feasible_curr_plan_channel,
+          settings.channels.is_c3_mode_channel};
+  for (int i = 0; i < WujiC3System::kNumTrajectories; ++i) {
+    if (trajectory_channels[i].empty()) continue;
+    auto* pub =
+        builder.AddSystem(LcmPublisherSystem::Make<lcmt_timestamped_saved_traj>(
+            trajectory_channels[i], &lcm, forced));
+    builder.Connect(controller->get_output_port_trajectory(
+                        static_cast<WujiC3System::TrajectoryPort>(i)),
+                    pub->get_input_port());
+  }
+  auto* debug_pub =
+      builder.AddSystem(LcmPublisherSystem::Make<lcmt_sampling_c3_debug>(
+          settings.channels.sampling_c3_debug_channel, &lcm, forced));
+  builder.Connect(controller->get_output_port_debug(),
+                  debug_pub->get_input_port());
+  for (const auto& [channel, port] : std::vector<
+           std::pair<std::string, const drake::systems::OutputPort<double>*>>{
+           {settings.channels.c3_actual_state_channel,
+            &controller->get_output_port_actual()},
+           {settings.channels.c3_target_state_channel,
+            &controller->get_output_port_target()},
+           {settings.channels.c3_final_target_state_channel,
+            &controller->get_output_port_final()}}) {
+    auto* pub = builder.AddSystem(
+        LcmPublisherSystem::Make<lcmt_c3_state>(channel, &lcm, forced));
+    builder.Connect(*port, pub->get_input_port());
+  }
+  std::shared_ptr<drake::systems::Diagram<double>> diagram = builder.Build();
+  systems::LcmDrivenLoop<lcmt_robot_output> loop(
+      &lcm, diagram, hand_receiver, settings.channels.wuji_state_channel, true);
+  auto& cube_context = diagram->GetMutableSubsystemContext(
+      *cube_sub, &loop.get_diagram_mutable_context());
+  cube_receiver->InitializeSubscriberPositions(object_plant, cube_context);
+  auto& initial = cube_context.get_mutable_abstract_state<lcmt_object_state>(0);
+  initial.position.assign(settings.initial_cube.data(),
+                          settings.initial_cube.data() + 7);
+  loop.Simulate();
+  return 0;
+}
+}  // namespace dairlib::wuji
+
+int main(int argc, char** argv) { return dairlib::wuji::DoMain(argc, argv); }
+#endif

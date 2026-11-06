@@ -1,0 +1,76 @@
+diff --git a/core/c3.h b/core/c3.h
+--- a/core/c3.h
++++ b/core/c3.h
+@@ -204,6 +204,14 @@
+ 
+   int GetZSize() const { return n_z_; }
+ 
++  // Seed ADMM with a nominal contact trajectory in internal solver units.
++  // The caller can obtain a feasible seed by forward contact simulation.
++  void SetInitialProjection(const std::vector<Eigen::VectorXd>& trajectory) {
++    DRAKE_DEMAND(static_cast<int>(trajectory.size()) == N_);
++    for (const auto& z : trajectory) DRAKE_DEMAND(z.size() == n_z_);
++    initial_projection_ = trajectory;
++  }
++
+  protected:
+   /// @param lcs      Parameters defining the LCS.
+   /// @param costs    Cost matrices used in the optimization.
+@@ -403,6 +411,7 @@
+   double AnDn_ = 1.0;  // Scaling factor for lambdas
+   CostMatrices cost_matrices_;
+   std::vector<Eigen::VectorXd> x_desired_;
++  std::vector<Eigen::VectorXd> initial_projection_;
+   const C3Options options_;
+   double solve_time_ = 0;
+   bool h_is_zero_;
+diff --git a/core/c3.cc b/core/c3.cc
+--- a/core/c3.cc
++++ b/core/c3.cc
+@@ -314,6 +314,7 @@
+     delta_init.head(n_x_) = x0;
+   }
+   vector<VectorXd> delta(N_, delta_init);
++  if (!initial_projection_.empty()) delta = initial_projection_;
+   vector<VectorXd> w(N_, VectorXd::Zero(n_z_));
+   vector<MatrixXd> G = cost_matrices_.G;
+ 
+diff --git a/core/c3_plus.h b/core/c3_plus.h
+--- a/core/c3_plus.h
++++ b/core/c3_plus.h
+@@ -45,6 +45,35 @@
+          const C3Options& options);
+   ~C3Plus() override = default;
+ 
++  // Apply a coupled constraint to [x_k, lambda_k, u_k, eta_k, x_{k+1}]
++  // at every stage, including the terminal next state. This exposes the
++  // existing QP variables without changing the C3 projection algorithm.
++  void AddStageLinearConstraint(const Eigen::MatrixXd& A,
++                                const Eigen::VectorXd& lower,
++                                const Eigen::VectorXd& upper) {
++    DRAKE_DEMAND(A.cols() == n_z_ + n_x_);
++    DRAKE_DEMAND(A.rows() == lower.size() && A.rows() == upper.size());
++    for (int k = 0; k < N_; ++k) {
++      auto variables = z_.at(k);
++      variables.push_back(x_.at(k + 1));
++      user_constraints_.push_back(
++          prog_.AddLinearConstraint(A, lower, upper, variables));
++    }
++  }
++
++  // A position-actuated command is a rest angle. Penalize changes along
++  // the command sequence, anchoring its first entry to the previous commanded rest angle.
++  void AddInputDifferenceCost(const Eigen::MatrixXd& R,
++                              const Eigen::VectorXd& initial_input) {
++    DRAKE_DEMAND(R.rows() == n_u_ && R.cols() == n_u_);
++    prog_.AddQuadraticErrorCost(R, initial_input, u_.at(0));
++    Eigen::MatrixXd weight(2 * n_u_, 2 * n_u_);
++    weight << R, -R, -R, R;
++    for (int k = 1; k < N_; ++k)
++      prog_.AddQuadraticCost(2 * weight, Eigen::VectorXd::Zero(2 * n_u_),
++                            {u_.at(k), u_.at(k - 1)});
++  }
++
+   Eigen::VectorXd SolveSingleProjection(
+       const Eigen::MatrixXd& U, const Eigen::VectorXd& delta_c,
+       const Eigen::MatrixXd& E, const Eigen::MatrixXd& F,

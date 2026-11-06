@@ -1,4 +1,4 @@
-<robot
+<robot xmlns:drake="http://drake.mit.edu"
   name="wujihand2_1-right">
   <link
     name="r_mount">
@@ -708,4 +708,18 @@
     <parent link="r_wrist" />
     <child link="r_wrist_imu_frame" />
   </joint>
+  <!-- Two-axis MCP joints share wrist housings. These are the existing
+       mechanical self-collision exclusions, declared here instead of runtime
+       filtering. Every finger/cube CAD collision remains active. -->
+  <drake:collision_filter_group name="mcp_wrist_housing">
+    <drake:member link="r_wrist"/>
+  </drake:collision_filter_group>
+  <drake:collision_filter_group name="mcp_moving_housings">
+    <drake:member link="r_thumb_proximal_abd"/>
+    <drake:member link="r_index_finger_proximal_abd"/>
+    <drake:member link="r_middle_finger_proximal_abd"/>
+    <drake:member link="r_ring_finger_proximal_abd"/>
+    <drake:member link="r_pinky_proximal_abd"/>
+    <drake:ignored_collision_filter_group name="mcp_wrist_housing"/>
+  </drake:collision_filter_group>
 </robot>

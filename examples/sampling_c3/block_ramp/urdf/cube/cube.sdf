@@ -1,0 +1,160 @@
+<?xml version="1.0"?>
+<!-- 0.08 m, 0.1 kg cube for simulation and visualization. Friction 3/17 gives 0.2 against the ramp and block_ramp ground (3/13) and 0.3 against the mu=1 end effector, using Drake's 2*mu1*mu2/(mu1+mu2) rule. -->
+<sdf version="1.7" xmlns:drake="http://drake.mit.edu">
+  <model name="cube">
+    <link name="cube">
+      <inertial>
+        <pose>0 0 0 0 0 0</pose>
+        <mass>0.1</mass>
+        <inertia>
+          <ixx>0.000106667</ixx>
+          <iyy>0.000106667</iyy>
+          <izz>0.000106667</izz>
+          <ixy>0</ixy>
+          <ixz>0</ixz>
+          <iyz>0</iyz>
+        </inertia>
+      </inertial>
+      <visual name="cube_visual">
+        <geometry>
+          <mesh>
+            <uri>cube.obj</uri>
+          </mesh>
+        </geometry>
+        <material>
+          <diffuse>0.55 0.4 0.25 1</diffuse>
+        </material>
+      </visual>
+      <!-- Orientation markers (visual only): red on the +x face, green on
+           the +y face, so the 180 degree yaw goal is distinguishable. -->
+      <visual name="marker_x">
+        <pose>0.0405 0 0 0 0 0</pose>
+        <geometry><box><size>0.001 0.04 0.04</size></box></geometry>
+        <material><diffuse>0.9 0.1 0.1 1</diffuse></material>
+      </visual>
+      <visual name="marker_y">
+        <pose>0 0.0405 0 0 0 0</pose>
+        <geometry><box><size>0.04 0.001 0.04</size></box></geometry>
+        <material><diffuse>0.1 0.8 0.1 1</diffuse></material>
+      </visual>
+      <collision name="cube_collision">
+        <geometry>
+          <box>
+            <size>0.08 0.08 0.08</size>
+          </box>
+        </geometry>
+        <drake:proximity_properties>
+          <drake:mu_static>0.176471</drake:mu_static>
+          <drake:mu_dynamic>0.176471</drake:mu_dynamic>
+          <drake:point_contact_stiffness>1e7</drake:point_contact_stiffness>
+        </drake:proximity_properties>
+      </collision>
+      <!-- Corner spheres tangent to the three adjacent faces, so the cube rests
+           with its center 0.04 m above a supporting plane. -->
+      <collision name="corner_0">
+        <pose>-0.0380 -0.0380 -0.0380 0 0 0</pose>
+        <geometry>
+          <sphere>
+            <radius>0.002</radius>
+          </sphere>
+        </geometry>
+        <drake:proximity_properties>
+          <drake:mu_static>0.176471</drake:mu_static>
+          <drake:mu_dynamic>0.176471</drake:mu_dynamic>
+          <drake:point_contact_stiffness>1e7</drake:point_contact_stiffness>
+        </drake:proximity_properties>
+      </collision>
+      <collision name="corner_1">
+        <pose>0.0380 -0.0380 -0.0380 0 0 0</pose>
+        <geometry>
+          <sphere>
+            <radius>0.002</radius>
+          </sphere>
+        </geometry>
+        <drake:proximity_properties>
+          <drake:mu_static>0.176471</drake:mu_static>
+          <drake:mu_dynamic>0.176471</drake:mu_dynamic>
+          <drake:point_contact_stiffness>1e7</drake:point_contact_stiffness>
+        </drake:proximity_properties>
+      </collision>
+      <collision name="corner_2">
+        <pose>-0.0380 0.0380 -0.0380 0 0 0</pose>
+        <geometry>
+          <sphere>
+            <radius>0.002</radius>
+          </sphere>
+        </geometry>
+        <drake:proximity_properties>
+          <drake:mu_static>0.176471</drake:mu_static>
+          <drake:mu_dynamic>0.176471</drake:mu_dynamic>
+          <drake:point_contact_stiffness>1e7</drake:point_contact_stiffness>
+        </drake:proximity_properties>
+      </collision>
+      <collision name="corner_3">
+        <pose>0.0380 0.0380 -0.0380 0 0 0</pose>
+        <geometry>
+          <sphere>
+            <radius>0.002</radius>
+          </sphere>
+        </geometry>
+        <drake:proximity_properties>
+          <drake:mu_static>0.176471</drake:mu_static>
+          <drake:mu_dynamic>0.176471</drake:mu_dynamic>
+          <drake:point_contact_stiffness>1e7</drake:point_contact_stiffness>
+        </drake:proximity_properties>
+      </collision>
+      <collision name="corner_4">
+        <pose>-0.0380 -0.0380 0.0380 0 0 0</pose>
+        <geometry>
+          <sphere>
+            <radius>0.002</radius>
+          </sphere>
+        </geometry>
+        <drake:proximity_properties>
+          <drake:mu_static>0.176471</drake:mu_static>
+          <drake:mu_dynamic>0.176471</drake:mu_dynamic>
+          <drake:point_contact_stiffness>1e7</drake:point_contact_stiffness>
+        </drake:proximity_properties>
+      </collision>
+      <collision name="corner_5">
+        <pose>0.0380 -0.0380 0.0380 0 0 0</pose>
+        <geometry>
+          <sphere>
+            <radius>0.002</radius>
+          </sphere>
+        </geometry>
+        <drake:proximity_properties>
+          <drake:mu_static>0.176471</drake:mu_static>
+          <drake:mu_dynamic>0.176471</drake:mu_dynamic>
+          <drake:point_contact_stiffness>1e7</drake:point_contact_stiffness>
+        </drake:proximity_properties>
+      </collision>
+      <collision name="corner_6">
+        <pose>-0.0380 0.0380 0.0380 0 0 0</pose>
+        <geometry>
+          <sphere>
+            <radius>0.002</radius>
+          </sphere>
+        </geometry>
+        <drake:proximity_properties>
+          <drake:mu_static>0.176471</drake:mu_static>
+          <drake:mu_dynamic>0.176471</drake:mu_dynamic>
+          <drake:point_contact_stiffness>1e7</drake:point_contact_stiffness>
+        </drake:proximity_properties>
+      </collision>
+      <collision name="corner_7">
+        <pose>0.0380 0.0380 0.0380 0 0 0</pose>
+        <geometry>
+          <sphere>
+            <radius>0.002</radius>
+          </sphere>
+        </geometry>
+        <drake:proximity_properties>
+          <drake:mu_static>0.176471</drake:mu_static>
+          <drake:mu_dynamic>0.176471</drake:mu_dynamic>
+          <drake:point_contact_stiffness>1e7</drake:point_contact_stiffness>
+        </drake:proximity_properties>
+      </collision>
+    </link>
+  </model>
+</sdf>

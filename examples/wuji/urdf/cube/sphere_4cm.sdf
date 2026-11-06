@@ -1,0 +1,32 @@
+<?xml version="1.0"?>
+<!-- 4 cm sphere, same density as cube.sdf. The link is named "cube" so the
+     object-agnostic Wuji code (which looks the object body up by that name)
+     handles it unchanged. -->
+<sdf version="1.7">
+  <model name="sphere">
+    <link name="cube">
+      <inertial>
+        <mass>0.011468</mass>
+        <inertia>
+          <ixx>1.8349e-06</ixx>
+          <iyy>1.8349e-06</iyy>
+          <izz>1.8349e-06</izz>
+        </inertia>
+      </inertial>
+      <visual name="sphere">
+        <geometry><sphere><radius>0.02</radius></sphere></geometry>
+        <material><diffuse>0.2 0.5 0.9 1</diffuse></material>
+      </visual>
+      <!-- Orientation marker (yaw is otherwise invisible). -->
+      <visual name="marker">
+        <pose>0.016 0 0.008 0 0 0</pose>
+        <geometry><box><size>0.008 0.004 0.004</size></box></geometry>
+        <material><diffuse>0.9 0.2 0.2 1</diffuse></material>
+      </visual>
+      <collision name="sphere">
+        <geometry><sphere><radius>0.02</radius></sphere></geometry>
+        <surface><friction><ode><mu>0.8</mu><mu2>0.7</mu2></ode></friction></surface>
+      </collision>
+    </link>
+  </model>
+</sdf>

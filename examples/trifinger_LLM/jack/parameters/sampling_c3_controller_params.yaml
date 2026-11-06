@@ -1,0 +1,24 @@
+sampling_c3_options_file: examples/trifinger_LLM/jack/parameters/sampling_c3plus_options.yaml
+reposition_params_file: examples/trifinger_LLM/jack/parameters/reposition_params.yaml
+progress_params_file: examples/trifinger_LLM/jack/parameters/progress_params_c3plus.yaml
+sampling_params_file: examples/trifinger_LLM/jack/parameters/sampling_params.yaml
+goal_params_file: examples/trifinger_LLM/jack/parameters/goal_params.yaml
+
+sim_params_file: examples/trifinger_LLM/jack/parameters/sim_params.yaml
+vis_params_file: examples/trifinger_LLM/jack/parameters/vis_params.yaml
+osc_params_file: examples/trifinger_LLM/jack/parameters/osc_params.yaml
+osqp_settings_file: examples/trifinger_LLM/parameters/trifinger_osqp_settings.yaml
+osc_qp_settings_file: examples/trifinger_LLM/parameters/trifinger_osc_qp_settings.yaml
+franka_driver_channels_file: ''
+lcm_channels_hardware_file: examples/trifinger_LLM/jack/parameters/lcm_channels_simulation.yaml
+lcm_channels_simulation_file: examples/trifinger_LLM/jack/parameters/lcm_channels_simulation.yaml
+
+# sampling_c3's jacktoy C3 model (jack_control.sdf) at 2/3 size, with 2x the simulated jack's mass and inertia: jack.sdf geometry plus capsule-end spheres for
+# ground contact, with heavier links. capsule_1's origin is the jack's origin.
+object_models: [examples/trifinger_LLM/urdf/jack_for_lcs.sdf]
+
+base_names: [capsule_1]
+
+include_end_effector_orientation: false
+
+control_loop_delay_ms: 0

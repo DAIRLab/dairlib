@@ -7,7 +7,7 @@ object_state_channels: [WUJI_CUBE_STATE]         # lcmt_object_state (cube pose7
 franka_input_channel: WUJI_INPUT   # lcmt_robot_input (20 joint torques)
 
 osc_channel: WUJI_INPUT                         # lcmt_robot_input (20 joint torques)
-osc_debug_channel: WUJI_OSC_DEBUG             # lcmt_osc_output (five position tasks and joint posture tracking)
+osc_debug_channel: WUJI_OSC_DEBUG             # lcmt_osc_output (five four-joint tracking tasks)
 
 c3_actor_curr_plan_channel: WUJI_C3_ACTOR_PLAN
 c3_object_curr_plan_channel: WUJI_C3_OBJECT_PLAN
@@ -53,6 +53,9 @@ LLM_ee_trajectory: WUJI_LLM_EE_TRAJECTORY            # lcmt_saved_traj
 # Wuji additions to the shared SamplingC3LcmChannels schema.
 wuji_state_channel: WUJI_STATE       # lcmt_robot_output, hand state
 wuji_input_channel: WUJI_INPUT       # lcmt_robot_input, twenty joint torques
-lcs_state_channel: WUJI_LCS_STATE    # lcmt_c3_state, reduced state (43)
+lcs_state_channel: WUJI_LCS_STATE    # lcmt_c3_state, full joint state (53)
 reposition_ready_channel: WUJI_REPOSITION_READY  # lcmt_c3_state, one boolean
-fingertip_contact_forces_channel: WUJI_FINGERTIP_CONTACT_FORCES # lcmt_c3_state, cube/palm reactions on fingertips
+finger_contact_forces_channel: WUJI_FINGER_CONTACT_FORCES # lcmt_c3_state, summed cube reactions per finger (15)
+osc_status_channel: WUJI_OSC_STATUS  # lcmt_c3_state, cumulative OSC failures and rejected references
+
+joint_contact_torques_channel: WUJI_JOINT_CONTACT_TORQUES # lcmt_c3_state, generalized contact reactions (20)

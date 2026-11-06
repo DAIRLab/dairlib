@@ -1,0 +1,124 @@
+group "simulations" {
+    cmd "trifinger_sim" {
+        exec = "bazel-bin/examples/trifinger_LLM/trifinger_sim --task=anything";
+        host = "localhost";
+    }
+}
+
+group "operator" {
+    cmd "visualizer" {
+        exec = "bazel-bin/examples/trifinger_LLM/trifinger_visualizer --task=anything";
+        host = "localhost";
+    }
+    cmd "object_rewrite" {
+        exec = "python3 examples/trifinger_LLM/anything/object_rewrite.py";
+        host = "localhost";
+    }
+    cmd "drake-director" {
+        exec = "bazel-bin/director/drake-director";
+        host = "localhost";
+    }
+    cmd "query_LLM_pd" {
+        exec = "python3 examples/trifinger_LLM/query_LLM_pd.py --task=anything";
+        host = "localhost";
+    }
+    cmd "query_LLM_pd_spline" {
+        exec = "python3 examples/trifinger_LLM/query_LLM_pd.py --task=anything --spline";
+        host = "localhost";
+    }
+}
+
+group "controllers" {
+    cmd "trifinger_osc" {
+        exec = "bazel-bin/examples/trifinger_LLM/trifinger_osc_controller --task=anything --force_tracking=false";
+        host = "localhost";
+    }
+    cmd "LLM_pd" {
+        exec = "bazel-bin/examples/trifinger_LLM/trifinger_LLM_pd_controller --task=anything";
+        host = "localhost";
+    }
+    cmd "LLM_pd_spline" {
+        exec = "bazel-bin/examples/trifinger_LLM/trifinger_LLM_pd_controller --task=anything --spline";
+        host = "localhost";
+    }
+}
+
+group "debug" {
+    cmd "lcm-spy" {
+        exec = "bazel-bin/lcmtypes/dair-lcm-spy";
+        host = "localhost";
+    }
+}
+
+script "init_experiment" {
+    stop cmd "LLM_pd_spline";
+    stop cmd "query_LLM_pd_spline";
+    stop cmd "query_LLM_pd";
+    stop cmd "trifinger_sim";
+    stop cmd "trifinger_osc";
+    stop cmd "LLM_pd";
+    wait ms 1000;
+    start cmd "object_rewrite";
+    wait ms 3000;
+    restart cmd "visualizer";
+    start cmd "trifinger_sim";
+    wait ms 1000;
+    start cmd "trifinger_osc";
+    start cmd "LLM_pd";
+}
+
+script "init_experiment_spline" {
+    stop cmd "LLM_pd";
+    stop cmd "query_LLM_pd";
+    stop cmd "query_LLM_pd_spline";
+    stop cmd "trifinger_sim";
+    stop cmd "trifinger_osc";
+    stop cmd "LLM_pd_spline";
+    wait ms 1000;
+    start cmd "object_rewrite";
+    wait ms 3000;
+    restart cmd "visualizer";
+    start cmd "trifinger_sim";
+    wait ms 1000;
+    start cmd "trifinger_osc";
+    start cmd "LLM_pd_spline";
+}
+
+script "start_experiment_no_logs" {
+    stop cmd "LLM_pd_spline";
+    stop cmd "query_LLM_pd_spline";
+    stop cmd "query_LLM_pd";
+    wait ms 1000;
+    start cmd "object_rewrite";
+    wait ms 3000;
+    restart cmd "visualizer";
+    restart cmd "trifinger_sim";
+    restart cmd "trifinger_osc";
+    wait ms 50;
+    restart cmd "LLM_pd";
+    restart cmd "query_LLM_pd";
+}
+
+script "start_experiment_no_logs_spline" {
+    stop cmd "LLM_pd";
+    stop cmd "query_LLM_pd";
+    stop cmd "query_LLM_pd_spline";
+    wait ms 1000;
+    start cmd "object_rewrite";
+    wait ms 3000;
+    restart cmd "visualizer";
+    restart cmd "trifinger_sim";
+    restart cmd "trifinger_osc";
+    wait ms 50;
+    restart cmd "LLM_pd_spline";
+    restart cmd "query_LLM_pd_spline";
+}
+
+script "end_experiment" {
+    stop cmd "LLM_pd";
+    stop cmd "LLM_pd_spline";
+    stop cmd "trifinger_osc";
+    stop cmd "trifinger_sim";
+    stop cmd "query_LLM_pd";
+    stop cmd "query_LLM_pd_spline";
+}

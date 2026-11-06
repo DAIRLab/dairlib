@@ -27,7 +27,7 @@ group "operator" {
         host = "localhost";
     }
     cmd "query_LLM" {
-        exec = "python3 examples/sampling_c3/query_LLM.py --demo-name=3d_printer --prompt-type=3d_printer";
+        exec = "python3 systems/llm/query_LLM.py --demo-name=3d_printer --prompt-type=3d_printer";
         host = "localhost";
     }
     cmd "query_LLM_vision" {

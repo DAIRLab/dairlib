@@ -1,0 +1,76 @@
+Plan the next five-second reference for the same manipulation problem. Apply the initial message's general planning rules and exact output contract. Use the attached geometry and current observations below. Reconstruct the configuration from observed state; do not assume the preceding subgoal was achieved.
+
+## Current inputs
+
+Object 0: {object 0}
+- Current orientation [w, x, y, z]: {object 0 orientation}
+- Current position [x, y, z]: {object 0 position}
+- Final orientation [w, x, y, z]: {object 0 final orientation goal}
+- Final position [x, y, z]: {object 0 final position goal}
+- Allowed object motions and support requirements: {constraints}
+- Goal tolerances: {tolerances and other completion conditions, or unspecified}
+
+Fixed objects:
+- Geometry, model scale, orientation [w, x, y, z], and position [x, y, z] for each fixed object: {fixed objects and poses}
+
+End-effector:
+- Sphere radius: 0.02 m.
+- CENTER bounds throughout execution:
+  - 0.085 <= x <= 0.74.
+  - -0.447 <= y <= 0.447.
+  - 0.29 <= sqrt(x*x + y*y) <= 0.74.
+- Vertical constraint: {fixed center height z, or permitted z range}.
+- Componentwise velocity limits [vx_max, vy_max, vz_max]: {velocity limits}.
+- Additional joint, acceleration, or actuator limits: {limits or explicitly none}.
+- Current position and velocity: {current state, or unavailable for reset mode}.
+- Start mode: {reset to selected sample / start from supplied current state}.
+- Reset clearance: center-to-surface distance at least 0.03 m from objects and obstacles, unless explicitly overridden.
+- knot_dt = 0.25 s; exactly 20 position knots at t = 0, 0.25, ..., 4.75 s, then hold the final knot through t = 5.00 s.
+
+Environment and execution:
+- Table geometry and pose: {table geometry and pose}.
+- Other obstacles: {geometry and poses, or none}.
+- Physical parameters and available geometry/dynamics tools: {details, or none}.
+- Controller behavior, gains, force limits, and stop behavior: {details, or unknown}.
+- Pose, geometry, and tracking error bounds: {bounds, or unknown}.
+- Force/torque, contact status, object velocity, and tracking measurements: {values, or unavailable}.
+- Previous references, object subgoals, and OBSERVED outcomes: {history, or none}.
+
+## Decisions for this reference
+
+1. Identify the next useful change in object configuration and a contact motion capable of producing it. Use full geometry and current contacts to reason beyond immediate pose-error reduction.
+
+2. Compare the last command with observed object response. Determine whether weak progress is better explained by insufficient contact travel, missed contact, poor leverage, or obstruction. Do not automatically respond with a smaller push. Successful comparable motion supports a longer or faster useful action; evidence of obstruction requires changing the action rather than driving harder into it.
+
+3. Construct a substantial candidate using the available time and motion limits. Check the consequences of nominal motion, reduced object response, and the most relevant plausible rotation/slip/tracking deviations. Use evidence to select the extent; do not impose a universal tiny travel allowance or carry forward an exploratory limit after its purpose is resolved.
+
+4. Localize reductions in speed and travel to concrete restrictions. Prefer a better contact, direction, or path when that enables more useful progress. Continue a productive motion until its useful endpoint, the time budget, or a consequential unresolved outcome limits it. A contact change alone does not require another planning call.
+
+5. For any near-zero-motion reference or long hold, identify the concrete reason a larger useful action is unsupported. If no such reason exists, revise the reference to perform more useful work. If response uncertainty is the reason, choose a feasible action that can produce progress or distinguish the relevant possibilities, rather than another uninformative micro-motion.
+
+6. Check execution without imagined guards: if the object responds less than expected, consider loading, collision, support, and remaining corrective access. Choose a bounded endpoint and unload only when warranted. Preserve current-state continuity or reset clearance, geometry/workspace constraints along the whole interpolated spline, and supplied motion limits.
+
+7. Estimate the object endpoint from the chosen contact motion and observed response. Do not infer success from the preceding command.
+
+8. The controller will reposition the end-effector to the selected sample point, and then attempt to track the outputted trajectory
+
+## Output contract
+
+Return a JSON file named first_stage_trajectory.json containing:
+- "knot_dt": 0.25.
+- "knots": exactly 20 records at t = 0, 0.25, ..., 4.75 s.
+- Each record contains "t" and "position": [x, y, z]. Do not supply velocities.
+- Every knot's z equals the fixed center height of the vertical constraint.
+
+The controller interpolates the knots with a cubic Hermite spline (MuJoCo MPC style). The velocity is zero at the first and last knot; for 0 < k < 19:
+velocity[k] = (position[k+1] - position[k-1]) / 0.5.
+
+The spline passes through every knot and is smooth between knots, but can bulge slightly past a knot where the direction changes; keep a margin from bounds and obstacles. Between knots, speed can reach 1.5 * |position[k+1] - position[k]| / 0.25 per component; keep that within the velocity limits. The motion comes to rest only at the final knot; repeat a position on several consecutive knots to slow down or wait. Hold position[19] through 5.00 s. Account for this terminal stop when constructing motion. Write all 20 knots explicitly; no ellipses or generators. Verify knot count, timestamps, finite values, bounds along the whole spline, and between-knot speeds.
+
+Then return exactly these three lines:
+
+sample location: [x, y]
+object 0 goal orientation: [w0, x0, y0, z0]
+object 0 goal position: [x0, y0, z0]
+
+The sample equals the first knot position's x/y in both start modes. Normalize the wxyz quaternion. The object pose is an endpoint estimate, not an unobserved claim of success. Output no strategy comparison or narrative. If file creation is unavailable, provide the JSON in one code block followed by the three lines.

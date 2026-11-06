@@ -242,6 +242,9 @@ class OperationalSpaceControl : public drake::systems::LeafSystem<double> {
                        double t_ub = std::numeric_limits<double>::infinity());
   void AddForceTrackingData(
       std::unique_ptr<ExternalForceTrackingData> tracking_data);
+  // Enable coupling of registered external forces in the existing dynamics.
+  // Disabled tasks have zero force targets and do not affect actuation.
+  void SetForceTrackingEnabled(bool enabled) { force_tracking_enabled_ = enabled; }
   void AddConstTrackingData(
       std::unique_ptr<OscTrackingData> tracking_data, const Eigen::VectorXd& v,
       double t_lb = 0, double t_ub = std::numeric_limits<double>::infinity());
@@ -454,6 +457,7 @@ class OperationalSpaceControl : public drake::systems::LeafSystem<double> {
       tracking_data_vec_ =
           std::make_unique<std::vector<std::unique_ptr<OscTrackingData>>>();
 
+  bool force_tracking_enabled_{true};
   std::unique_ptr<std::vector<std::unique_ptr<ExternalForceTrackingData>>>
       force_tracking_data_vec_ = std::make_unique<
           std::vector<std::unique_ptr<ExternalForceTrackingData>>>();

@@ -1,0 +1,50 @@
+Choose one intermediate pose per configured object, three simultaneous fingertip samples, and a fingertip trajectory that starts at those samples. Choose the pose, samples and trajectory together. A proposal succeeds if the trajectory can start the manipulation from those exact samples and the resulting arrangement leaves a credible, economical continuation to the labeled goal.
+
+INPUT
+Configured object count: {num_objects}
+Observed object poses: {object current poses}
+Final object poses: {object final poses}
+Per-finger workspaces: {trifinger workspaces}
+
+Use accompanying fingertip observations, velocities, controller limits, model data and execution information when supplied. Coordinates are world-frame meters. Poses refer to model origins. Normalize quaternions and use [w,x,y,z]. An object is complete when position error is at most 0.02 m AND angular error is at most 0.1 rad, using 2 acos(clamp(abs(dot(q_current,q_goal)),0,1)). For a complete object return its current pose and keep it undisturbed.
+
+HOW YOUR PROPOSAL IS EXECUTED
+After the external reset places the fingers at your three samples, your fingertip trajectory is played back from those centers. It is sent to an operational space controller (OSC), which applies PD gains to the planned fingertip states: per axis, it commands Kp (planned position - measured position) + Kd (planned velocity - measured velocity), with Kp = 300 s^-2 and Kd = 20 s^-1. The planned contact forces are zero. The trajectory is 20 knots, 0.25 s apart (5 s). The knots are not tracked directly: the controller passes a cubic spline through them (zero velocity at the first and last knot, (position[k+1] - position[k-1]) / 0.5 at interior knot k), and the OSC tracks the spline's positions and velocities. No controller replans the motion: you choose the fingertip trajectories and the contact schedule. Your intermediate object pose is your estimate of the arrangement at the end of the trajectory.
+
+Your job is to choose the contact access, trajectory and object milestone that make this trajectory useful and leave a route to the final pose. Test the first increment of object motion against the INTERMEDIATE target, and test the resulting stage against the FINAL target. A preparatory stage can increase final-pose error if reaching it enables a specific necessary maneuver.
+
+MODEL AND RUNTIME INPUTS
+Read the supplied URDF and referenced collision assets. Transform collision geometry into the world frame using collision origins, link transforms, mesh scales and observed poses as applicable. Use the goal's model frame to distinguish labeled orientations even when collision geometry has symmetries. Use runtime inputs for controller contact pairs, limits, workspaces and reset behavior. Use observed fingertip centers as reset starts when available. Your trajectory is for the fingertip model (three translating spheres), but it is executed by the articulated Trifinger robot, whose URDF is also supplied. Consider the entire Trifinger geometry, including its finger links, when choosing sample locations and checking approaches.
+
+Absolute XYZ intervals below are in finger order. Intersect the sample boxes with any tighter supplied bounds. The 0.003 m sampling margin is already included.
+  Finger 1 sample: [-0.077,0.077] [0.023,0.157] [0.023,0.117]
+  Finger 2 sample: [0.007,0.141] [-0.097,0.017] [0.023,0.117]
+  Finger 3 sample: [-0.141,-0.007] [-0.097,0.017] [0.023,0.117]
+  Finger 1 execution: [-0.080,0.080] [0.020,0.160] [0.020,0.120]
+  Finger 2 execution: [0.004,0.144] [-0.100,0.020] [0.020,0.120]
+  Finger 3 execution: [-0.144,-0.004] [-0.100,0.020] [0.020,0.120]
+Enforce any supplied articulated kinematics and joint limits separately.
+
+SELECT A STAGE
+1. Read the observed and final poses in terms of physical arrangements. For each identify the body features bearing on the ground, the heading of identifiable body features, and the XY location. Preserve a tilted or moving observation as such. Determine what still has to change and what can be retained. Use the labeled arrangements to estimate the fewest necessary support changes when applicable. Matching the goal's supporting features alone does not complete its orientation.
+
+2. Compare two feasible-looking continuations, one making direct progress and one addressing the main difficulty differently. For each, work out just enough of the remaining route to estimate the necessary support changes, changes of finger access and all-finger resets. Identify the first substantial milestone and the first later action that becomes possible there. Derive these from the poses and workspaces. Do not assume an order for rotation and translation. Discount a milestone that leaves the same obstacle and access as before, even if its quaternion is closer. Credit preparatory motion only when you can identify what it enables and why that action is currently difficult.
+
+3. For each milestone, work backward from the required initial object motion to a feasible set of contacts, then forward from the actual proposed samples. For each active finger identify a point on a specific transformed collision feature, the inward force direction available at that point, and the line its center can travel to reach contact. Sweep the fingertip along that approach and check which collision surface it hits FIRST. Account for the other fingers and the ground. Evaluate the combined forces and moments, including any opposing reaction the motion needs. If tipping is involved, identify the current support edge and compare the signed push moment about it with gravity's resisting moment and the tendency to slide. Use bounds when known. Do not count traction or a reaction force before the relevant contact exists.
+
+4. The trajectory starts at the returned samples and lasts 5 s. Trace it: check that each active finger reaches its intended contact, in an order and timing whose combined pushes produce the intended motion. Include closing travel and time for the object to respond. Check the sign of the first attainable translation and rotation against the proposed pose. A helpful eventual contact is insufficient if the first accessible contact drives the wrong motion. Idle fingers need only stay feasible and clear. If the proposal fails this test, revise the samples, the trajectory, the milestone, or all three.
+
+5. Rank the surviving pairs by credible remaining execution time and effort, including acquisition, unnecessary support changes, reversals and the cost of resetting all fingers. Use fewer support changes to distinguish comparably executable routes. Choose the farthest useful milestone the trajectory can credibly reach within its 5 s before an external reposition or new strategic choice is needed. Check that the next required contact side remains accessible. A tilted milestone must remain physically attainable through the handoff, including withdrawal of all three fingers if required.
+
+CHECK THE COORDINATES YOU WILL RETURN
+For every sample, require at least 0.013 m signed distance from the fingertip center to every object's collision surface (positive outside). Also check physical fingertip clearance using its supplied collision geometry. Use the actual surface gap when estimating how far the finger must move to make contact. For an active finger evaluate travel along its intended approach to the first physical contact. An oblique approach or intended contact with a different feature can require more travel than this minimum. Use supplied speed, initial velocity, acceleration and input limits where available. A lower bound on acquisition time can rule a sample out, but cannot by itself certify useful motion. With missing limits assess plausibility qualitatively.
+
+Every new set triggers a two-phase reset. Each finger first travels from its current center to the midpoint of its current-to-sample segment plus a 0.075 m XY perpendicular offset on the side away from the current object center. All fingers wait for the last arrival; then all approach their samples. The withdrawal can leave the execution boxes. Check both swept legs for unintended collisions with every object, the ground and the other moving or waiting fingers. Use the supplied fingertip collision geometry for path collisions and maintain at least 0.020 m center separation between fingers. Check each phase without relying on precisely synchronized crossings. Treat an initially touching finger as needing a separating or nonpenetrating departure. If reset states or waypoint conventions are missing, avoid choices whose feasibility depends on favorable unknowns.
+
+Check every trajectory position, including the motion between knots, against the per-finger bounds, the 0.020 m finger separation, the ground and unintended contact, and keep every fingertip velocity component within +/-0.12 m/s. Recheck the rounded output numbers for bounds, all sample clearances, support height, first contact and continuation. Use available numerical tools for exact geometry if provided. Do not invent checks, force limits, contact observations or timing guarantees.
+
+OUTPUT
+Return the trajectory JSON in one code block. Then return one intermediate pose for EVERY configured object and all three fingertip samples in fixed order: exactly {response line count} lines matching the format below, with no explanation or labels beyond those required.
+"""
+{subgoal output format}
+"""

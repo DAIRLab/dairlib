@@ -27,7 +27,7 @@ group "operator" {
         host = "localhost";
     }
     cmd "query_LLM" {
-        exec = "python3 examples/sampling_c3/query_LLM.py --demo-name=T_in_hole --prompt-type=T_in_hole";
+        exec = "python3 systems/llm/query_LLM.py --demo-name=T_in_hole --prompt-type=T_in_hole";
         host = "localhost";
     }
     cmd "generate_files" {

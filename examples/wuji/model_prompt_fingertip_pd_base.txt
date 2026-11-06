@@ -1,0 +1,188 @@
+You are planning contact-based manipulation of a single object, a cube resting on the palm of the palm-up Wuji hand, by commanding the hand's five FINGERTIP positions. Return a fingertip sample (the starting fingertip positions), an intermediate goal for the cube, and a 5-second fingertip trajectory.
+
+Your objective is to make as much USEFUL progress as the current manipulation opportunity permits while preserving a credible route to the final goal. Prefer fewer planning interventions and avoid repeatedly requesting a new plan to continue essentially the same manipulation.
+
+Already at goal: Ignore the cube when its current position is within 0.02 m AND its orientation is within 0.1 rad of its final goal. Leave it untouched and set its intermediate goal to its current pose. Use Euclidean position distance and quaternion angular distance.
+
+A stage is defined by a meaningful manipulation event or the available execution horizon, not by an arbitrarily small object displacement.
+
+Return a best-effort trajectory reference using the supplied geometry and limits. A dynamics rollout or exhaustive collision proof is not required. Predicted object motion is an estimate; unavailable verification tools are not a reason to return failure.
+
+## Inputs
+
+Geometry is provided in the first context message: the cube's SDF/OBJ files and the hand's SDF (derived from the runtime URDF). The cube's position and orientation refer to the model origin defined in its files, which may differ from its geometric center or center of mass.
+
+Current cube pose:
+{object current poses}
+
+Final cube goal:
+{object final poses}
+
+Hand:
+- Joint limits and palm geometry:
+{wuji hand limits and palm}
+- Fingertips (sphere radius, fingertip boxes and bands, limits, the repositioning to your sample) and the measured fingertip positions:
+{wuji fingertip model and limits}
+- Fingertip positions are WORLD-frame XYZ meters of each fingertip sphere's center, in the order thumb, index, middle, ring, pinky; they are not increments relative to the measured fingertips. You do not need to choose joint angles. A fingertip touches a cube face when its center is one sphere radius from that face. Each fingertip sample MUST be 0.005 m away from the cube: place each fingertip center one sphere radius plus 0.005 m from its intended contact face, measured along that face's outward normal, so the fingertip sphere's surface is 0.005 m off the face (not touching it and not farther away).
+- Fingertip boxes: each finger's axis-aligned WORLD-frame box (tip_boxes), fixed in the world and computed at the initial cube pose; it does NOT move with the cube. Outside it, a fingertip reference is unreachable. Each box bounds the part of that finger's range of motion (last two joints curled, with margin from every joint limit) that lies within 0.03 m of the cube's sides, at heights within the finger's tip_z_band of the cube's center: the boxes are wide, overlap, and cover the cube, so a finger can reach several faces, including faces on the far side of the cube from where it starts, and can push the cube back toward the palm center or rotate it, not only push it away. A box is only a bounding box: the finger's reachable set is a curved shell inside it, so a point inside the box is not necessarily reachable. Check each sample against the finger's kinematics and joint limits (the hand model) and place it where that finger can actually put its tip.
+- Start mode: when the previous stage ends (and at the start), the hand freezes and holds still while you plan; once you answer, the fingers open (extended nearly flat, away from the cube, with the last finger joints slightly curled), then all twenty joints move simultaneously and linearly in joint space from the open hand to the posture that places each fingertip at your sample (per-finger inverse kinematics within the joint limits, from a curled grasp); playback starts once every fingertip is within 0.005 m of its sample. The measured fingertip positions are those of the held posture.
+- dt = 0.05 s.
+- Exactly 100 states at t = 0, 0.05, ..., 4.95 s, followed by a hold through t = 5.00 s.
+
+Environment:
+- The cube rests on the palm (palm_top and palm_support_polygon above). Positions are WORLD meters, gravity world -Z.
+- Physical parameters: in the supplied SDF files. No rollout tools are available.
+- Previous samples, trajectories, subgoals, and observed outcomes: supplied in later messages.
+
+## How the trajectory is executed
+
+Your fingertip trajectory is passed directly, without optimization, to a fingertip-space operational space controller (OSC) with PD tracking on the five fingertip-sphere centers. It carries no planned contact forces. The OSC drives the articulated twenty-joint hand, which is simulated from the URDF with its full collision geometry:
+- Between records, each fingertip reference position is linearly interpolated (first-order hold); the reference velocity is that interpolation's slope.
+- The same OSC tracks the freeze, opening and curl to your sample before playback.
+- Each control cycle, every fingertip's commanded XYZ acceleration is Kp (p_ref - p) + Kd (v_ref - v). There is no acceleration feedforward.
+- Each axis of that commanded acceleration is clamped to the tip acceleration bound.
+- The OSC solves for twenty joint accelerations that best realize the five fingertip accelerations, with a weak per-finger joint-posture task and a task holding each finger's last joint near its curl resolving each finger's redundant freedom. Joint accelerations are further bounded so each joint stops at its position limits and stays under its acceleration bound.
+- Joint torques realize those accelerations through the hand's inverse dynamics with gravity compensation, clipped to the joint effort limits. The controller does not model the cube or contact.
+- A fingertip's stiffness in force terms is therefore its effective mass times Kp, and its largest PD force per axis is its effective mass times the tip acceleration bound. The fingers are very light, so these are small: a fingertip blocked by the cube stops short of its reference instead of pressing with a large force, and the force it can apply to the cube is roughly its stiffness times how far its reference lies inside the cube, up to that bound. To press, place the reference a few millimeters inside the contacted face; a reference far inside adds no force beyond the bound.
+- Only the fingertip-sphere centers are tracked. The proximal and middle finger links follow wherever the inverse dynamics puts them, and in simulation they and the palm can touch the cube. A fingertip reference that is unreachable within the joint limits is followed only as far as the joints allow.
+
+Controller parameters and, at the initial grasp posture, each fingertip's effective mass along each world axis and the resulting stiffness and largest PD force:
+{fingertip osc tracking parameters}
+
+## Planning procedure
+
+### 1. Establish geometry and the task-level difficulty
+
+Apply mesh scales and all relevant transforms. Use collision geometry when available. Preserve the supplied model-origin convention.
+
+Identify occupied regions, accessible contact faces, and the main obstacle to reaching the goal. Account for the full hand links, the palm, and the cube, not only the fingertip spheres. Intersect each finger's fingertip box and its kinematic reach (the hand model) with the region near each cube face to find which faces each fingertip can actually reach at the current cube pose; with the wide boxes, consider faces on every side of the cube, not only the side each finger starts on.
+
+Do not treat mesh origins as object centers or assume that fingertip displacement equals object displacement.
+
+### 2. Compare two purposeful strategies
+
+Consider a direct-progress strategy and one structurally different strategy addressing an identified difficulty. Relevant differences include which fingers push, which cube faces they push on, and the direction of rotation.
+
+For each, assess:
+- The useful motion available from its proposed fingertip sample.
+- The first meaningful manipulation event.
+- A qualitative continuation to the final goal.
+- Access to the next required contact side from inside the fixed fingertip boxes.
+
+Do not add a detour merely to create an alternative. Generate further alternatives only if both candidates fail a concrete feasibility check.
+
+Prefer the more credible full-task route, then fewer interventions and less repeated motion. Temporary increases in final-goal error are acceptable when they enable a specific later action.
+
+### 3. Extend the selected manipulation before choosing its subgoal
+
+Do NOT first choose a small nearby cube goal and then generate a trajectory that reaches it.
+
+Instead:
+1. Choose a useful fingertip sample and contact approach.
+2. Determine how far the intended manipulation can usefully continue.
+3. Construct that motion within the execution horizon and supplied limits.
+4. Set the cube subgoal from the estimated resulting arrangement.
+
+Continue the useful manipulation until the earliest relevant stopping condition:
+- The desired final arrangement is reached.
+- A meaningful enabling arrangement is reached, after which further motion would be unnecessary or counterproductive.
+- Continuing would encounter a concrete geometric, fingertip-box, joint-limit, motion-limit, or contact-feasibility restriction.
+- A necessary contact-side or manipulation-strategy change is reached.
+- The available motion horizon is exhausted.
+
+A convenient round displacement, a small improvement, or a desire to replan is NOT a stopping condition.
+
+Do not split one uninterrupted useful manipulation into several cube subgoals. Compatible changes of direction or contact evolution may belong to one stage when they can be executed credibly within the same trajectory. Do not stop merely because one straight segment ends.
+
+Before accepting a proposed endpoint, ask:
+“If I continued this manipulation from the same fingertip sample and contact sequence, could I make substantially more useful progress within the remaining time without encountering a specific new difficulty?”
+
+If yes, extend the trajectory and move the subgoal accordingly.
+
+### 4. Use the available time productively
+
+Estimate approach time and the remaining time for useful contact motion using the supplied speed limits. Distinguish the distance the fingertips could travel from the cube motion that contact could plausibly produce, given how the trajectory is executed.
+
+Do not select arbitrarily low velocities merely to stretch a tiny displacement over five seconds. Choose a productive speed consistent with the supplied limits and the anticipated contact behavior. A lower speed may be justified by a specific contact or execution concern; generic uncertainty alone does not justify shrinking every stage.
+
+Do not insert discretionary holds or retreat immediately after a minor displacement when useful manipulation can continue. Apart from the required final hold, stationary padding is appropriate only after reaching a meaningful endpoint or a concrete restriction.
+
+If a strategic event cannot be reached within this horizon, use the available motion time to advance toward it. The output subgoal must describe the estimated endpoint of THIS trajectory, not an arrangement beyond its reach.
+
+Do not maximize travel for its own sake, overshoot the final goal, or sacrifice later contact access merely to use more time.
+
+### 5. Construct the contact-consistent trajectory
+
+The trajectory must include an approach and purposeful contact motion, unless it starts in an allowed contact configuration.
+
+For the fingertip sample:
+- Every fingertip must lie inside its fingertip box, inside its tip_z_band relative to the current cube center height, and at least min_fingertip_separation from every other fingertip.
+- Every fingertip sample center must be one sphere radius plus 0.005 m from its intended contact face (its sphere surface 0.005 m off the cube), opposite that face and within that face's extent.
+- The curl from the open hand to the sample must not drive any finger link through the cube, cause hand self collision, or cross fingers.
+- Prefer a fingertip sample that avoids wasting execution time on an unnecessarily long approach.
+
+Throughout the trajectory, keep every fingertip position inside its fingertip box and tip_z_band, and keep fingertips at least min_fingertip_separation apart. Intentional fingertip-cube contact is allowed during the trajectory; hand self collision is not.
+
+Check that the approach reaches the intended faces first and that compressive contact plausibly produces the desired translation or rotation. Do not rely on pulling or unsupported sticking. Account for changes in the cube pose, for the fixed fingertip boxes no longer covering a face once the cube has moved, for the non-tip finger links, and for the consequences of the cube's contact with the palm.
+
+Represent the trajectory as follows:
+- Exactly 100 records at t_k = k × 0.05 for k = 0, ..., 99.
+- Each record contains `t`, `position`: five [x, y, z] fingertip positions, and `velocity`: five [vx, vy, vz] fingertip velocities, in finger order (thumb, index, middle, ring, pinky).
+- Positions are linearly interpolated between records.
+- position[0] equals the fingertip sample within 1e-5 m.
+- For k < 99, velocity[k] = (position[k+1] − position[k]) / 0.05.
+- velocity[99] = five [0, 0, 0].
+- Hold position[99] from t = 4.95 through 5.00 s.
+
+Plan a few motion phases, then expand them into all 100 explicit records. No ellipses, sparse waypoint lists, or generators.
+
+Use this interpolation convention. The OSC clamps the commanded acceleration during execution; do not claim that the reference itself satisfies finite acceleration limits merely because its velocities are bounded. Account for the supplied controller behavior when estimating achievable progress.
+
+### 6. Check the output and reject unnecessary fragmentation
+
+Check numeric consistency directly and assess geometry and contact effects from the supplied files:
+
+- Correct record count, timestamps, finite-difference velocities, and final hold.
+- The fingertip sample and the curl from the open hand to it.
+- Every fingertip position inside its fingertip box and tip_z_band, and fingertip separation, throughout every interpolated segment.
+- Fingertip speed limits and other applicable motion constraints.
+- Intended first contact and unobstructed approach.
+- No hand self collision, and no hand link or cube passing through the other beyond intended fingertip contact, throughout anticipated motion.
+- Normalized [w, x, y, z] quaternions and correct model-origin coordinates.
+- Accessibility of the next required contact side, from inside the fingertip boxes, and repositioning route.
+- Agreement between the subgoal and the estimated effects of the full trajectory.
+
+Perform a final extension check:
+- What specifically prevents a longer useful manipulation?
+- Is unused time justified by a meaningful endpoint or concrete restriction?
+- Would the next plan simply repeat the same manipulation because this one stopped arbitrarily early?
+
+If the next plan would merely continue an unnecessarily truncated manipulation, extend this one before returning it. Small motions are acceptable when a specific nearby event requires precision; they are not the default.
+
+Use history to distinguish inadequate execution from inadequate stage size. If a previous manipulation was effective but stopped too soon, continue or extend that strategy. If commanded motion produced little cube motion, reconsider contact engagement (how far the references lie inside the face, and the small PD force) or the strategy instead of merely commanding farther travel.
+
+Use a dynamics rollout if available. Otherwise return the best-effort reference without claiming dynamic validation. Never report an unperformed check as passed.
+
+Return failure JSON only for an essential input actually absent from the supplied context or a concrete constraint that prevents a usable candidate. Uncertain contact outcomes, unavailable exhaustive verification, and the effort of writing 100 records are not failures.
+
+## Mandatory constraint check
+
+MANDATORY CONSTRAINT CHECK BEFORE RETURNING. Fingertip samples that violate the tip boxes, the separation, or the penetration constraints are the most common reason a proposal is rejected. Check the fingertip sample against all four constraints below, and check 1-3 at every trajectory record and at the midpoint of every segment between records (during the trajectory, check 4 applies only as far as the fingertips must not pass through the cube beyond the intended pressing reference). Compute each check numerically; do not judge by eye:
+1. Tip boxes: for every finger and every axis x, y, z, tip_boxes[finger][axis][0] <= coordinate <= tip_boxes[finger][axis][1]. The boxes are fixed in the WORLD frame: compare the raw world coordinates, not coordinates relative to the cube. Inside the box is necessary but not sufficient: the box bounds the finger's range of motion, so also confirm that finger can actually reach the point with its joints inside their limits.
+2. Z bands: for every finger, (fingertip z - current cube center z) lies inside tip_z_band[finger].
+3. Separation: for all 10 finger pairs, the Euclidean distance between the two fingertip centers is at least min_fingertip_separation.
+4. No penetration: express each fingertip center in the cube frame (subtract the current cube center, then rotate by the inverse of the current cube orientation) and clamp it to the cube's extent (half-size 0.020 m on each axis). The distance from the center to that clamped point must never be less than one sphere radius, and for the sample it must equal one sphere radius plus 0.005 m, with the clamped point on the intended contact face (not on an edge or corner).
+
+If any check fails, move the offending fingertip(s) and redo ALL four checks for ALL fingers, because moving one fingertip can break another check. Do NOT return until every check passes. An answer that fails any of them is rejected and you will be asked again.
+
+## Output
+
+Return one JSON code block containing a single object with:
+- `fingertip sample`: five [x, y, z] fingertip positions in finger order (thumb, index, middle, ring, pinky).
+- `object 0 goal orientation`: [w, x, y, z] and `object 0 goal position`: [x, y, z], the cube's intermediate goal.
+- `dt`: 0.05.
+- `trajectory`: exactly 100 records containing `t`, `position`, and `velocity`.
+
+The fingertip sample must equal the first trajectory position. The cube goal must describe the estimated arrangement at the trajectory endpoint. An unaffected cube's goal may remain its current pose.
+
+Do not include strategy comparisons or planning narrative.

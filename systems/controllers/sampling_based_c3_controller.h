@@ -78,6 +78,15 @@ class SamplingC3Controller : public drake::systems::LeafSystem<double> {
           contact_geoms,
       SamplingC3ControllerParams controller_params, bool verbose = false);
 
+  // C3's floating end effector carries its own weight, so its input includes
+  // the force holding it against gravity. The OSC already compensates the
+  // robot's gravity, so when enabled the C3 execution force target adds the
+  // end effector's generalized gravity (B^T tau_g) to remove it, as iC3's
+  // C3TrajectoryGenerator does. Repositioning force targets stay zero.
+  void set_remove_actor_gravity_from_force_target(bool on) {
+    remove_actor_gravity_ = on;
+  }
+
   // Input ports
   const drake::systems::InputPort<double>& get_input_port_target() const {
     return this->get_input_port(target_input_port_);
@@ -407,6 +416,7 @@ class SamplingC3Controller : public drake::systems::LeafSystem<double> {
           .GetAsSolverOptions(drake::solvers::OsqpSolver::id());
 
   const bool verbose_;
+  bool remove_actor_gravity_ = false;
   int n_q_;
   int n_v_;
   int n_x_;

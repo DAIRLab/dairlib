@@ -1,0 +1,14 @@
+# Shared sampling_c3 schema: legacy Franka names refer to the nine-joint Trifinger.
+object_models: [examples/trifinger_LLM/urdf/cube.sdf]
+franka_publish_rate: 1000
+object_publish_rate: 1000
+actuator_delay: 0.0
+
+visualize_drake_sim: false
+publish_efforts: true
+
+dt: 0.0005
+realtime_rate: 1.0
+
+q_init_franka: [4.166666666699573e-09, -0.8382203211259269, -1.4277306614894665, 0.037562475907785255, -0.8566658904857336, -1.418839974492205, -0.03756247590778549, -0.8566658904857334, -1.4188399744922047]
+q_init_objects: [[1, 0, 0, 0, 0, 0, 0.052]]

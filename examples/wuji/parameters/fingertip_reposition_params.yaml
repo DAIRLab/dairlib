@@ -1,0 +1,25 @@
+# Fingertip repositioning for the LLM fingertip controllers
+# (wuji_fingertip_c3_controller --llm, with or without --pd): LLMC3Controller
+# and LLMPDController move each fingertip-sphere center to the LLM's sample
+# with the shared sampling_c3 Reposition(), in world meters. The joint-space
+# reposition_params.yaml does not apply: its piecewise-linear path climbs to
+# z = 0.13 m, which the curled fingertips cannot reach, and it replans from
+# the current tip every tick, so a tip that cannot reach that height never
+# moves across. Here every move is a straight line from the current tip to
+# its sample (spline type, with the straight-line threshold above any
+# in-hand distance); query_wuji_fingertip describes this path to the LLM.
+traj_type: 0
+speed: 0.05  # m/s per fingertip
+
+# Thresholds for switching to straight line trajectories.
+use_straight_line_traj_under_spline: 1.0  # m: always straight
+use_straight_line_traj_within_angle: 0.3
+use_straight_line_traj_under_piecewise_linear: 0.008
+
+# Unused with straight lines; required by the shared schema.
+spline_width: 0.02
+sphere_radius: 0.055
+circle_radius: 0.055
+circle_height: 0.0
+max_tilt_angle: 0
+pwl_waypoint_height: 0.13

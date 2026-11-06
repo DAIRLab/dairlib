@@ -1,26 +1,386 @@
 load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+
 package(default_visibility = ["//visibility:public"])
+
+cc_binary(
+    name = "wuji_roll_mpc",
+    srcs = ["wuji_roll_mpc.cc"],
+    deps = [":wuji_reduced_model", ":c3_controller_support", ":osc_controller_support", "@gflags"],
+    data = [":assets"],
+)
+
+cc_binary(
+    name = "wuji_contact_audit",
+    srcs = ["test/wuji_contact_audit.cc"],
+    deps = [":wuji_reduced_model", ":c3_controller_support", ":osc_controller_support", "//common:update_context", "@gflags"],
+    data = [":assets"],
+)
+
+cc_test(
+    name = "contact_jacobian_test",
+    srcs = ["test/wuji_contact_audit.cc"],
+    args = ["--check_only", "--settle=0", "--prefix=/tmp/wuji_contact_jacobian_test"],
+    deps = [":wuji_reduced_model", ":c3_controller_support", ":osc_controller_support", "//common:update_context", "@gflags"],
+    data = [":assets"],
+)
+
+cc_test(
+    name = "full_lcs_urdf_test",
+    srcs = ["test/wuji_contact_audit.cc"],
+    args = ["--prefix=/tmp/wuji_full_lcs_urdf_test"],
+    deps = [":wuji_reduced_model", ":c3_controller_support", ":osc_controller_support", "//common:update_context", "@gflags"],
+    data = [":assets"],
+)
+
+cc_test(
+    name = "full_lcs_urdf_left_test",
+    srcs = ["test/wuji_contact_audit.cc"],
+    args = ["--hand=left", "--yaw=30", "--prefix=/tmp/wuji_full_lcs_urdf_left_test"],
+    deps = [":wuji_reduced_model", ":c3_controller_support", ":osc_controller_support", "//common:update_context", "@gflags"],
+    data = [":assets"],
+)
+
+py_test(
+    name = "meshcat_startup_test",
+    srcs = ["test/meshcat_startup_test.py"],
+    main = "test/meshcat_startup_test.py",
+    data = [":assets", ":wuji_sim", ":wuji_visualizer"],
+    tags = ["local"],
+)
+
+py_test(
+    name = "reduced_query_process_test",
+    srcs = ["test/reduced_query_process_test.py"],
+    main = "test/reduced_query_process_test.py",
+    deps = [":query_support"],
+    data = [":assets", ":wuji_sim", ":wuji_LLM_c3_controller"],
+    size = "medium",
+    timeout = "moderate",
+    tags = ["local"],
+)
+
+py_test(
+    name = "palm_box_test",
+    srcs = ["test/palm_box_test.py", "fit_palm_box.py"],
+    main = "test/palm_box_test.py",
+    deps = [":model"],
+)
+
+py_test(
+    name = "initial_grasp_test",
+    srcs = ["test/initial_grasp_test.py"],
+    main = "test/initial_grasp_test.py",
+    deps = [":model"],
+    data = ["optuna_scenario.yaml"],
+)
+
+py_test(
+    name = "contact_geometry_test",
+    srcs = ["test/contact_geometry_test.py"],
+    main = "test/contact_geometry_test.py",
+    deps = [":model"],
+)
+
+cc_library(
+    name = "wuji_reduced_model",
+    srcs = ["wuji_reduced_model.cc"],
+    hdrs = ["wuji_reduced_model.h"],
+    deps = [":wuji_utils", "@c3//core:c3", "@c3//multibody:lcs_factory"],
+    data = [":assets"],
+)
+
+cc_binary(
+    name = "wuji_yaw_mpc",
+    srcs = ["wuji_yaw_mpc.cc"],
+    deps = [":wuji_reduced_model", ":wuji_reduced_diagnostics", "@gflags"],
+    data = [":assets"],
+)
+
+cc_library(
+    name = "wuji_reduced_diagnostics",
+    srcs = ["wuji_reduced_diagnostics.cc"],
+    hdrs = ["wuji_reduced_diagnostics.h"],
+    deps = [":wuji_reduced_model"],
+)
+
+alias(name = "wuji_yaw_rollout", actual = ":wuji_yaw_mpc")
+
+cc_test(
+    name = "reduced_llm_test",
+    srcs = ["test/reduced_llm_test.cc"],
+    deps = [":wuji_reduced_model", ":c3_controller_support", "@googletest//:gtest_main"],
+    data = [":assets"],
+)
+
+py_test(
+    name = "reduced_llm_process_test",
+    srcs = ["test/reduced_llm_process_test.py", "test/reduced_c3_process_test.py"],
+    main = "test/reduced_llm_process_test.py",
+    deps = [":query_support"],
+    data = [":assets", ":wuji_sim", ":wuji_LLM_c3_controller"],
+    size = "medium",
+    timeout = "moderate",
+    tags = ["local"],
+)
+
+cc_test(
+    name = "wuji_reduced_model_test",
+    srcs = ["test/wuji_reduced_model_test.cc"],
+    deps = [":wuji_reduced_model", ":osc_controller_support", "@googletest//:gtest_main"],
+    data = [":assets"],
+)
+
+cc_test(
+    name = "wuji_yaw_progress_test",
+    srcs = ["wuji_yaw_mpc.cc"],
+    args = ["--duration=8", "--yaw=-30", "--min_progress=10"],
+    deps = [":wuji_reduced_model", ":wuji_reduced_diagnostics", "@gflags"],
+    data = [":assets"],
+    size = "medium",
+    timeout = "moderate",
+)
+
+cc_test(
+    name = "wuji_negative_yaw_progress_test",
+    srcs = ["wuji_yaw_mpc.cc"],
+    args = ["--duration=8", "--yaw=-30", "--min_progress=10"],
+    deps = [":wuji_reduced_model", ":wuji_reduced_diagnostics", "@gflags"],
+    data = [":assets"],
+    size = "medium",
+    timeout = "moderate",
+)
+
+cc_test(
+    name = "wuji_left_yaw_progress_test",
+    srcs = ["wuji_yaw_mpc.cc"],
+    args = ["--duration=8", "--hand=left", "--yaw=30", "--min_progress=10"],
+    deps = [":wuji_reduced_model", ":wuji_reduced_diagnostics", "@gflags"],
+    data = [":assets"],
+    size = "medium",
+    timeout = "moderate",
+)
+
+py_test(
+    name = "reduced_c3_process_test",
+    srcs = ["test/reduced_c3_process_test.py"],
+    main = "test/reduced_c3_process_test.py",
+    deps = ["//lcmtypes:lcmtypes_robot_py"],
+    data = [":assets", ":wuji_sim", ":wuji_osc_controller", ":wuji_LLM_c3_controller"],
+    size = "medium",
+    timeout = "moderate",
+    tags = ["local"],
+)
 
 filegroup(
     name = "assets",
-    srcs = glob(["urdf/**", "parameters/**", "model_prompt*.txt"]),
+    srcs = glob(["urdf/**", "parameters/**", "controller_profiles/**", "calibration/**", "model_prompt*.txt"]),
     data = ["//examples/sampling_c3:shared_params_yamls"],
+)
+
+cc_library(
+    name = "wuji_utils",
+    srcs = ["wuji_utils.cc"],
+    hdrs = ["wuji_utils.h"],
+    data = [":assets", "optuna_scenario.yaml"],
+    deps = [
+        "//examples/sampling_c3/parameter_headers:sampling_c3_controller_params",
+        "//examples/sampling_c3/parameter_headers:lcm_channels",
+        "//examples/sampling_c3/parameter_headers:osc_params",
+        "//examples/sampling_c3/parameter_headers:visualizer_params",
+        "//systems/controllers/osc:osc_gains",
+        "//systems/controllers:LLM_c3_controller",
+        "//systems/controllers:LLM_pd_controller",
+        "//systems/controllers/osc:operational_space_control",
+        "//systems/framework:vector",
+        "//lcmtypes:lcmt_robot",
+        "@drake//:drake_shared_library",
+        "//systems/controllers/osc:joint_space_tracking_data",
+        "//systems/controllers/osc:trans_space_tracking_data",
+        "//systems/controllers/osc:external_force_tracking_data",
+        "//lcm:lcm_trajectory_saver",
+    ],
+)
+
+cc_library(
+    name = "c3_controller_support",
+    srcs = ["wuji_LLM_c3_controller.cc"],
+    local_defines = ["DAIRLIB_WUJI_NO_MAIN"],
+    deps = [
+        ":wuji_reduced_model",
+        ":wuji_utils",
+        "//systems:robot_lcm_systems",
+        "//systems/framework:lcm_driven_loop",
+        "//systems/primitives",
+        "//lcm:lcm_trajectory_saver",
+        "//solvers:solver_options_io",
+        "@gflags",
+        "//systems/controllers/osc:joint_space_tracking_data",
+        "//systems/controllers/osc:trans_space_tracking_data",
+        "//systems/controllers/osc:external_force_tracking_data",
+    ],
+    data = [":assets"],
+)
+
+cc_library(
+    name = "pd_controller_support",
+    srcs = ["wuji_LLM_pd_controller.cc"],
+    local_defines = ["DAIRLIB_WUJI_NO_MAIN"],
+    deps = [
+        ":wuji_utils",
+        "//systems:robot_lcm_systems",
+        "//systems/framework:lcm_driven_loop",
+        "//systems/primitives",
+        "//lcm:lcm_trajectory_saver",
+        "//solvers:solver_options_io",
+        "@gflags",
+        "//systems/controllers/osc:joint_space_tracking_data",
+        "//systems/controllers/osc:trans_space_tracking_data",
+        "//systems/controllers/osc:external_force_tracking_data",
+    ],
+    data = [":assets"],
+)
+
+cc_library(
+    name = "osc_controller_support",
+    srcs = ["wuji_osc_controller.cc"],
+    local_defines = ["DAIRLIB_WUJI_NO_MAIN"],
+    deps = [
+        ":wuji_reduced_model",
+        ":wuji_utils",
+        "//systems:robot_lcm_systems",
+        "//systems/framework:lcm_driven_loop",
+        "//systems/primitives",
+        "//lcm:lcm_trajectory_saver",
+        "//solvers:solver_options_io",
+        "@gflags",
+        "//systems/controllers/osc:joint_space_tracking_data",
+        "//systems/controllers/osc:trans_space_tracking_data",
+        "//systems/controllers/osc:external_force_tracking_data",
+    ],
+    data = [":assets"],
+)
+
+cc_library(
+    name = "sim_support",
+    srcs = ["wuji_sim.cc"],
+    local_defines = ["DAIRLIB_WUJI_NO_MAIN"],
+    deps = [
+        ":wuji_fingertip_model",
+        ":wuji_reduced_model",
+        ":wuji_utils",
+        "//systems:robot_lcm_systems",
+        "//systems/framework:lcm_driven_loop",
+        "//systems/primitives",
+        "//lcm:lcm_trajectory_saver",
+        "//solvers:solver_options_io",
+        "@gflags",
+        "//systems/controllers/osc:joint_space_tracking_data",
+        "//systems/controllers/osc:trans_space_tracking_data",
+        "//systems/controllers/osc:external_force_tracking_data",
+    ],
+    data = [":assets"],
+)
+
+cc_binary(
+    name = "wuji_sim",
+    srcs = ["wuji_sim.cc"],
+    deps = [
+        ":wuji_fingertip_model",
+        ":wuji_reduced_model",
+        ":wuji_utils",
+        "//systems:robot_lcm_systems",
+        "//systems/framework:lcm_driven_loop",
+        "//systems/primitives",
+        "//lcm:lcm_trajectory_saver",
+        "//solvers:solver_options_io",
+        "@gflags",
+        "//systems/controllers/osc:joint_space_tracking_data",
+        "//systems/controllers/osc:trans_space_tracking_data",
+        "//systems/controllers/osc:external_force_tracking_data",
+    ],
+    data = [":assets"],
+)
+
+cc_binary(
+    name = "wuji_visualizer",
+    srcs = ["wuji_visualizer.cc"],
+    deps = [
+        ":wuji_reduced_model",
+        ":wuji_utils",
+        "//systems:robot_lcm_systems",
+        "//systems/framework:lcm_driven_loop",
+        "//systems/primitives",
+        "//lcm:lcm_trajectory_saver",
+        "//solvers:solver_options_io",
+        "@gflags",
+        "//systems/controllers/osc:joint_space_tracking_data",
+        "//systems/controllers/osc:trans_space_tracking_data",
+        "//systems/controllers/osc:external_force_tracking_data",
+    ],
+    data = [":assets"],
+)
+
+cc_binary(
+    name = "wuji_osc_controller",
+    srcs = ["wuji_osc_controller.cc"],
+    deps = [
+        ":wuji_reduced_model",
+        ":wuji_utils",
+        "//systems:robot_lcm_systems",
+        "//systems/framework:lcm_driven_loop",
+        "//systems/primitives",
+        "//lcm:lcm_trajectory_saver",
+        "//solvers:solver_options_io",
+        "@gflags",
+        "//systems/controllers/osc:joint_space_tracking_data",
+        "//systems/controllers/osc:trans_space_tracking_data",
+        "//systems/controllers/osc:external_force_tracking_data",
+    ],
+    data = [":assets"],
 )
 
 cc_binary(
     name = "wuji_LLM_c3_controller",
     srcs = ["wuji_LLM_c3_controller.cc"],
-    data = [":assets"],
     deps = [
-        ":wuji_planner",
-        "//systems/controllers:LLM_c3_controller",
-        "//examples/sampling_c3/parameter_headers:sampling_c3_controller_params",
-        "//examples/sampling_c3/parameter_headers:lcm_channels",
-        "//systems/framework:vector",
-        "//lcmtypes:lcmt_robot",
-        "@drake//:drake_shared_library",
+        ":wuji_reduced_model",
+        ":wuji_utils",
+        "//systems:robot_lcm_systems",
+        "//systems/framework:lcm_driven_loop",
+        "//systems/primitives",
+        "//lcm:lcm_trajectory_saver",
+        "//solvers:solver_options_io",
         "@gflags",
+        "//systems/controllers/osc:joint_space_tracking_data",
+        "//systems/controllers/osc:trans_space_tracking_data",
+        "//systems/controllers/osc:external_force_tracking_data",
     ],
+    data = [":assets"],
+)
+
+cc_binary(
+    name = "wuji_LLM_pd_controller",
+    srcs = ["wuji_LLM_pd_controller.cc"],
+    deps = [
+        ":wuji_utils",
+        "//systems:robot_lcm_systems",
+        "//systems/framework:lcm_driven_loop",
+        "//systems/primitives",
+        "//lcm:lcm_trajectory_saver",
+        "//solvers:solver_options_io",
+        "@gflags",
+        "//systems/controllers/osc:joint_space_tracking_data",
+        "//systems/controllers/osc:trans_space_tracking_data",
+        "//systems/controllers/osc:external_force_tracking_data",
+    ],
+    data = [":assets"],
+)
+
+cc_binary(
+    name = "wuji_contact_diagnostics",
+    srcs = ["test/wuji_contact_diagnostics.cc"],
+    deps = [":wuji_utils", ":c3_controller_support", "//common:update_context", "@gflags"],
+    data = [":assets"],
 )
 
 py_library(
@@ -28,171 +388,382 @@ py_library(
     srcs = ["model.py", "parameters.py"],
     data = [":assets"],
     deps = ["@drake//bindings/pydrake"],
+    imports = ["."],
 )
 
-cc_library(
-    name = "wuji_common",
-    srcs = ["wuji_common.cc"],
-    hdrs = ["wuji_common.h"],
-    data = [":assets"],
-    deps = [
-        "//examples/sampling_c3/parameter_headers:sampling_c3_controller_params",
-        "//examples/sampling_c3/parameter_headers:lcm_channels",
-        "//examples/sampling_c3/parameter_headers:osc_params",
-        "//systems/controllers/osc:osc_gains",
-        "@drake//:drake_shared_library",
+py_library(
+    name = "query_support",
+    srcs = [
+        "hand_context.py",
+        "query_wuji.py",
+        "query_wuji_fingertip.py",
+        "query_wuji_fingertip_pd.py",
+        "query_wuji_pd.py",
+        "//systems/llm:query_LLM.py",
+        "//systems/llm:query_LLM_pd.py",
     ],
-)
-
-cc_library(
-    name = "wuji_control",
-    data = ["//solvers:osqp_options_default.yaml"],
-    srcs = ["wuji_control.cc"],
-    hdrs = ["wuji_control.h"],
-    deps = [
-        ":wuji_common",
-        "//systems/controllers/osc:operational_space_control",
-        "//systems/controllers/osc:joint_space_tracking_data",
-        "//systems/controllers/osc:trans_space_tracking_data",
-        "//systems/controllers/osc:external_force_tracking_data",
-        "//solvers:solver_options_io",
-        "//lcm:lcm_trajectory_saver",
-        "//lcmtypes:lcmt_robot",
-        "//systems/framework:vector",
-        "@drake//:drake_shared_library",
-    ],
-)
-
-cc_library(
-    name = "wuji_sim_systems",
-    srcs = ["wuji_sim_systems.cc"],
-    hdrs = ["wuji_sim_systems.h"],
-    deps = [":wuji_common", "//lcmtypes:lcmt_robot", "@drake//:drake_shared_library"],
-)
-
-cc_binary(
-    name = "wuji_sim",
-    srcs = ["wuji_sim.cc"],
-    deps = [":wuji_sim_systems", ":wuji_common", "//lcmtypes:lcmt_robot",
-            "//examples/sampling_c3/parameter_headers:visualizer_params",
-            "@drake//:drake_shared_library", "@gflags"],
-)
-
-cc_binary(
-    name = "wuji_visualizer",
-    srcs = ["wuji_visualizer.cc"],
-    deps = [":wuji_common", "//lcmtypes:lcmt_robot",
-            "//examples/sampling_c3/parameter_headers:visualizer_params",
-            "@drake//:drake_shared_library", "@gflags"],
-)
-
-cc_binary(
-    name = "wuji_osc_controller",
-    srcs = ["wuji_osc_controller.cc"],
-    deps = [":wuji_control", "//lcmtypes:lcmt_robot", "@drake//:drake_shared_library", "@gflags"],
+    deps = [":model", "//lcmtypes:lcmtypes_robot_py", "@drake//bindings/pydrake"],
 )
 
 py_binary(
     name = "query_wuji",
-    srcs = ["query_wuji.py", "//examples/sampling_c3:query_LLM.py"],
-    deps = [":model", "//lcmtypes:lcmtypes_robot_py", "@drake//bindings/pydrake"],
+    srcs = ["query_wuji.py"],
+    deps = [":query_support"],
+)
+
+py_binary(
+    name = "query_wuji_pd",
+    srcs = ["query_wuji_pd.py"],
+    deps = [":query_support"],
+)
+
+py_binary(
+    name = "query_wuji_fingertip",
+    srcs = ["query_wuji_fingertip.py"],
+    deps = [":query_support"],
+)
+
+py_binary(
+    name = "query_wuji_fingertip_pd",
+    srcs = ["query_wuji_fingertip_pd.py"],
+    deps = [":query_support"],
+)
+
+py_library(
+    name = "optuna_support",
+    srcs = ["optuna_wuji.py"],
+    data = [
+        ":assets",
+        "optuna_scenario.yaml",
+        "wuji_utils.cc",
+        "wuji_utils.h",
+        "wuji_osc_controller.cc",
+        "wuji_LLM_c3_controller.cc",
+        "wuji_sim.cc",
+        "//systems/controllers:LLM_c3_controller.cc",
+        "//systems/controllers:LLM_c3_controller.h",
+        "//common:update_context.cc",
+        "//common:update_context.h",
+    ],
+    deps = [":model", "//lcmtypes:lcmtypes_robot_py"],
 )
 
 py_test(
     name = "wuji_test",
-    srcs = [
-        "wuji_test.py",
-        "query_wuji.py",
-        "//examples/sampling_c3:query_LLM.py",
-        "//examples/sampling_c3:query_LLM_pd.py",
-    ],
-    timeout = "moderate",
-    deps = [":model", "//lcmtypes:lcmtypes_robot_py", "@drake//bindings/pydrake"],
-)
-
-cc_test(
-    name = "wuji_planner_test",
-    srcs = ["wuji_LLM_c3_controller.cc"],
-    args = ["--steps=2", "--lcm_url=memq://"],
-    data = [":assets"],
-    deps = [
-        ":wuji_planner",
-        "//systems/controllers:LLM_c3_controller",
-        "//examples/sampling_c3/parameter_headers:sampling_c3_controller_params",
-        "//examples/sampling_c3/parameter_headers:lcm_channels",
-        "//systems/framework:vector",
-        "//lcmtypes:lcmt_robot",
-        "@drake//:drake_shared_library",
-        "@gflags",
-    ],
+    srcs = ["test/wuji_test.py"],
+    main = "test/wuji_test.py",
+    deps = [":query_support", ":optuna_support"],
 )
 
 py_test(
     name = "parameter_audit_test",
-    srcs = ["parameter_audit_test.py"],
+    srcs = ["test/parameter_audit_test.py"],
+    main = "test/parameter_audit_test.py",
+    deps = [":query_support", ":optuna_support"],
     data = [
+        "wuji_LLM_sim.pmd",
+        "wuji_LLM_sim_left.pmd",
         "//examples/sampling_c3/3d_printer:parameters",
         "//common/parameters:franka_drake_lcm_driver_channels",
     ],
-    deps = [":model", "@drake//bindings/pydrake"],
 )
 
-cc_test(
-    name = "wuji_left_planner_test",
-    srcs = ["wuji_LLM_c3_controller.cc"],
-    args = ["--steps=2", "--hand=left", "--lcm_url=memq://"],
-    data = [":assets"],
-    deps = [
-        ":wuji_planner",
-        "//systems/controllers:LLM_c3_controller",
-        "//examples/sampling_c3/parameter_headers:sampling_c3_controller_params",
-        "//examples/sampling_c3/parameter_headers:lcm_channels",
-        "//systems/framework:vector",
-        "//lcmtypes:lcmt_robot",
-        "@drake//:drake_shared_library",
-        "@gflags",
-    ],
-)
-
-cc_library(
-    name = "wuji_planner",
-    srcs = ["wuji_planner.cc"],
-    hdrs = ["wuji_planner.h"],
-    deps = [":wuji_common", "//systems/controllers:LLM_c3_controller", "//lcmtypes:lcmt_robot",
-            "//systems/framework:vector", "@drake//:drake_shared_library"],
-)
-cc_test(
-    name = "wuji_control_test",
-    srcs = ["wuji_control_test.cc"],
-    size = "medium",
-    deps = [":wuji_control", ":wuji_planner", "//lcm:lcm_trajectory_saver", "@googletest//:gtest_main", "@drake//:drake_shared_library"],
+py_test(
+    name = "query_wuji_pd_test",
+    srcs = ["test/query_wuji_pd_test.py"],
+    main = "test/query_wuji_pd_test.py",
+    deps = [":query_support", ":optuna_support"],
 )
 
 py_test(
     name = "optuna_options_test",
-    srcs = ["optuna_options_test.py", "optuna_wuji.py"],
-    data = [":assets"],
-    deps = [":model"],
+    srcs = ["test/optuna_options_test.py"],
+    main = "test/optuna_options_test.py",
+    deps = [":query_support", ":optuna_support"],
 )
 
-cc_library(
-    name = "wuji_optuna_experiment",
-    srcs = ["wuji_optuna_experiment.cc"],
-    hdrs = ["wuji_optuna_experiment.h"],
-    data = ["optuna_scenario.yaml"],
-    deps = [":wuji_common", "@drake//:drake_shared_library"],
+py_test(
+    name = "optuna_process_test",
+    srcs = ["test/optuna_process_test.py"],
+    main = "test/optuna_process_test.py",
+    deps = [":query_support", ":optuna_support"],
+    size = "medium",
+    timeout = "moderate",
+    tags = ["local"],
+    data = [
+        ":assets",
+        "optuna_scenario.yaml",
+        ":wuji_sim",
+        ":wuji_osc_controller",
+        ":wuji_LLM_c3_controller",
+        ":wuji_LLM_pd_controller",
+    ],
+)
+
+py_test(
+    name = "wuji_pd_process_test",
+    srcs = ["test/wuji_pd_process_test.py"],
+    main = "test/wuji_pd_process_test.py",
+    deps = [":query_support", ":optuna_support"],
+    size = "medium",
+    timeout = "moderate",
+    tags = ["local"],
+    data = [
+        ":assets",
+        "optuna_scenario.yaml",
+        ":wuji_sim",
+        ":wuji_osc_controller",
+        ":wuji_LLM_c3_controller",
+        ":wuji_LLM_pd_controller",
+    ],
+)
+
+cc_test(
+    name = "wuji_c3_controller_test",
+    srcs = ["wuji_LLM_c3_controller.cc"],
+    args = ["--steps=2", "--lcm_url=memq://"],
+    data = [":assets"],
+    deps = [
+        ":wuji_reduced_model",
+        ":wuji_utils",
+        "//systems:robot_lcm_systems",
+        "//systems/framework:lcm_driven_loop",
+        "//systems/primitives",
+        "//lcm:lcm_trajectory_saver",
+        "//solvers:solver_options_io",
+        "@gflags",
+        "//systems/controllers/osc:joint_space_tracking_data",
+        "//systems/controllers/osc:trans_space_tracking_data",
+        "//systems/controllers/osc:external_force_tracking_data",
+    ],
+)
+
+cc_test(
+    name = "wuji_left_c3_controller_test",
+    srcs = ["wuji_LLM_c3_controller.cc"],
+    args = ["--steps=2", "--hand=left", "--lcm_url=memq://"],
+    data = [":assets"],
+    deps = [
+        ":wuji_reduced_model",
+        ":wuji_utils",
+        "//systems:robot_lcm_systems",
+        "//systems/framework:lcm_driven_loop",
+        "//systems/primitives",
+        "//lcm:lcm_trajectory_saver",
+        "//solvers:solver_options_io",
+        "@gflags",
+        "//systems/controllers/osc:joint_space_tracking_data",
+        "//systems/controllers/osc:trans_space_tracking_data",
+        "//systems/controllers/osc:external_force_tracking_data",
+    ],
+)
+
+cc_test(
+    name = "wuji_control_test",
+    srcs = ["test/wuji_control_test.cc"],
+    deps = [
+        ":wuji_utils",
+        ":osc_controller_support",
+        ":c3_controller_support",
+        ":pd_controller_support",
+        ":sim_support",
+        "@googletest//:gtest_main",
+        "@c3//multibody:geom_geom_collider",
+        "@c3//multibody:lcs_factory",
+        "//systems:robot_lcm_systems",
+        "//systems/framework:lcm_driven_loop",
+        "//systems/primitives",
+        "//lcm:lcm_trajectory_saver",
+        "//solvers:solver_options_io",
+        "@gflags",
+    ],
 )
 
 cc_test(
     name = "wuji_optuna_experiment_test",
-    srcs = ["wuji_optuna_experiment_test.cc"],
-    deps = [":wuji_optuna_experiment", ":wuji_control", "@googletest//:gtest_main"],
+    srcs = ["test/wuji_optuna_experiment_test.cc"],
+    deps = [
+        ":wuji_reduced_model",
+        ":wuji_utils",
+        ":osc_controller_support",
+        ":c3_controller_support",
+        ":pd_controller_support",
+        ":sim_support",
+        "@googletest//:gtest_main",
+        "@c3//multibody:geom_geom_collider",
+        "@c3//multibody:lcs_factory",
+        "//systems:robot_lcm_systems",
+        "//systems/framework:lcm_driven_loop",
+        "//systems/primitives",
+        "//lcm:lcm_trajectory_saver",
+        "//solvers:solver_options_io",
+        "@gflags",
+    ],
+)
+
+cc_test(
+    name = "wuji_palm_contacts_test",
+    srcs = ["test/wuji_palm_contacts_test.cc"],
+    deps = [
+        ":wuji_utils",
+        ":osc_controller_support",
+        ":c3_controller_support",
+        ":pd_controller_support",
+        ":sim_support",
+        "@googletest//:gtest_main",
+        "@c3//multibody:geom_geom_collider",
+        "@c3//multibody:lcs_factory",
+        "//systems:robot_lcm_systems",
+        "//systems/framework:lcm_driven_loop",
+        "//systems/primitives",
+        "//lcm:lcm_trajectory_saver",
+        "//solvers:solver_options_io",
+        "@gflags",
+    ],
+)
+
+cc_test(
+    name = "wuji_systems_test",
+    srcs = ["test/wuji_systems_test.cc"],
+    deps = [
+        ":wuji_utils",
+        ":osc_controller_support",
+        ":c3_controller_support",
+        ":pd_controller_support",
+        ":sim_support",
+        "@googletest//:gtest_main",
+        "@c3//multibody:geom_geom_collider",
+        "@c3//multibody:lcs_factory",
+        "//systems:robot_lcm_systems",
+        "//systems/framework:lcm_driven_loop",
+        "//systems/primitives",
+        "//lcm:lcm_trajectory_saver",
+        "//solvers:solver_options_io",
+        "@gflags",
+    ],
+)
+
+cc_test(
+    name = "wuji_pd_system_test",
+    srcs = ["test/wuji_pd_system_test.cc"],
+    deps = [
+        ":wuji_utils",
+        ":osc_controller_support",
+        ":c3_controller_support",
+        ":pd_controller_support",
+        ":sim_support",
+        "@googletest//:gtest_main",
+        "@c3//multibody:geom_geom_collider",
+        "@c3//multibody:lcs_factory",
+        "//systems:robot_lcm_systems",
+        "//systems/framework:lcm_driven_loop",
+        "//systems/primitives",
+        "//lcm:lcm_trajectory_saver",
+        "//solvers:solver_options_io",
+        "@gflags",
+    ],
+)
+
+test_suite(
+    name = "wuji_systems_tests",
+    tests = [":wuji_systems_test", ":wuji_pd_system_test"],
+)
+
+# Fingertip-model (floating XYZ spheres) alternative; see test/FINGERTIP_C3_LOG.md.
+cc_binary(
+    name = "wuji_fingertip_geometry",
+    srcs = ["test/wuji_fingertip_geometry.cc"],
+    deps = [":wuji_fingertip_model", ":wuji_reduced_model", ":wuji_utils"],
+    data = [":assets"],
+)
+
+cc_library(
+    name = "wuji_fingertip_model",
+    srcs = ["wuji_fingertip_model.cc", "wuji_fingertip_regrasp.cc"],
+    hdrs = ["wuji_fingertip_model.h", "wuji_fingertip_regrasp.h"],
+    deps = [":wuji_utils"],
+    data = [":assets"],
 )
 
 cc_binary(
-    name = "wuji_optuna_rollout",
-    srcs = ["wuji_optuna_rollout.cc"],
-    deps = [":wuji_optuna_experiment", ":wuji_planner", ":wuji_control",
-            ":wuji_sim_systems", "//lcmtypes:lcmt_robot",
-            "@drake//:drake_shared_library", "@gflags"],
+    name = "wuji_fingertip_c3_controller",
+    srcs = ["wuji_fingertip_c3_controller.cc"],
+    deps = [
+        "//lcm:lcm_trajectory_saver",
+        ":wuji_fingertip_model",
+        ":wuji_reduced_model",
+        ":wuji_utils",
+        "//systems:robot_lcm_systems",
+        "//systems/controllers:LLM_c3_controller",
+        "@gflags",
+    ],
+    data = [":assets"],
+)
+
+cc_binary(
+    name = "wuji_fingertip_osc_controller",
+    srcs = ["wuji_fingertip_osc_controller.cc"],
+    deps = [
+        ":wuji_fingertip_model",
+        ":wuji_reduced_model",
+        ":wuji_utils",
+        "//lcm:lcm_trajectory_saver",
+        "//solvers:solver_options_io",
+        "//systems:robot_lcm_systems",
+        "//systems/controllers/osc:operational_space_control",
+        "//systems/controllers/osc:joint_space_tracking_data",
+        "//systems/controllers/osc:trans_space_tracking_data",
+        "//systems/controllers/osc:external_force_tracking_data",
+        "//systems/framework:vector",
+        "@gflags",
+    ],
+    data = [":assets"],
+)
+
+# Toy: fingertip-only model as both the C3 LCS and the simulated plant.
+cc_binary(
+    name = "wuji_fingertip_toy",
+    srcs = ["wuji_fingertip_toy.cc"],
+    deps = [
+        ":wuji_fingertip_model",
+        ":wuji_reduced_model",
+        ":wuji_utils",
+        "//lcm:lcm_trajectory_saver",
+        "//systems/controllers:LLM_c3_controller",
+        "@drake//:drake_shared_library",
+        "@gflags",
+    ],
+    data = [":assets"],
+)
+
+# Toy simulator on LCM: the fingertip LCS scene in place of wuji_sim + the
+# fingertip OSC, driven by the same fingertip C3 controller.
+cc_binary(
+    name = "wuji_fingertip_toy_sim",
+    srcs = ["wuji_fingertip_toy_sim.cc"],
+    deps = [
+        ":wuji_fingertip_model",
+        ":wuji_reduced_model",
+        ":wuji_utils",
+        "//lcm:lcm_trajectory_saver",
+        "//lcmtypes:lcmt_robot",
+        "//systems:robot_lcm_systems",
+        "@drake//:drake_shared_library",
+        "@gflags",
+    ],
+    data = [":assets"],
+)
+
+# Diagnostic: fingertip spheres vs. the real URDF distal links.
+cc_binary(
+    name = "wuji_fingertip_check",
+    srcs = ["wuji_fingertip_check.cc"],
+    deps = [
+        ":wuji_fingertip_model",
+        ":wuji_reduced_model",
+        ":wuji_utils",
+        "@drake//:drake_shared_library",
+        "@gflags",
+    ],
+    data = [":assets"],
 )

@@ -17,6 +17,7 @@ from unittest import mock
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "systems" / "llm"))
 import query_LLM as base
 import query_LLM_pd as pd
 
@@ -93,7 +94,7 @@ class QueryLLMPDTest(unittest.TestCase):
                     base.load_object_files_context(str(params), include_collision_meshes=True)
 
     def test_shipped_collision_meshes_are_all_in_context(self):
-        script_dir = Path(pd.__file__).parent
+        script_dir = pd.SAMPLING_C3_DIR
         for demo in ("anything", "3d_printer"):
             contexts = base.load_object_files_context(
                 str(script_dir / demo / "parameters/sim_params.yaml"),
@@ -250,7 +251,7 @@ class QueryLLMPDTest(unittest.TestCase):
                 pd.validate_end_effector_states(data)
 
     def test_demo_prompt_resolution_and_explicit_override(self):
-        script_dir = Path(pd.__file__).parent
+        script_dir = pd.SAMPLING_C3_DIR
         for kind in ("base", "update"):
             path = pd.resolve_prompt_path(script_dir, "anything", kind)
             self.assertEqual(path, script_dir / "anything" / f"model_prompt_pd_{kind}.txt")
@@ -269,7 +270,7 @@ class QueryLLMPDTest(unittest.TestCase):
         controller.num_objects = 2
         controller.object_contexts = [{"object_name": "H_shape_cad"}, {"object_name": "N_shape_cad"}]
         controller.fallback_goals = None
-        controller.c3plus_options_path = str(Path(pd.__file__).parent / "anything/parameters/sampling_c3plus_options.yaml")
+        controller.c3plus_options_path = str(pd.SAMPLING_C3_DIR / "anything/parameters/sampling_c3plus_options.yaml")
         controller.workspace_limits = [[1, 0, 0, 0.24, 0.79]]
         controller.robot_radius_limits = [0.29, 0.74]
         controller.conversation_history = []
@@ -282,7 +283,7 @@ class QueryLLMPDTest(unittest.TestCase):
             ],
         }
         for kind in ("base", "update"):
-            template = pd.resolve_prompt_path(Path(pd.__file__).parent, "anything", kind).read_text()
+            template = pd.resolve_prompt_path(pd.SAMPLING_C3_DIR, "anything", kind).read_text()
             template = base.prepare_anything_prompt(template, controller.num_objects)
             with self.subTest(kind=kind), mock.patch.object(controller, "load_sampling_z_height", return_value=0.002):
                 prompt = controller.build_prompt(template, actual, actual)
@@ -398,7 +399,7 @@ class QueryLLMPDTest(unittest.TestCase):
         controller.object_contexts = [{"object_name": "cone"}]
         controller.env_contexts = base.load_environment_files_context("3d_printer")
         controller.fallback_goals = None
-        controller.c3plus_options_path = str(Path(pd.__file__).parent / "3d_printer/parameters/sampling_c3plus_options.yaml")
+        controller.c3plus_options_path = str(pd.SAMPLING_C3_DIR / "3d_printer/parameters/sampling_c3plus_options.yaml")
         controller.workspace_limits = [[1, 0, 0, 0.24, 0.74], [0, 1, 0, -0.39, 0.39],
                                        [0, 0, 1, 0.025, 0.49]]
         controller.robot_radius_limits = [0.29, 0.74]
@@ -408,7 +409,7 @@ class QueryLLMPDTest(unittest.TestCase):
         return controller
 
     def test_printer_pd_startup_loads_demo_templates_and_channels(self):
-        script_dir = Path(pd.__file__).parent
+        script_dir = pd.SAMPLING_C3_DIR
         with mock.patch.object(sys, "argv", [
             "query_LLM_pd.py", "--demo-name", "3d_printer", "--token-log-file", "", "--api-key", "test",
         ]), mock.patch.object(base.lcm, "LCM"), \
@@ -452,7 +453,7 @@ class QueryLLMPDTest(unittest.TestCase):
         controller = self.printer_controller()
         actual = self.printer_state()
         for kind in ("base", "update"):
-            path = pd.resolve_prompt_path(Path(pd.__file__).parent, "3d_printer", kind)
+            path = pd.resolve_prompt_path(pd.SAMPLING_C3_DIR, "3d_printer", kind)
             self.assertEqual(path.parent.name, "3d_printer")
             template = path.read_text()
             controller.conversation_history = [] if kind == "base" else [{"role": "assistant", "content": "Previous plan"}]

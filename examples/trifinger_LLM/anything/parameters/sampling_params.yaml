@@ -1,0 +1,68 @@
+# Sampling strategies (defined as SamplingStrategy enum in sampling_params.h):
+#   0. kRadiallySymmetric:  radially distributed samples on a planar circle.
+#   1. kRandomOnCircle:     random samples on a planar circle.
+#   2. kRandomOnSphere:     random samples on a spherical surface.
+#   3. kFixed:              fixed set of samples.
+#   4. kRandomOnPerimeter:  random samples on a perimeter offset past the object
+#                           surface (roughly planar).
+#   5. kRandomOnShell:      random samples on a shell offset past the object
+#                           surface.
+#   6. kMeshNormal:         randomly projects normal vectors off of mesh faces
+#                           and keeps samples far enough from object
+#   7. kMeshNormaMultiObject
+
+sampling_strategy: 5
+
+### Parameters relevant for all sampling strategies.
+filter_samples_for_safety: true
+
+# Number of samples.  Add 2 for repositioning (current location, previous
+# repositioning target) and 1 for C3 (current location) to get total sample
+# number solved in parallel for each control loop.
+num_additional_samples_repos: 4
+num_additional_samples_c3: 5
+
+# Sample buffer parameters.
+consider_best_buffer_sample_when_leaving_c3: true
+N_sample_buffer: 200
+pos_error_sample_retention: 0.004
+ang_error_sample_retention: 0.05  # 0.0349 rad = 2 deg
+
+# Unsuccessful sample buffer parameters.
+avoid_choosing_unsuccessful_samples: true
+N_unsuccessful_sample_buffer: 10
+unsuccessful_pos_error_sample_retention: 0.006
+unsuccessful_ang_error_sample_retention: 0.05  # 0.0349 rad = 2 deg
+unsuccessful_radius: 0.01
+
+# Shared across multiple sampling strategies.
+sampling_radius: 0.16  # kRadiallySymmetric, kRandomOnCircle, kRandomOnSphere
+sampling_height: 0.02 # kRadiallySymmetric, kRandomOnCircle, kRandomOnPerimeter
+sample_projection_clearance: 0.03   # kRandomOnPerimeter, kRandomOnShell, kMeshNormal
+min_angle_from_vertical: 0.1       # kRandomOnSphere, kRandomOnShell
+max_angle_from_vertical: 2.0        # kRandomOnSphere, kRandomOnShell
+
+# kFixed parameters.
+fixed_sample_locations: [[0, 0.12, 0.08], [0.104, -0.06, 0.08], [-0.104, -0.06, 0.08]]
+
+# kRandomOnPerimeter parameters.
+grid_x_limits: [-0.11, 0.11]
+grid_y_limits: [-0.11, 0.11]
+
+# kRandomOnShell parameters.
+min_sampling_radius: 0.07
+max_sampling_radius: 0.1
+
+# kMeshNormal parameters
+buffer_distance: 0.035
+max_attempts: 100
+barycentric_bias: 1 # Values from 0 to infinity, <1 biases towards the vertices,
+# >1 biases towards centroid or edges, =1 is uniform.
+
+z_height: 0.05
+# This ^ will be overwritten by generating new files.
+
+gen_planar_samples: false # true = projects all samples to z_height
+ee_z_close: false # true = require ee to be close to sampling z-height before entering c3
+sample_on_wall: false
+c3_min_clearance: 0.03

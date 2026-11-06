@@ -17,7 +17,7 @@ from pydrake.all import (
 from parameters import ROOT, hand_configuration, load_parameters
 FINGERS = ("thumb", "index_finger", "middle_finger", "ring_finger", "pinky")
 TIP_RADIUS = 0.008
-CUBE_SIZE = 0.05
+CUBE_SIZE = 0.04
 
 
 def load_config(hand="right"):
@@ -39,23 +39,15 @@ def add_hand(plant, hand="right", scene_graph=None, model_path=None):
         if joint.num_positions():
             plant.AddJointActuator(joint.name(), joint, efforts[joint.name()])
     if scene_graph is not None:
-        # Real distal meshes remain collidable. The added spheres identify the
-        # intended contact patch and match the reduced-order actor geometry.
+        # Legacy IK metadata. Physical simulation uses only the URDF meshes;
+        # direct joint-proposal collision screening ignores these patches.
         for finger in FINGERS:
             frame = plant.GetFrameByName(f"{prefix}_{finger}_tip")
             body = frame.body()
             plant.RegisterCollisionGeometry(body, frame.GetFixedPoseInBodyFrame(),
                                             Sphere(TIP_RADIUS), f"{finger}_tip_patch",
                                             CoulombFriction(0.8, 0.7))
-        # The two serial MCP axes share a joint housing with the wrist.
-        # Their convex meshes overlap by less than 1 mm in the upstream URDF.
-        wrist = plant.GetBodyByName(f"{prefix}_wrist", index)
-        wrist_geometries = GeometrySet(plant.GetCollisionGeometriesForBody(wrist))
-        for finger in FINGERS:
-            body = plant.GetBodyByName(f"{prefix}_{finger}_proximal_abd", index)
-            scene_graph.collision_filter_manager().Apply(
-                CollisionFilterDeclaration().ExcludeBetween(wrist_geometries,
-                    GeometrySet(plant.GetCollisionGeometriesForBody(body))))
+
     return index
 
 
@@ -79,6 +71,9 @@ class HandModel:
         self.q_indices = [self.plant.get_joint(j).position_start()
                           for j in self.plant.GetJointIndices(self.hand_index)
                           if self.plant.get_joint(j).num_positions()]
+        self.joint_names = [self.plant.get_joint(j).name()
+                            for j in self.plant.GetJointIndices(self.hand_index)
+                            if self.plant.get_joint(j).num_positions()]
         self.v_indices = [self.plant.get_joint(j).velocity_start()
                           for j in self.plant.GetJointIndices(self.hand_index)
                           if self.plant.get_joint(j).num_velocities()]
@@ -143,6 +138,10 @@ class HandModel:
             self.scene_graph.GetMyContextFromRoot(self.context))
         inspector = query.inspector()
         for pair in query.ComputePointPairPenetration():
+            # Extra legacy IK tip patches are not part of URDF physics.
+            # Joint proposals are screened against actual CAD self contacts.
+            if any(isinstance(inspector.GetShape(g), Sphere) for g in (pair.id_A, pair.id_B)):
+                continue
             bodies = [self.plant.GetBodyFromFrameId(inspector.GetFrameId(g))
                       for g in (pair.id_A, pair.id_B)]
             if pair.depth > 1e-5 and all(b.model_instance() == self.hand_index for b in bodies):

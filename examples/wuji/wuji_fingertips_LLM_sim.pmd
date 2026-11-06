@@ -1,0 +1,70 @@
+group "simulations" {
+    cmd "wuji_sim" {
+        exec = "bazel-bin/examples/wuji/wuji_sim --hand=right --yaw_mpc --tip_standoff=0.005 --publish_rate=1000 --realtime_rate=1";
+        host = "localhost";
+    }
+}
+
+group "operator" {
+    cmd "visualizer" {
+        exec = "bazel-bin/examples/wuji/wuji_visualizer --hand=right --meshcat_port=0";
+        host = "localhost";
+    }
+    cmd "query_wuji" {
+        exec = "bazel-bin/examples/wuji/query_wuji_fingertip --hand=right";
+        host = "localhost";
+    }
+}
+
+group "controllers" {
+    cmd "wuji_fingertip_osc" {
+        exec = "bazel-bin/examples/wuji/wuji_fingertip_osc_controller --hand=right --yaw_mpc --force_tracking=true --controller_frequency=1000 --tip_kp=10000 --tip_kd=200 --force_offset_stiffness=15 --force_offset_filter=0.1";
+        host = "localhost";
+    }
+    cmd "wuji_fingertip_LLM_c3" {
+        exec = "bazel-bin/examples/wuji/wuji_fingertip_c3_controller --hand=right --yaw_mpc --llm --yaw_degrees=180 --tip_standoff=0.005 --c3_options_file=examples/wuji/parameters/fingertip_c3plus_options.yaml --lcs_palm=tiles --tip_mass=.01 --lookahead_angle=0.26 --position_feedback=1 --contact_gap=0.004 --plan_clock=measurement --reposition_speed=2";
+        host = "localhost";
+    }
+}
+
+group "debug" {
+    cmd "lcm-spy" {
+        exec = "bazel-bin/lcmtypes/dair-lcm-spy";
+        host = "localhost";
+    }
+}
+
+script "init_experiment" {
+    stop cmd "query_wuji";
+    stop cmd "visualizer";
+    stop cmd "wuji_sim";
+    stop cmd "wuji_fingertip_osc";
+    stop cmd "wuji_fingertip_LLM_c3";
+    wait ms 1000;
+    start cmd "wuji_fingertip_osc";
+    start cmd "wuji_sim";
+    start cmd "visualizer";
+    wait ms 5000;
+    start cmd "wuji_fingertip_LLM_c3";
+    start cmd "query_wuji";
+}
+
+script "start_experiment_text_llm" {
+    stop cmd "query_wuji";
+    wait ms 1000;
+    restart cmd "wuji_fingertip_osc";
+    restart cmd "wuji_sim";
+    restart cmd "visualizer";
+    wait ms 5000;
+    restart cmd "wuji_fingertip_LLM_c3";
+    restart cmd "query_wuji";
+}
+
+script "end_experiment" {
+    stop cmd "wuji_fingertip_LLM_c3";
+    stop cmd "wuji_fingertip_osc";
+    stop cmd "wuji_sim";
+    stop cmd "query_wuji";
+    wait ms 10;
+    stop cmd "visualizer";
+}

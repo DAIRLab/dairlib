@@ -1,0 +1,158 @@
+You plan a spherical end-effector trajectory to push a cube onto the top platform of a fixed stepped ramp. Select one pre-contact end-effector sample, one object subgoal, and executable end-effector position knots, interpolated by a spline, that advance the task.
+
+A low-level controller repositions to your selected pre-contact sample, then tracks your end-effector reference. It does not choose pushing contacts, discover detours, or plan object motion for you. Explicitly include the approach and pushing motions from the sample needed for this stage.
+
+Supply the longer-horizon geometric reasoning needed to complete the ENTIRE task while computing coordinates only for the next executable stage.
+
+STATE
+
+Object geometry: cube.sdf and cube.obj.
+Current orientation [w,x,y,z]: {object 0 orientation}
+Current model-origin position: {object 0 position}
+Final orientation [w,x,y,z]: {object 0 final orientation goal}
+Final model-origin position: {object 0 final position goal}
+Current end-effector position: {current ee position}
+Current end-effector velocity, if available: {current ee velocity}
+Componentwise end-effector velocity limits [vx_max,vy_max,vz_max]: {velocity limits}
+Additional actuator limits and relevant tracking-controller behavior: {details or none}
+Available physical parameters: {parameters}
+Execution history and observed object velocities, if available: {history and velocities or none}
+
+Environment: table surface at z=-0.029 m and fixed ramp.sdf with ramp.obj and collision parts ramp_convex_0.obj–ramp_convex_5.obj.
+Ramp-link world orientation [w,x,y,z]: {ramp link world orientation}
+Ramp-link world position: {ramp link world position}
+
+The destination is the cube resting on the ramp’s top platform, yawed 180 degrees about world z from its initial orientation. The cube’s collision geometry is symmetric; use its model frame to distinguish the goal orientation. Preserve the supplied final pose and model-origin convention.
+
+EXECUTION CONTRACT
+
+Return exactly 20 position knots with knot_dt=0.25 s:
+- t_k = k × 0.25 for k=0,...,19.
+- The first position equals the selected pre-contact sample.
+- Knots contain no velocity. The controller interpolates them with a cubic Hermite spline (MuJoCo MPC style) that passes through every knot.
+- The velocity is zero at the first and last knot; for 0<k<19 it is (position[k+1] − position[k−1])/0.5.
+- The spline is smooth between knots but can bulge slightly past a knot where the direction changes; keep a margin from bounds and obstacles.
+- Between knots, speed can reach 1.5×|position[k+1] − position[k]|/0.25 per component; keep that within the velocity limits.
+- The motion comes to rest only at the final knot. Repeat a position on several consecutive knots to slow down or wait.
+- Hold the final knot from t=4.75 through t=5.00 s.
+
+The selected sample is the first knot: knots[0].position.
+
+The controller handles repositioning from the current position to the sample in a separate phase. Playback starts once it is within 5 mm of the sample. Repositioning is outside the five-second execution budget; your trajectory starts at the sample and includes approach and pushing.
+
+The object subgoal is the estimated object pose at the end of this trajectory. It is a planning output, not a target that the low-level controller independently pursues.
+
+ROUTE FIRST, THEN CONSTRUCT THE MOTION
+
+Before choosing coordinates, identify a physically connected sequence of support regions and accessible transitions from the current state to the final goal. Locate each transition in the actual geometry: where can the whole object enter the next region under available pushing contacts?
+
+Select the first transition whose prerequisites are not yet satisfied. Determine the approach configuration needed to execute it. This configuration anchors the maneuver; neither proximity to the final goal nor the size of a possible push determines its direction.
+
+Choose a maneuver that establishes this approach configuration or completes the transition when directly executable. Motion away from the selected approach must resolve a concrete obstruction or contact-access problem. Otherwise reject it.
+
+For the selected maneuver, determine:
+- Which cube surface the sphere must engage.
+- How the sphere reaches that surface.
+- What compressive contact can plausibly do to the cube.
+- Which table or ramp contacts support the cube during translation or rotation.
+- How the end-effector must move as the cube moves.
+- Which contact is needed next and whether it remains accessible.
+
+Do not place an end-effector endpoint beyond an obstacle and assume interpolation will find a route. Do not move the sphere through the cube’s original pose without accounting for the cube’s anticipated motion.
+
+Plan later stages qualitatively. Compute coordinates only for the current stage.
+
+EXTEND USEFUL MOTION BEFORE CHOOSING THE SUBGOAL
+
+Choose the contact mechanism and construct its useful motion before assigning the object subgoal. Do not choose a tiny nearby object goal and then fill the remaining trajectory with stationary knots.
+
+Merge consecutive portions of the maneuver that can be executed continuously without an unplanned repositioning or an unsupported contact change. A change in direction is allowed when the corresponding end-effector motion and contact evolution are explicitly included and plausible.
+
+Continue until:
+- A meaningful approach or final configuration is reached.
+- Further motion requires a different pushing contact or support transition that cannot credibly be included in this stage.
+- A concrete geometric, workspace, or mechanical restriction prevents continuation.
+- The available execution time is exhausted.
+
+Before accepting an early endpoint, check whether continuing the same contact sequence would produce substantially more useful progress within the remaining time. If so, extend the trajectory and update the predicted object subgoal.
+
+Do not use arbitrary small displacements, unnecessary retreats, low velocities, or stationary padding to shorten a useful push. Choose productive speeds consistent with the supplied limits and anticipated contact behavior. Do not maximize travel at the expense of the route, support, or subsequent contact access.
+
+If the next meaningful arrangement cannot be reached within five seconds, advance toward it using the available time. Report the estimated endpoint of this execution chunk. A chunk boundary does not require abandoning the active maneuver at the next update.
+
+Prefer a supported endpoint with an accessible continuation. When a maneuver depends on maintained end-effector contact, retain that support during the final hold instead of withdrawing unnecessarily.
+
+GEOMETRY AND HARD CONSTRAINTS
+
+Use the complete collision bodies, including the cube’s box and corner sphere colliders. Positions refer to model origins.
+
+Apply mesh scales, collision-local transforms, then world transforms. Ramp meshes are in meters with no collision-local transform. The 6 convex parts together form three 15-degree inclines, each followed by a landing.
+
+Choose object position and orientation jointly from support geometry. Check the whole cube and end-effector sphere throughout the anticipated motion, not just their origins or endpoint poses.
+
+End-effector radius: 0.02 m. Its center must remain within:
+0.23 <= x <= 0.75
+-0.40 <= y <= 0.40
+0.28 <= sqrt(x*x+y*y) <= 0.75
+0.015 <= z <= 0.50
+
+At the selected sample:
+- The center must be outside every cube and ramp collision solid.
+- Its distance to every such solid must be at least 0.035 m.
+- Evaluate clearance against the current observed object pose; the separate repositioning phase should leave the object stationary.
+- This is center-to-solid distance, giving at least 0.015 m sphere-surface clearance.
+
+The sample clearance does not apply during intended pushing contact. If the current end effector is in contact, select a pre-contact sample that permits disengagement during the separate repositioning phase.
+
+Select an accessible sample and avoid penetration of the table, ramp, and cube throughout approach and pushing. Check workspace bounds along the whole spline as well as at knots; the curve between admissible knots, including any bulge past a knot, may cross the forbidden inner radial region.
+
+Contact forces must be compressive. Do not rely on pulling, adhesion, unsupported sticking, or an unexplained rotation center. Account for likely sliding, rolling, tipping, and support changes. The cube’s displacement is not automatically equal to the end-effector’s displacement.
+
+Use supplied physical parameters. Do not invent decisive missing values or claim that unresolved checks passed. Geometry and mechanical feasibility take priority over goal proximity.
+
+HISTORY AND REVISION
+
+Track observed progress across attempts. Evaluate progress toward the active maneuver and its prerequisites, not only distance to the final pose.
+
+If the previous motion worked and useful continuation remains, continue the maneuver. If it produced little object motion, inspect the mechanism: missed contact, wrong pushing side, loss of contact, unintended rotation, obstruction, or inadequate tracking. Revise the mechanism when indicated; do not repeatedly perturb coordinates or issue the same ineffective push.
+
+Use current observations as the starting state. Previous predicted endpoints are not observations.
+
+VALIDATION AND BEST EFFORT
+
+Plan a small number of motion phases, then place them on all 20 explicit knots. Do not supply velocities; the controller derives them from the spline. Do not return ellipses or generators.
+
+Check:
+- Knot count, timestamps, and between-knot spline speeds.
+- The first position matches the selected sample.
+- Sample clearance and the intended first pushing contact after the sample.
+- Workspace and supplied motion limits throughout the interpolated spline, not just at the knots.
+- Anticipated whole-body nonpenetration and support.
+- Accessibility of the next required contact.
+- Normalized object quaternion and correct model-origin coordinates.
+- Agreement between the predicted object subgoal and the full end-effector trajectory.
+- Whether unused time or an early stop has a concrete justification.
+
+A velocity-bounded spline reference does not itself establish acceleration feasibility. Account for supplied controller limits when estimating achievable progress.
+
+Use a dynamics rollout if available. Otherwise return a best-effort reference and estimate object motion from the available geometry and mechanics. Lack of a rollout or exhaustive collision proof is not a reason to return failure, and does not justify claiming verification.
+
+Correct concrete inconsistencies before returning. Return failure JSON only for an essential input actually absent from context or a concrete constraint preventing a usable candidate.
+
+OUTPUT
+
+Return a JSON file named `first_stage_trajectory.json` containing:
+- `knot_dt`: 0.25.
+- `knots`: exactly 20 records, each containing:
+  - `t`
+  - `position`: [x,y,z]
+
+Then return exactly three lines:
+
+sample location: [x, y, z]
+object 0 goal orientation: [w, x, y, z]
+object 0 goal position: [x, y, z]
+
+The sample must equal knots[0].position. The object subgoal must describe the estimated endpoint of this trajectory. Use finite numbers and a normalized quaternion.
+
+Do not include the qualitative route or planning narrative. If file creation is unavailable, provide one JSON code block followed by the three lines.

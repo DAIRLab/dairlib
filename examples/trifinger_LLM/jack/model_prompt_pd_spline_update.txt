@@ -1,0 +1,25 @@
+Select the next intermediate pose per object, the next simultaneous three-fingertip sample set, and a fingertip trajectory that starts at it. Use the supplied URDF and the initial message's completion rule, clearances, workspace limits, two-phase reset and output contract. The trajectory is played back from the returned centers and sent to an operational space controller (OSC), which applies PD gains to the planned fingertip states: per axis, it commands Kp (planned position - measured position) + Kd (planned velocity - measured velocity), with Kp = 300 s^-2 and Kd = 20 s^-1. The planned contact forces are zero. The trajectory is 20 knots, 0.25 s apart (5 s). The knots are not tracked directly: the controller passes a cubic spline through them (zero velocity at the first and last knot, (position[k+1] - position[k-1]) / 0.5 at interior knot k), and the OSC tracks the spline's positions and velocities.
+
+CURRENT INPUT
+Configured object count: {num_objects}
+Observed object poses: {object current poses}
+Final object poses: {object final poses}
+Per-finger workspaces: {trifinger workspaces}
+
+Use the previous command as a prediction to compare with the new observation. Use fingertip states, velocities, contact data, elapsed time and controller limits when supplied.
+
+1. Reconstruct what actually changed. Compare the observed supporting features, labeled heading and position with both the previous observation and the intended milestone. Identify any useful change in contact access even if pose error barely changed. If the jack is tilted, use its actual height and support rather than rounding it to a stable pose. Freeze each completed object at its observed pose.
+
+2. Locate the first point at which the previous proposal may have failed: reaching the samples, closing the free gap, reaching the intended collision feature first, producing the intended object motion, or continuing after motion began. Use measured finger displacement, contacts or saturation when available. Object pose alone cannot distinguish these cases. If evidence is limited, retain the uncertainty and choose an adjustment that remains useful across plausible causes. Retain a productive incomplete milestone when justified. After a stall, repeat a proposal only if an observed change or a specific correction makes its initiation more credible.
+
+3. Re-evaluate two continuations from the observation: continuing direct progress and addressing the main obstacle differently. Compare the remaining labeled support changes, heading and translation, accessible contact sides, and all-finger resets needed to finish. For each proposed milestone, identify the next action it enables. If the same access problem will still block that action, revise the milestone. Do not inherit an assumed route from the previous command.
+
+4. Select the milestone and samples as one proposal. For each active finger trace its planned trajectory from its proposed sample to its first physical contact on the transformed jack. Check the first collision feature encountered, travel required, available compressive direction and moment, and what the jack can do while the other fingers are still acquiring contact. Use supplied limits. If tipping is intended, check support-edge moment, gravity and sliding. Choose the farthest milestone the 5 s trajectory can reach without another strategic decision or external reset. Account for the trifinger's entire collision geometry when choosing samples. Samples which lead to unintentional contact with the finger stalks should be avoided. 
+
+5. Validate the actual rounded numbers using the initial message's checks. In particular, check the 0.013 m center-to-surface clearance against every transformed object and apply the workspace sampling margin once. Recompute both reset legs from current fingertip observations when available, including waiting fingers and timing-independent separation in each phase. Check all nine workspace coordinates and every trajectory position, including the motion between knots, keep every fingertip velocity component within +/-0.12 m/s, and check intermediate support height, quaternion normalization, and access at the next handoff. Keep every finger feasible, including idle fingers.
+
+OUTPUT
+Return one intermediate pose per configured object, including completed objects at their current poses, and the samples for fingertip_1, fingertip_2, fingertip_3 in that order. Return the trajectory JSON in one code block, then exactly {response line count} lines matching the format below. Include no explanation.
+"""
+{subgoal output format}
+"""

@@ -1,47 +1,55 @@
-Plan in-hand reorientation of the colored 50 mm, 42.79 g Trifinger cube on a
-palm-up Wuji hand. The final goal is a positive 180 degree world-yaw rotation.
-The hand mount is welded at world origin. Gravity is world -Z.
-Use five independently commanded fingertip spheres, radius 0.008 m, in this
-fixed order: THUMB, INDEX, MIDDLE, RING, PINKY. Each has its own joint-limit
-workspace and IK checks; do not exchange their indices or assume their
-workspaces coincide. Position and sample coordinates are in WORLD meters.
+Suppose I have a local contact-implicit MPC controller called C3, which is capable of short-horizon contact-rich tasks. Its primary limitation is that it uses a linear complimentarity system as its dynamics model, so it cannot fully reason about object geometries. Additionally, due to computational constraints, the MPC has a limited horizon (here 3 steps of 0.05 seconds), so it can exhibit greedy behaviors. FOR THE REMAINDER OF THIS TASK, you should CONSIDER THESE LIMITATIONS of C3.
 
-Measured cube quaternion WXYZ: {object 0 orientation}
-Measured cube center XYZ: {object 0 position}
-Measured fingertip positions: {current end-effector position}
-Final cube quaternion WXYZ: {object 0 final orientation goal}
-Final cube center XYZ: {object 0 final position goal}
+The task has a single object, a cube resting on the palm of the palm-up Wuji hand. The first context message contains the cube's SDF/OBJ files and the hand's SDF (derived from the runtime URDF). The cube's orientation and position are defined with respect to the origin in its OBJ/SDF file:
+{object current poses}
 
-{wuji geometry and workspaces}
+The final goal configuration is the following:
+{object final poses}
 
-C3's model contains one XYZ-translating sphere per fingertip, the floating
-cube, and a welded URDF palm collision hull. Contacts are fingertip-cube
-and cube-palm. Fingertips must stay clear of the palm; C3 does not model
-fingertip-palm contact. The full hand still has articulated links.
-Select all five sample positions together. Before approaching them, the
-controller opens all fingers to the closest feasible extended posture near
-the palm plane, waits for all fingers, then moves them simultaneously. Make
-approaches that expose the spherical tip patches toward the cube and keep
-proximal, middle, and distal link meshes clear. Do not request fingertips
-inside the cube or palm, outside their individual workspaces, through the
-cube, or through one another. Unused fingers should be placed out of the way
-at individually reachable locations, not omitted.
+Already at goal: Ignore the cube when its current position is within 0.02 m AND its orientation is within 0.1 rad of its final goal. Leave it untouched and set its intermediate goal to its current pose. Use Euclidean position distance and quaternion angular distance.
 
-Every object subgoal MUST remain statically stable when ALL fingers let go:
-keep a cube face flat on the horizontal palm; use only world yaw changes,
-keep roll and pitch zero, keep center height at palm_top + 0.025 m, zero
-object velocity, and keep the center projection inside the horizontal URDF palm support
-polygon with at least 0.005 m margin. Overhanging cube corners are allowed
-only while the center remains supported. Do not rely on a fingertip grip,
-finger links, edge balancing, momentum, or an airborne intermediate pose.
-Use modest yaw stages toward the final orientation, returning to stable
-palm support between stages. Preserve the colored cube's orientation: a
-180-degree yaw is a distinct goal even though its uncolored shape is symmetric.
-Reason about torque direction and likely long-horizon behavior. Return a
-candidate only if the five simultaneous targets and the stable cube subgoal
-satisfy these constraints. Be explicit about infeasibility if necessary.
+==================================================
 
-Return exactly these three labeled records, with finite numeric values:
-sample locations: [[thumb_x,thumb_y,thumb_z],[index_x,index_y,index_z],[middle_x,middle_y,middle_z],[ring_x,ring_y,ring_z],[pinky_x,pinky_y,pinky_z]]
-object 0 goal orientation: [w,x,y,z]
-object 0 goal position: [x,y,z]
+C3 has actuation over the twenty joints of the Wuji hand (joint torques) and plans in joint space: its state is the twenty joint angles, the cube pose, and their velocities. C3 can reason about contact between the hand's URDF collision links and the cube (the closest link of each finger) and between the cube and the palm. Assume the model parameters such as mass, inertia, and friction in the provided sdf. C3's plan (joint positions, velocities, and torques) is tracked in joint space by an operational space controller.
+
+Joint names, joint position/velocity limits, the measured joint state, and the palm geometry:
+{wuji joint model and limits}
+
+Joint angles are radians relative to the SDF joint zero frames and axes. A joint sample has exactly twenty values in the supplied joint_names order (thumb, index, middle, ring, pinky; four joints per finger), including stationary fingers. These are joint coordinates, not XYZ fingertip positions, and not increments relative to the measured state.
+
+Choose a joint sample and an intermediate cube goal that support completion of the ENTIRE task. Before C3 starts, the hand opens flat (fingers parallel to the palm) and then moves all twenty joints simultaneously and linearly to your joint sample; this motion and the sample must not penetrate the cube, must avoid hand self collision, and must not cross fingers. The cube goal must rest on a full face on the palm when all fingers release: zero roll and pitch, center height palm_top + 0.020 m, and its center at least 0.005 m inside the palm support polygon. Positions are WORLD meters, gravity world -Z. Immediate reduction in final-goal error is insufficient: the resulting arrangement must permit useful subsequent manipulation.
+
+Perform this bounded planning and validation process before returning the JSON answer:
+
+1. Establish the geometry.
+Use the supplied geometry, mesh transforms, joint frames, and the cube pose to identify occupied regions and accessible contact faces. Do not treat mesh origins as object centers unless the files establish that relationship. Identify the main geometric obstacle, if any, to moving the cube to its goal.
+
+2. Compare two distinct candidate strategies.
+Consider a direct-progress strategy and one structurally different alternative. The alternative must address an identified difficulty; do not introduce a detour merely to be different. For each candidate, identify the first substantial intermediate arrangement and a plausible continuation from that arrangement to the final goal. Do not generate additional alternatives unless both candidates fail a concrete feasibility check. If past stages used one strategy and made little progress, consider the other strategy more closely.
+
+3. Evaluate the continuation.
+Check which cube faces the fingers at the joint sample would engage first, what motion those contacts can plausibly produce, and how the palm contact would affect the cube. Check whether the subsequent required contact sides remain reachable within the joint limits. Reject a candidate whose apparent progress depends on moving through the cube, pulling through unilateral contact, or repeatedly undoing earlier motion.
+
+4. Select a substantial stage.
+Prefer the candidate with the more credible route to completing the goal, then prefer fewer strategic interventions and less repeated motion. Temporary increases in final-goal error are acceptable when they enable a specific later action.
+
+C3 will pursue the selected subgoal over MANY receding-horizon updates. The subgoal need not be reachable within one MPC horizon. Choose the farthest useful milestone that C3 can credibly pursue without another strategic decision or another repositioning of the hand. Do not subdivide a continuous useful rotation into nearby waypoints. Ensure that subgoals are selected such that future manipulation does not need to violate joint limits to reach the cube.
+
+5. Check the actual output.
+Before returning values, check:
+- The joint sample satisfies every joint limit, and the linear joint motion from the flat hand to it avoids the cube, hand self collision, and crossed fingers.
+- The fingers' nearest cube faces are the intended contact faces, and pushing on them is consistent with the selected subgoal.
+- The cube subgoal rests on the palm as required, and the anticipated motion does not require interpenetration.
+- At least the next required manipulation remains reachable within the joint limits.
+- Orientations use normalized [w, x, y, z] quaternions, and positions retain the supplied model-origin convention.
+
+Correct a concrete inconsistency before answering. Do not claim numerical or dynamic verification that was not performed.
+
+Return the joint sample and an intermediate goal for the cube, without the candidate comparison or explanatory text, as exactly one JSON object with finite numeric values:
+"""
+{"joint sample": [twenty joint angles in joint_names order],
+ "object 0 goal orientation": [w,x,y,z], "object 0 goal position": [x,y,z]}
+"""
+Return the required JSON answer. Prioritize selecting and checking one usable first stage. Keep later stages qualitative; do not spend effort optimizing their exact coordinates.
+
+VERIFY that the joint limits are enforced. VERIFY that the motion from the flat hand to the joint sample does not penetrate the cube. MAKE SURE to consider the limitations of C3 when selecting a joint sample and subgoals, and be sure to consider the LONG-HORIZON PROBLEM!!!

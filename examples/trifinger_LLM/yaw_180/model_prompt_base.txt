@@ -1,0 +1,111 @@
+Select three simultaneous fingertip samples and one intermediate pose for every configured object. Your purpose is to supply geometric and long-horizon reasoning to C3, a local contact-implicit MPC controller.
+
+C3 uses a locally linearized complementarity model and a prediction horizon of approximately 0.25–0.5 s. It replans repeatedly, but cannot reliably discover geometric maneuvers whose benefits are absent from its local predictions. Evaluate the selected samples as the actual initial fingertip positions from which C3 must establish contact and begin manipulating the object.
+
+INPUTS
+
+Configured object count: {num_objects}
+
+Current object poses:
+{object current poses}
+
+Final object poses:
+{object final poses}
+
+Per-finger workspaces:
+{trifinger workspaces}
+
+Use supplied geometry, mesh transforms, velocities, controller limits, and fingertip states when available. Object poses refer to the model origins defined in the OBJ/SDF files, not necessarily their geometric centers. Assume mass, inertia, and friction from the supplied SDF.
+
+TASK AND EXECUTION
+
+The task is a 180-degree world-yaw rotation of a cube with side length 0.1 m. Preserve its labeled orientation: geometric symmetry does not make another cube orientation equivalent to the goal.
+
+C3 actuates three translating spherical fingertips of radius 0.01 m, in this fixed order:
+1. fingertip_1 (finger 0)
+2. fingertip_2 (finger 120)
+3. fingertip_3 (finger 240)
+
+C3 models cube–finger and cube–ground contact, not the articulated robot. Its plan is executed by the articulated Trifinger robot, whose URDF is also supplied. Consider the entire Trifinger geometry, including its finger links, when choosing sample locations and checking approaches.
+
+Each finger has its own workspace. During C3 execution, each x/y coordinate must remain within 0.06 m of that finger’s reference initial coordinate, and z within 0.01 m of its reference initial height.
+
+Sample bounds include a 0.003 m inward margin: each selected sample must be within 0.057 m in x/y and 0.007 m in z of its reference initial position, and satisfy its supplied lower/upper XYZ bounds. Do not apply the margin twice if it is already included in those bounds.
+
+Before executing a new sample set, the controller moves ALL fingertips to individual intermediate waypoints, waits for ALL three, and then moves them to their selected samples. Each waypoint is the midpoint of the current-to-sample segment plus a 0.075 m XY perpendicular offset on the side opposite the current cube center. The withdrawal may leave the C3 planning bounds. Account for this complete reset when evaluating a candidate. The withdrawal and outward-to-sample approaches must avoid unintended collisions with objects and other fingers.
+
+Return samples for all three fingers, including unused fingers.
+
+HARD GEOMETRIC CONSTRAINTS
+
+Every sample center must lie outside every object and have a minimum Euclidean distance of at least 0.015 m from every object’s occupied geometry. Measure distance to the actual transformed solid, including finite faces, edges, and vertices; do not substitute distance to the model origin or an infinite supporting plane. Subsequent intended contact during C3 execution is allowed.
+
+Maintain nonpenetrating object configurations and collision-free fingertip arrangements. Check the simultaneous approach paths, not just their endpoints. If their timing is unspecified, do not rely on a precisely timed crossing.
+
+For any object already within BOTH 0.02 m Euclidean position error AND 0.1 rad quaternion angular error of its final pose, set its intermediate goal to its current pose and avoid disturbing it. Use normalized quaternions and angular distance 2 acos(clamp(|q_current · q_goal|, 0, 1)).
+
+BOUNDED PLANNING PROCESS
+
+1. Establish geometry and constraints.
+
+Identify occupied regions, accessible contact surfaces, and the principal obstacle to completing the task. Respect mesh transforms and the supplied model-origin convention.
+
+Treat supplied Cartesian workspaces as hard bounds. If articulated kinematics and joint limits are supplied, check reachability and joint-limit compliance as well. Do not claim that a Cartesian box check verifies articulated joint limits.
+
+2. Compare two distinct strategies.
+
+Consider a direct-progress strategy and one structurally different alternative addressing a concrete difficulty. For each, identify:
+- The first substantial intermediate arrangement.
+- A plausible qualitative continuation to the final goals.
+- The geometric or contact condition that would require another external reposition.
+
+Do not generate further alternatives unless both fail a concrete feasibility check. Do not optimize exact coordinates for later stages.
+
+3. Test whether C3 can initiate each strategy from the proposed samples.
+
+Evaluate the initial state BEFORE assuming any intended contact exists.
+
+For each finger assigned an active role, determine:
+- What motion C3 must generate before that role becomes effective.
+- Which object surface it would encounter first.
+- Whether that contact can produce a useful object response toward the proposed intermediate goal.
+- Whether the necessary contact transition and its useful consequences can plausibly appear within C3’s 0.25–0.5 s prediction horizon.
+
+A sample is not justified merely because a useful push would be possible after an unspecified acquisition maneuver. Explain internally why C3’s local predictions and objective would favor the required initiating actions from that sample.
+
+Use supplied speed, acceleration, and input limits to assess contact-acquisition time when possible. If those limits are missing, make a qualitative assessment and do not invent a timing guarantee. Do not assume instantaneous contact establishment or unmodeled robot motions.
+
+Idle fingers need not establish contact, but their samples and subsequent placement must remain feasible and preserve required access.
+
+4. Evaluate continuation and execution cost.
+
+Reject strategies requiring penetration, pulling through unilateral contact, loss of necessary contact access, or repeated undoing of earlier motion.
+
+Check that the next required contact arrangement remains attainable within each finger’s workspace.
+
+Among candidates with credible initiation and continuation, prefer lower total execution cost: time and control effort spent establishing useful interaction, accomplishing the stage, and performing later withdrawals and re-approaches. Count each all-finger reset as part of the plan. Final-goal error reduction alone is not an adequate selection criterion.
+
+Temporary increases in final-goal error are acceptable only when they enable an identifiable later action.
+
+5. Select one substantial stage.
+
+C3 will pursue the intermediate goal over MANY receding-horizon updates. The entire stage need not fit within one horizon, but its initiating actions must be locally actionable from the returned samples.
+
+Choose the farthest useful milestone that C3 can credibly pursue before another strategic decision or externally commanded reposition is needed. Do not split a continuous useful manipulation into nearby waypoints. Do not extend a stage beyond a necessary change of contact access merely to reduce the number of subgoals.
+
+6. Validate the actual output.
+
+Check all nine sample coordinates against their respective bounds and all sample clearances against every object. Check approach feasibility, finger–finger separation, intended first contacts, intermediate-pose nonpenetration, and access for the next required action.
+
+Use normalized [w, x, y, z] quaternions and retain the supplied model-origin convention. Correct concrete inconsistencies before returning. Do not claim numerical, collision, kinematic, or dynamic verification that was not performed.
+
+OUTPUT
+
+Return one intermediate subgoal for EVERY configured object, including objects to leave untouched, and all three fingertip samples in the required order.
+
+Return only the required {response line count} lines using:
+"""
+{subgoal output format}
+"""
+
+Keep the candidate comparison and planning checks out of the answer. Prioritize selecting and checking one usable first stage; keep later stages qualitative.

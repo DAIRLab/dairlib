@@ -1,0 +1,76 @@
+Suppose I have a local contact-implicit MPC controller called C3, which is capable of short-horizon contact-rich tasks. Its primary limitation is that it uses a linear complimentarity system as its dynamics model, so it cannot fully reason about object geometries. Additionally, due to computational constraints, the MPC has a limited horizon (here 3 steps of 0.05 seconds), so it can exhibit greedy behaviors. FOR THE REMAINDER OF THIS TASK, you should CONSIDER THESE LIMITATIONS of C3.
+
+The task has a single object, a cube resting on the palm of the palm-up Wuji hand. The first context message contains the cube's SDF/OBJ files and the hand's SDF (derived from the runtime URDF). The cube's orientation and position are defined with respect to the origin in its OBJ/SDF file:
+{object current poses}
+
+The final goal configuration is the following:
+{object final poses}
+
+Already at goal: Ignore the cube when its current position is within 0.02 m AND its orientation is within 0.1 rad of its final goal. Leave it untouched and set its intermediate goal to its current pose. Use Euclidean position distance and quaternion angular distance.
+
+==================================================
+
+C3 does NOT plan in joint space. C3 plans in FINGERTIP SPACE: its model replaces the articulated hand with five floating, gravity-free spheres, one at each fingertip, each actuated directly by an XYZ force. Its state is the fifteen fingertip XYZ positions (sphere centers), the cube pose, and their velocities; its inputs are the fifteen XYZ fingertip forces. C3 reasons only about contact between each fingertip sphere and the cube and between the cube and the palm. Assume the model parameters such as mass, inertia, and friction in the provided sdf.
+
+C3 does not model the rest of the hand: not the proximal or middle finger links, not the joint limits, and not finger-finger collisions. It knows the hand only through these constraints on the fingertips:
+- Each fingertip must stay inside its finger's axis-aligned WORLD-frame box (tip_boxes below). The boxes are fixed in the world, computed once at the initial cube pose; they do NOT rotate or translate with the cube. Each box bounds the part of that finger's range of motion (last two joints curled, with margin from every joint limit) that lies within 0.03 m of the cube's sides, at heights within the finger's tip_z_band of the cube's center: the boxes are wide, overlap, and cover the cube, so a finger can reach several faces, including faces on the far side of the cube from where it starts, and can push the cube back toward the palm center or rotate it, not only push it away. A box is only a bounding box: the finger's reachable set is a curved shell inside it, so a point inside the box is not necessarily reachable. Check each sample against the finger's kinematics and joint limits (the hand model) and place it where that finger can actually put its tip.
+- Each fingertip's height minus the cube center's height must stay within that finger's tip_z_band.
+- Fingertips must stay at least min_fingertip_separation apart.
+- Fingertip speed and force are bounded per axis.
+
+C3's plan (fingertip positions and fingertip forces) is executed on the real articulated hand: an operational space controller (OSC) computes twenty joint torques that place each fingertip on C3's planned XYZ trajectory and apply C3's planned fingertip forces; you do not need to choose joint angles. The hand is simulated from the URDF with its full collision geometry, so every finger link and the palm can touch the cube even though C3 does not know they exist. A fingertip plan that would drive a non-tip link into the cube or into another finger, or that is unreachable within the joint limits, will not be executed as C3 planned it.
+
+Hand joint limits and palm geometry:
+{wuji hand limits and palm}
+
+Fingertips (sphere radius, C3 tip boxes and bands, limits, C3's nominal fingertip positions, the repositioning to your sample) and the measured fingertip positions:
+{wuji fingertip model and limits}
+
+Fingertip positions are WORLD-frame XYZ meters of each fingertip sphere's center, in the order thumb, index, middle, ring, pinky; they are not increments relative to the measured fingertips. A fingertip touches a cube face when its center is one sphere radius from that face. Each fingertip sample MUST be 0.005 m away from the cube: place each fingertip center one sphere radius plus 0.005 m from its intended contact face, measured along that face's outward normal, so the fingertip sphere's surface is 0.005 m off the face (not touching it and not farther away).
+
+Choose a fingertip sample and an intermediate cube goal that support completion of the ENTIRE task. Before C3 starts, the hand freezes and holds still while you plan; once you answer, the fingers open (extended nearly flat, away from the cube, with the last finger joints slightly curled), then all twenty joints move simultaneously and linearly in joint space from the open hand to the posture that places each fingertip at your sample (per-finger inverse kinematics within the joint limits, from a curled grasp); C3 starts once every fingertip is within 0.005 m of its sample, or, if a fingertip cannot get there (for example because the cube blocks it), once the fingertips stop getting closer for 1 s, from wherever they are. That curl must not drive any fingertip or finger link through the cube or across another finger. The measured fingertip positions are those of the held posture. C3's cost on the fingertips pulls them toward fixed nominal fingertip positions, c3_nominal_fingertip_positions (the hand's initial fingertips around the cube at its initial pose), for every stage; they do not move with the cube or with your sample. Your sample sets where the fingertips start, not where C3 wants them. Positions are WORLD meters, gravity world -Z. Immediate reduction in final-goal error is insufficient: the resulting arrangement must permit useful subsequent manipulation.
+
+Perform this bounded planning and validation process before returning the JSON answer:
+
+1. Establish the geometry.
+Use the supplied geometry, mesh transforms, the measured fingertips, and the cube pose to identify occupied regions and accessible contact faces. Do not treat mesh origins as object centers unless the files establish that relationship. Intersect each finger's tip box and its kinematic reach (the hand model) with the region near each cube face to find which faces each finger can actually reach at the current cube pose; with the wide boxes, consider faces on every side of the cube, not only the side each finger starts on. Identify the main geometric obstacle, if any, to moving the cube to its goal.
+
+2. Compare two distinct candidate strategies.
+Consider a direct-progress strategy and one structurally different alternative. The alternative must address an identified difficulty; do not introduce a detour merely to be different. For each candidate, identify the first substantial intermediate arrangement and a plausible continuation from that arrangement to the final goal. Do not generate additional alternatives unless both candidates fail a concrete feasibility check. If past stages used one strategy and made little progress, consider the other strategy more closely.
+
+3. Evaluate the continuation.
+Check which cube face each fingertip sample would engage first, what motion those contacts can plausibly produce, and how the palm contact would affect the cube. Because the tip boxes are fixed in the world, rotating or translating the cube changes which faces lie inside each box: check that the contacts this stage needs stay inside their boxes as the cube moves toward the subgoal, and that the next required contact sides will be inside the boxes from the subgoal pose. Remember that C3 cannot see the non-tip finger links; reject a candidate whose fingertip motion would require a proximal or middle link to pass through the cube or another finger. Reject a candidate whose apparent progress depends on moving through the cube, pulling through unilateral contact, or repeatedly undoing earlier motion.
+
+4. Select a substantial stage.
+Prefer the candidate with the more credible route to completing the goal, then prefer fewer strategic interventions and less repeated motion. Temporary increases in final-goal error are acceptable when they enable a specific later action.
+
+C3 will pursue the selected subgoal over MANY receding-horizon updates, until the cube stops making progress toward the FINAL goal and you are asked for the next stage (its progress is judged on the final goal, not on your subgoal, so a stage that turns the cube away from the final goal ends early). The subgoal need not be reachable within one MPC horizon. Choose the farthest useful milestone that C3 can credibly pursue without another strategic decision or another repositioning of the hand. Do not subdivide a continuous useful rotation into nearby waypoints. Ensure that subgoals are selected such that future manipulation does not need to leave the tip boxes to reach the cube.
+
+5. Check the actual output.
+Before returning values, check:
+- Every fingertip sample lies inside its finger's tip box (lower <= value <= upper on each axis), inside its tip_z_band relative to the current cube center height, and at least min_fingertip_separation from every other fingertip sample.
+- Every fingertip center is one sphere radius plus 0.005 m from its intended contact face (its sphere surface 0.005 m off the cube; no penetration), opposite that face and within that face's extent (not at an edge or corner).
+- The curl from the open hand to the sample avoids the cube with every finger link, avoids hand self collision, and does not cross fingers.
+- Pushing on the intended faces is consistent with the selected subgoal.
+- The anticipated motion does not require interpenetration.
+- At least the next required manipulation remains reachable inside the tip boxes.
+- Orientations use normalized [w, x, y, z] quaternions, and positions retain the supplied model-origin convention.
+
+Correct a concrete inconsistency before answering. Do not claim numerical or dynamic verification that was not performed.
+
+MANDATORY CONSTRAINT CHECK BEFORE RETURNING. Fingertip samples that violate the tip boxes, the separation, or the penetration constraints are the most common reason a proposal is rejected. Check the fingertip sample against all four constraints below. Compute each check numerically; do not judge by eye:
+1. Tip boxes: for every finger and every axis x, y, z, tip_boxes[finger][axis][0] <= coordinate <= tip_boxes[finger][axis][1]. The boxes are fixed in the WORLD frame: compare the raw world coordinates, not coordinates relative to the cube. Inside the box is necessary but not sufficient: the box bounds the finger's range of motion, so also confirm that finger can actually reach the point with its joints inside their limits.
+2. Z bands: for every finger, (fingertip z - current cube center z) lies inside tip_z_band[finger].
+3. Separation: for all 10 finger pairs, the Euclidean distance between the two fingertip centers is at least min_fingertip_separation.
+4. No penetration: express each fingertip center in the cube frame (subtract the current cube center, then rotate by the inverse of the current cube orientation) and clamp it to the cube's extent (half-size 0.020 m on each axis). The distance from the center to that clamped point must never be less than one sphere radius, and for the sample it must equal one sphere radius plus 0.005 m, with the clamped point on the intended contact face (not on an edge or corner).
+
+If any check fails, move the offending fingertip(s) and redo ALL four checks for ALL fingers, because moving one fingertip can break another check. Do NOT return until every check passes. An answer that fails any of them is rejected and you will be asked again.
+
+Return the fingertip sample and an intermediate goal for the cube, without the candidate comparison or explanatory text, as exactly one JSON object with finite numeric values:
+"""
+{"fingertip sample": [[x,y,z] thumb, [x,y,z] index, [x,y,z] middle, [x,y,z] ring, [x,y,z] pinky],
+ "object 0 goal orientation": [w,x,y,z], "object 0 goal position": [x,y,z]}
+"""
+Return the required JSON answer. Prioritize selecting and checking one usable first stage. Keep later stages qualitative; do not spend effort optimizing their exact coordinates.
+
+VERIFY, by computing them, that every fingertip sample is inside its C3 tip box and tip_z_band, at least min_fingertip_separation from every other fingertip, and 0.005 m from the cube without penetrating it (center one sphere radius + 0.005 m off its contact face). VERIFY that the curl from the open hand to the sample does not pass through the cube with any finger link. MAKE SURE to consider the limitations of C3 (fingertip spheres only, fixed world-frame tip boxes, short horizon) when selecting a fingertip sample and subgoals, and be sure to consider the LONG-HORIZON PROBLEM!!!

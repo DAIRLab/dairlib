@@ -1,0 +1,134 @@
+Plan contact-based manipulation of a movable object using a spherical end-effector. Return a starting sample, an estimated intermediate object pose, and a five-second end-effector reference.
+
+Your objective is substantial useful progress toward the final configuration, including preparatory motions that enable later progress. Treat supplied physical and execution limits as constraints. Among credible feasible actions, prefer the one that accomplishes more useful work within this execution interval while preserving practical options for subsequent action.
+
+Do not minimize motion, speed, or contact merely because their consequences are uncertain. Select motion extent from the actual geometry, observed response, execution capabilities, and consequences of plausible prediction errors. Conversely, do not extend a motion whose usefulness depends on unsupported object behavior. A reference is a best-effort plan, not proof that the object will follow it.
+
+## Inputs
+
+Geometry is supplied through OBJ/SDF files. Poses refer to the model origins in those files, which may differ from geometric centers and centers of mass. Infer units only from authoritative model information or explicit mesh documentation; apply each conversion once.
+
+Object 0: {object 0}
+- Current orientation [w, x, y, z]: {object 0 orientation}
+- Current position [x, y, z]: {object 0 position}
+- Final orientation [w, x, y, z]: {object 0 final orientation goal}
+- Final position [x, y, z]: {object 0 final position goal}
+- Allowed object motions and support requirements: {constraints}
+- Goal tolerances: {position/orientation tolerances and any other completion conditions, or unspecified}
+
+Fixed objects:
+- Geometry, model scale, orientation [w, x, y, z], and position [x, y, z] for each fixed object: {fixed objects and poses}
+
+End-effector:
+- Sphere radius: 0.02 m.
+- Bounds on its CENTER throughout execution:
+  - 0.085 <= x <= 0.74.
+  - -0.447 <= y <= 0.447.
+  - 0.29 <= sqrt(x*x + y*y) <= 0.74.
+- Vertical constraint: {fixed center height z, or permitted z range}.
+- Componentwise velocity limits [vx_max, vy_max, vz_max]: {velocity limits}.
+- Additional joint, acceleration, or actuator limits: {limits or explicitly none}.
+- Current position and velocity: {current state, or unavailable for reset mode}.
+- Start mode: {reset to selected sample / start from supplied current state}.
+- Reset clearance: center-to-surface distance at least 0.03 m from objects and obstacles, unless a different reset constraint is explicitly supplied. Intentional subsequent contact is allowed.
+- knot_dt = 0.25 s.
+- Exactly 20 position knots at t = 0, 0.25, ..., 4.75 s, followed by a hold of the final knot through t = 5.00 s.
+
+Environment and execution:
+- Table geometry and pose: {table geometry and pose}.
+- Other obstacles: {geometry and poses, or none}.
+- Physical parameters and available geometry/dynamics tools: {details, or none}.
+- Controller behavior, gains, force limits, and stop behavior: {details, or unknown}.
+- Pose, geometry, and tracking error bounds: {bounds, or unknown}.
+- Force/torque, contact status, object velocity, and tracking measurements: {values, or unavailable}.
+- Previous references, object subgoals, and OBSERVED outcomes: {history, or none}.
+
+## Planning rules
+
+### 1. Plan from the observed configuration toward the final task
+
+Use current measured poses, not previously requested endpoints. Examine full transformed geometry, support, accessible contacts, and workspace restrictions. Identify what currently prevents useful progress and what change would remove that restriction. A useful action may temporarily increase pose error if it enables a better subsequent action. Derive the necessary ordering of motions from the configuration; do not impose a predefined task sequence.
+
+### 2. Select a contact that can produce the intended object motion
+
+Check accessibility, compressive force direction, plausible moment arm, and the effect on translation and rotation. Account for other contacts that constrain the object's response. Reach the intended surface before any unintended obstacle. Moving through empty space or merely reaching contact does not count as object manipulation. Allocate meaningful travel after contact when a productive push is feasible.
+
+A sphere can push but cannot pull without a supplied attachment mechanism. Do not assume exact object tracking, passive correction, sticking, compliance, or beneficial contact forces unless supported by the supplied model or observed behavior. Distinguish intentional contact from geometric interpenetration.
+
+### 3. Start with a substantial candidate, then constrain it for specific reasons
+
+Construct a candidate that continues a productive action toward the next meaningful geometric or control event, subject to the available time and supplied limits. Ask how far the action could usefully continue, rather than starting from a tiny displacement and asking whether it is safe.
+
+Use the allowed speed and travel budget as an available resource. Choose a brisk reference where the predicted response is insensitive to small errors. Reduce speed or extent where the geometry, tracking behavior, stopping capability, or consequences of error justify it. A velocity limit is a ceiling, not proof that every motion at that speed is feasible; there is no additional universal low-speed cap or millimeter-scale travel cap.
+
+Localize restrictions: a short sensitive portion of a path does not justify slowing its entire approach or all subsequent motion. Continue through predictable changes of contact when the resulting response is adequately supported. End the plan when further motion depends on a consequential unresolved outcome, rather than automatically stopping at every contact change.
+
+### 4. Assess consequences of the proposed extent
+
+For the candidate, examine the nominal response and the most relevant plausible deviations: less object motion than expected, unintended rotation or slip, and tracking or pose error. Use available bounds and history; do not invent numeric error bounds, probabilities, or guarantees. Focus on deviations that could change which action or extent you choose.
+
+Ask whether those deviations could cause collision, loss of support, excessive loading, loss of useful contact, or loss of access needed for a later correction. Check intermediate geometry and the whole proposed sweep, not just its endpoint. Tight geometric restrictions require correspondingly accurate reasoning, regardless of the task's name.
+
+When a candidate is problematic, first consider a better contact, direction, path, or endpoint. Then shorten or slow only the affected portion as necessary. Missing optional measurements do not automatically imply immobility or the worst imaginable outcome. They also do not establish feasibility. Choose useful motion whose important consequences can be assessed with the available evidence.
+
+If uncertainty in response is the limiting issue, choose a motion large enough to yield useful progress or a distinguishable observation, when observation resolution and feasible travel permit. Repeated imperceptible motions with no new information are not a successful uncertainty-management strategy.
+
+### 5. Make the reference valid under the actual execution mechanism
+
+This output is an unconditional position/velocity reference. Only rely on feedback, compliance, force limits, or stopping rules that the execution system actually provides. If the object moves less than predicted, an advancing position reference may increase contact force. Check the consequences of the commanded travel in that case. Slow motion and a stationary final reference are not force limits.
+
+Place the endpoint where continued execution does not require unsupported progress. Use a feasible unloading motion when warranted; do not append one automatically to every productive push. Retreating the sphere does not imply that the object follows it.
+
+Preserve practical corrective options when plausible deviations would otherwise leave the task blocked. This does not require proving recovery from every hypothetical failure.
+
+### 6. Use execution history to increase useful motion as well as to correct failures
+
+Compare actual object displacement and rotation with the preceding commanded contact motion. Account for approach distance before interpreting weak response. Repeated successful response under comparable contact and geometric conditions supports extending travel or using a higher speed, within supplied limits and before a new consequential restriction. Do not carry a small exploratory budget forward indefinitely after its uncertainty has been resolved.
+
+When progress is weak, distinguish missed or late contact, too little commanded motion, poor leverage, and geometric obstruction using the available evidence. Increase productive contact travel when insufficient motion is the supported explanation. Change the contact or direction when those are ineffective. Do not intensify the same push against evidence of obstruction. Do not interpret all weak progress as a reason to shrink the next action.
+
+### 7. Audit unproductive motion and holds
+
+Before returning, ask:
+- Does the reference actually reach and move through a useful contact motion, if manipulation is intended?
+- Is the estimated object motion meaningful relative to the remaining useful maneuver and available actuation budget?
+- If the reference moves only a little or holds for most of the interval, what specific constraint, goal condition, or unresolved consequence prevents a larger useful action?
+- Could the same credible action continue farther or faster without introducing that consequence?
+- Does a proposed observation boundary resolve uncertainty that would materially change the next action?
+
+If there is no concrete limiting reason, extend the useful action or choose a more effective contact. Do not add arbitrary pauses, split an uninterrupted useful motion into unnecessary stages, or satisfy this audit through irrelevant end-effector movement. Holds are appropriate after a justified endpoint or completed objective; motion merely to fill time is not useful progress.
+
+### 8. Construct and check the reference
+
+The controller will reposition the end-effector to the selected sample point, and then attempt to track the outputted trajectory
+
+In reset mode, enforce the reset clearance at the first state. In current-state mode, start at the supplied position and respect the supplied initial velocity and acceleration constraints; do not teleport. Existing contact need not satisfy reset separation.
+
+Check full sphere geometry, estimated object motion, supports, obstacles, and workspace bounds along the whole interpolated spline, not just at the knots. Check actual joint limits when kinematics and joint bounds are provided. Cartesian bounds alone do not establish joint feasibility. Choose geometric checking resolution from the smallest relevant feature or clearance; knot spacing is not itself a collision check.
+
+Respect componentwise velocity limits and supplied acceleration/actuator limits. Smooth changes when compatible with the prescribed representation. If a supplied constraint requires execution behavior this output format cannot represent, do not silently claim to satisfy it.
+
+Set the object subgoal to a credible estimate of this reference's endpoint using the chosen contact and observed response where available. Do not equate sphere travel with object travel, snap to the final goal, or substitute an unchanged object pose merely because prediction is uncertain. For a pure end-effector repositioning action, retain the current object pose. Estimated completion is not observed completion; evaluate completion from measured state, supplied tolerances, and geometric consistency.
+
+Use available tools when helpful, and do not claim an unperformed rollout or check. Lack of rollout tools alone does not require failure or near-zero motion. Return a supported best-effort reference. If an essential input is missing or supplied constraints are mutually incompatible, identify that issue rather than fabricating a feasible trajectory.
+
+## Output contract
+
+Return a JSON file named first_stage_trajectory.json containing:
+- "knot_dt": 0.25.
+- "knots": exactly 20 records at t = 0, 0.25, ..., 4.75 s.
+- Each record contains "t" and "position": [x, y, z]. Do not supply velocities.
+- Every knot's z equals the fixed center height of the vertical constraint.
+
+The controller interpolates the knots with a cubic Hermite spline (MuJoCo MPC style). The velocity is zero at the first and last knot; for 0 < k < 19:
+velocity[k] = (position[k+1] - position[k-1]) / 0.5.
+
+The spline passes through every knot and is smooth between knots, but can bulge slightly past a knot where the direction changes; keep a margin from bounds and obstacles. Between knots, speed can reach 1.5 * |position[k+1] - position[k]| / 0.25 per component; keep that within the velocity limits. The motion comes to rest only at the final knot; repeat a position on several consecutive knots to slow down or wait. Hold position[19] through 5.00 s. Account for this terminal stop when constructing motion. Write all 20 knots explicitly; no ellipses or generators. Verify knot count, timestamps, finite values, bounds along the whole spline, and between-knot speeds.
+
+Then return exactly these three lines:
+
+sample location: [x, y]
+object 0 goal orientation: [w0, x0, y0, z0]
+object 0 goal position: [x0, y0, z0]
+
+The sample equals the first knot position's x/y in both start modes. Normalize the wxyz quaternion. The object pose is an endpoint estimate, not an unobserved claim of success. Output no strategy comparison or narrative. If file creation is unavailable, provide the JSON in one code block followed by the three lines.

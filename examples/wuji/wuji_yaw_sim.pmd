@@ -1,0 +1,31 @@
+group "simulations" {
+    cmd "wuji_yaw_sim" {
+        exec = "bazel-bin/examples/wuji/wuji_sim --hand=right --yaw_mpc --tip_standoff=0.005 --publish_rate=1000 --realtime_rate=1 --meshcat --meshcat_port=7000";
+        host = "localhost";
+    }
+}
+group "controllers" {
+    cmd "wuji_yaw_osc" {
+        exec = "bazel-bin/examples/wuji/wuji_osc_controller --hand=right --yaw_mpc --force_tracking=false --torque_feedforward --controller_frequency=1000 --joint_kp=1000 --joint_kd=63 --joint_acceleration=200";
+        host = "localhost";
+    }
+    cmd "wuji_yaw_c3" {
+        exec = "bazel-bin/examples/wuji/wuji_fingertip_c3_controller --hand=right --yaw_mpc --model=joint --yaw_degrees=180 --tip_standoff=0.005 --c3_options_file=examples/wuji/test/fingertip_c3/opts/O14_qj1000_n3a3.yaml --lookahead_angle=0.4 --regrasp --lcs_palm=boxes --position_feedback=1 --regrasp_path=flat_curl --reposition_speed=2 --reposition_margin=0.005 --contact_gap=0.001 --settle_yaw_degrees=5.73 --success_yaw_degrees=5.73 --stall_regress=3";
+        host = "localhost";
+    }
+}
+script "init_experiment" {
+    stop cmd "wuji_yaw_c3";
+    stop cmd "wuji_yaw_osc";
+    stop cmd "wuji_yaw_sim";
+    wait ms 500;
+    start cmd "wuji_yaw_osc";
+    start cmd "wuji_yaw_sim";
+    wait ms 5000;
+    start cmd "wuji_yaw_c3";
+}
+script "end_experiment" {
+    stop cmd "wuji_yaw_c3";
+    stop cmd "wuji_yaw_osc";
+    stop cmd "wuji_yaw_sim";
+}

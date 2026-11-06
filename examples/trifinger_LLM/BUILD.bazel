@@ -1,0 +1,277 @@
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "assets",
+    srcs = glob(["urdf/**", "parameters/**", "yaw_180/parameters/**", "pivot/parameters/**",
+                 "jack/parameters/**", "anything/parameters/**", "anything/urdf/**",
+                 "yaw_180/model_prompt*.txt", "pivot/model_prompt*.txt",
+                 "jack/model_prompt*.txt", "anything/model_prompt*.txt"]),
+    data = ["//examples/trifinger:trifinger_urdf"],
+)
+
+cc_library(
+    name = "trifinger_utils",
+    srcs = ["trifinger_utils.cc"],
+    hdrs = ["trifinger_utils.h"],
+    data = [":assets"],
+    deps = [
+        "//examples/sampling_c3/parameter_headers:sampling_c3_controller_params",
+        "//examples/sampling_c3/parameter_headers:lcm_channels",
+        "//examples/sampling_c3/parameter_headers:osc_params",
+        "//examples/sampling_c3/parameter_headers:visualizer_params",
+        "//systems/controllers/osc:osc_gains",
+        "//systems/controllers:LLM_c3_controller",
+        "//systems/controllers:LLM_pd_controller",
+        "//systems/controllers/osc:operational_space_control",
+        "//systems/framework:vector",
+        "//lcmtypes:lcmt_robot",
+        "@drake//:drake_shared_library",
+        "//examples/sampling_c3/parameter_headers:franka_sim_params",
+        "//examples/sampling_c3:goal_generator",
+    ],
+)
+
+cc_library(
+    name = "c3_controller_support",
+    srcs = ["trifinger_LLM_c3_controller.cc"],
+    local_defines = ["DAIRLIB_TRIFINGER_NO_MAIN"],
+    deps = [
+        ":trifinger_utils",
+        "//systems:robot_lcm_systems",
+        "//systems/framework:lcm_driven_loop",
+        "//systems/primitives",
+        "//lcm:lcm_trajectory_saver",
+        "//solvers:solver_options_io",
+        "@gflags",
+        "//systems/controllers/osc:joint_space_tracking_data",
+        "//systems/controllers/osc:trans_space_tracking_data",
+        "//systems/controllers/osc:external_force_tracking_data",
+    ],
+)
+
+cc_library(
+    name = "osc_controller_support",
+    srcs = ["trifinger_osc_controller.cc"],
+    local_defines = ["DAIRLIB_TRIFINGER_NO_MAIN"],
+    deps = [
+        ":trifinger_utils",
+        "//systems:robot_lcm_systems",
+        "//systems/framework:lcm_driven_loop",
+        "//systems/primitives",
+        "//lcm:lcm_trajectory_saver",
+        "//solvers:solver_options_io",
+        "@gflags",
+        "//systems/controllers/osc:joint_space_tracking_data",
+        "//systems/controllers/osc:trans_space_tracking_data",
+        "//systems/controllers/osc:external_force_tracking_data",
+    ],
+)
+
+cc_binary(
+    name = "trifinger_LLM_c3_controller",
+    srcs = ["trifinger_LLM_c3_controller.cc"],
+    deps = [
+        ":trifinger_utils",
+        "//systems:robot_lcm_systems",
+        "//systems/framework:lcm_driven_loop",
+        "//systems/primitives",
+        "//lcm:lcm_trajectory_saver",
+        "//solvers:solver_options_io",
+        "@gflags",
+        "//systems/controllers/osc:joint_space_tracking_data",
+        "//systems/controllers/osc:trans_space_tracking_data",
+        "//systems/controllers/osc:external_force_tracking_data",
+    ],
+)
+
+cc_binary(
+    name = "trifinger_manual_start",
+    srcs = ["trifinger_manual_start.cc"],
+    deps = [
+        ":trifinger_utils",
+        "//lcmtypes:lcmt_robot",
+        "@drake//:drake_shared_library",
+        "@gflags",
+    ],
+)
+
+cc_binary(
+    name = "trifinger_osc_controller",
+    srcs = ["trifinger_osc_controller.cc"],
+    deps = [
+        ":trifinger_utils",
+        "//systems:robot_lcm_systems",
+        "//systems/framework:lcm_driven_loop",
+        "//systems/primitives",
+        "//lcm:lcm_trajectory_saver",
+        "//solvers:solver_options_io",
+        "@gflags",
+        "//systems/controllers/osc:joint_space_tracking_data",
+        "//systems/controllers/osc:trans_space_tracking_data",
+        "//systems/controllers/osc:external_force_tracking_data",
+    ],
+)
+
+cc_binary(
+    name = "trifinger_visualizer",
+    srcs = ["trifinger_visualizer.cc"],
+    deps = [
+        ":trifinger_utils",
+        "//systems:robot_lcm_systems",
+        "//systems/framework:lcm_driven_loop",
+        "//systems/primitives",
+        "//lcm:lcm_trajectory_saver",
+        "//solvers:solver_options_io",
+        "@gflags",
+        "//systems/controllers/osc:joint_space_tracking_data",
+        "//systems/controllers/osc:trans_space_tracking_data",
+        "//systems/controllers/osc:external_force_tracking_data",
+    ],
+)
+
+cc_binary(
+    name = "trifinger_LLM_pd_controller",
+    srcs = ["trifinger_LLM_pd_controller.cc"],
+    deps = [
+        ":trifinger_utils",
+        "//systems:robot_lcm_systems",
+        "//systems/framework:lcm_driven_loop",
+        "//systems/primitives",
+        "//lcm:lcm_trajectory_saver",
+        "//solvers:solver_options_io",
+        "@gflags",
+        "//systems/controllers/osc:joint_space_tracking_data",
+        "//systems/controllers/osc:trans_space_tracking_data",
+        "//systems/controllers/osc:external_force_tracking_data",
+        ":c3_controller_support",
+    ],
+)
+
+cc_binary(
+    name = "trifinger_sim",
+    srcs = ["trifinger_sim.cc"],
+    deps = [
+        ":trifinger_utils",
+        "//systems:robot_lcm_systems",
+        "//systems/framework:lcm_driven_loop",
+        "//systems/primitives",
+        "//lcm:lcm_trajectory_saver",
+        "//solvers:solver_options_io",
+        "@gflags",
+        "//systems/controllers/osc:joint_space_tracking_data",
+        "//systems/controllers/osc:trans_space_tracking_data",
+        "//systems/controllers/osc:external_force_tracking_data",
+    ],
+)
+
+cc_test(
+    name = "trifinger_test",
+    srcs = ["test/trifinger_test.cc"],
+    deps = [
+        ":trifinger_utils",
+        "//systems:robot_lcm_systems",
+        "//systems/framework:lcm_driven_loop",
+        "//systems/primitives",
+        "//lcm:lcm_trajectory_saver",
+        "//solvers:solver_options_io",
+        "@gflags",
+        "//systems/controllers/osc:joint_space_tracking_data",
+        "//systems/controllers/osc:trans_space_tracking_data",
+        "//systems/controllers/osc:external_force_tracking_data",
+        ":c3_controller_support",
+        ":osc_controller_support",
+        "@googletest//:gtest_main",
+    ],
+)
+
+py_library(
+    name = "query_support",
+    srcs = ["model.py", "query_LLM.py", "query_LLM_pd.py"],
+    data = [
+        ":assets",
+        "//systems/llm:query_LLM.py",
+        "//systems/llm:query_LLM_pd.py",
+    ],
+    deps = ["//lcmtypes:lcmtypes_robot_py", "@drake//bindings/pydrake"],
+    imports = ["."],
+)
+
+py_binary(
+    name = "query_LLM",
+    srcs = ["query_LLM.py"],
+    deps = [":query_support"],
+)
+
+py_binary(
+    name = "query_LLM_pd",
+    srcs = ["query_LLM_pd.py"],
+    deps = [":query_support"],
+)
+
+py_library(
+    name = "optuna_support",
+    srcs = ["optuna_trifinger.py", "write_yaml_optuna_trifinger.py"],
+    deps = [":query_support"],
+)
+
+py_binary(
+    name = "optuna_trifinger",
+    srcs = ["optuna_trifinger.py"],
+    precompile = "disabled",
+    deps = [":optuna_support"],
+)
+
+py_binary(
+    name = "write_yaml_optuna_trifinger",
+    srcs = ["write_yaml_optuna_trifinger.py"],
+    precompile = "disabled",
+    deps = [":optuna_support"],
+)
+
+py_test(
+    name = "query_test",
+    srcs = ["test/query_test.py"],
+    main = "test/query_test.py",
+    deps = [":query_support"],
+)
+
+py_test(
+    name = "optuna_test",
+    srcs = ["test/optuna_test.py"],
+    main = "test/optuna_test.py",
+    deps = [":optuna_support"],
+)
+
+py_test(
+    name = "parameter_test",
+    srcs = ["test/parameter_test.py"],
+    main = "test/parameter_test.py",
+    deps = [":query_support"],
+    data = ["//examples/sampling_c3/3d_printer:parameters"],
+)
+
+py_test(
+    name = "process_test",
+    srcs = ["test/process_test.py"],
+    main = "test/process_test.py",
+    deps = [":optuna_support"],
+    size = "medium",
+    tags = ["local"],
+    data = [":trifinger_sim", ":trifinger_osc_controller", ":trifinger_LLM_c3_controller", ":trifinger_LLM_pd_controller",
+            "pivot/optuna_trifinger.py"],
+)
+
+# Audits every constraint of the jack's C3+ QPs over recorded states (manual).
+cc_binary(
+    name = "qp_feasibility_diagnosis",
+    srcs = ["test/qp_feasibility_diagnosis.cc"],
+    tags = ["manual"],
+    deps = [
+        ":trifinger_utils",
+        "//systems/framework:vector",
+        "@drake//:drake_shared_library",
+        "@gflags",
+    ],
+)

@@ -1,94 +1,864 @@
 #include <gflags/gflags.h>
+#include <Eigen/SVD>
 
-#include "dairlib/lcmt_c3_state.hpp"
-#include "dairlib/lcmt_object_state.hpp"
-#include "dairlib/lcmt_robot_input.hpp"
-#include "dairlib/lcmt_robot_output.hpp"
-#include "dairlib/lcmt_sampling_c3_debug.hpp"
-#include "examples/wuji/wuji_control.h"
+#include "examples/wuji/wuji_utils.h"
+#include "examples/wuji/wuji_reduced_model.h"
+#include "lcm/lcm_trajectory.h"
+#include "solvers/solver_options_io.h"
+#include "systems/controllers/osc/external_force_tracking_data.h"
+#include "systems/framework/lcm_driven_loop.h"
+#include "systems/robot_lcm_systems.h"
 
+#include "drake/common/trajectories/piecewise_polynomial.h"
 #include "drake/lcm/drake_lcm.h"
+#include "drake/multibody/parsing/parser.h"
+#include "drake/systems/framework/diagram_builder.h"
+#include "drake/systems/lcm/lcm_publisher_system.h"
+#include "drake/systems/lcm/lcm_subscriber_system.h"
+
+namespace dairlib::wuji {
+namespace {
+std::string Task(int i) { return kFingerNames[i] + "_joints"; }
+std::string ForceTask(int i) { return kFingerNames[i] + "_force"; }
+void FixTrajectory(const drake::systems::InputPort<double>& port,
+                   Context* context, const VectorXd& q, const VectorXd& v,
+                   double time) {
+  MatrixXd positions(q.size(), 2), velocities(q.size(), 2);
+  positions << q, q + .02 * v;
+  velocities << v, v;
+  const auto curve =
+      drake::trajectories::PiecewisePolynomial<double>::CubicHermite(
+          Eigen::Vector2d(time, time + .02), positions, velocities);
+  port.FixValue(context,
+                drake::Value<drake::trajectories::Trajectory<double>>(curve));
+}
+}  // namespace
+VectorXd JointTorquesToCartesianForces(const MatrixXd& jacobian,
+                                        const VectorXd& reaction_torques) {
+  DRAKE_THROW_UNLESS(jacobian.rows() == 15 && jacobian.cols() == 20 &&
+                     reaction_torques.size() == 20 && jacobian.allFinite() &&
+                     reaction_torques.allFinite());
+  VectorXd forces = VectorXd::Zero(15);
+  for (int i = 0; i < kFingers; ++i) {
+    const MatrixXd transpose = jacobian.block<3, 4>(3 * i, 4 * i).transpose();
+    const Eigen::JacobiSVD<MatrixXd> svd(
+        transpose, Eigen::ComputeThinU | Eigen::ComputeThinV);
+    forces.segment<3>(3 * i) = svd.solve(reaction_torques.segment<4>(4 * i));
+  }
+  return forces;
+}
+WujiControl::WujiControl(const Settings& settings, bool force_tracking)
+    : model(settings),
+      settings_(settings),
+      q_ref_(settings.initial_q),
+      v_ref_(VectorXd::Zero(20)),
+      last_torque_(VectorXd::Zero(20)),
+      force_tracking_(force_tracking) {
+  AddHand(&osc_plant_, nullptr, settings.hand);
+  osc_plant_.Finalize();
+  plant_context_ = osc_plant_.CreateDefaultContext();
+  osc_ = std::make_unique<systems::controllers::OperationalSpaceControl>(
+      osc_plant_, plant_context_.get(), false);
+  const auto& gains = settings.osc;
+  std::vector<std::string> names(20), velocities(20);
+  for (const auto& index : osc_plant_.GetJointIndices(
+           osc_plant_.GetModelInstanceByName("wujihand2_1-" + settings.hand))) {
+    const auto& joint = osc_plant_.get_joint(index);
+    if (!joint.num_positions()) continue;
+    names[joint.position_start()] = joint.name();
+    velocities[joint.velocity_start()] = joint.name() + "dot";
+  }
+  for (int finger = 0; finger < 5; ++finger) {
+    auto task = std::make_unique<systems::controllers::JointSpaceTrackingData>(
+        Task(finger), gains.JointSpaceKp.segment<4>(4 * finger).asDiagonal(),
+        gains.JointSpaceKd.segment<4>(4 * finger).asDiagonal(),
+        gains.W_posture.segment<4>(4 * finger).asDiagonal(), osc_plant_,
+        osc_plant_);
+    task->AddJointsToTrack(
+        {names.begin() + 4 * finger, names.begin() + 4 * finger + 4},
+        {velocities.begin() + 4 * finger, velocities.begin() + 4 * finger + 4});
+    task->DisableFeedforwardAccel({0, 1, 2, 3});
+    task->SetCmdAccelerationBounds(
+        VectorXd::Constant(4, -gains.joint_acceleration),
+        VectorXd::Constant(4, gains.joint_acceleration));
+    tasks_[finger] = task.get();
+    osc_->AddTrackingData(std::move(task));
+  }
+  if (force_tracking_) {
+    for (int finger = 0; finger < kFingers; ++finger) {
+      const auto& tip = *model.tips[finger];
+      osc_->AddForceTrackingData(
+          std::make_unique<systems::controllers::ExternalForceTrackingData>(
+              ForceTask(finger), gains.W_ee_lambda, osc_plant_, osc_plant_,
+              tip.body().name(), tip.GetFixedPoseInBodyFrame().translation()));
+    }
+  }
+  osc_->SetAccelerationCostWeights(gains.W_acceleration);
+  osc_->SetInputCostWeights(gains.W_input_regularization);
+  osc_->SetInputSmoothingCostWeights(gains.W_input_smoothing_regularization);
+  osc_->SetOsqpSolverOptions(
+      Load<solvers::SolverOptionsFromYaml>(
+          settings.controller.osc_qp_settings_file)
+          .GetAsSolverOptions(drake::solvers::OsqpSolver::id()));
+  osc_->Build();
+  auto& qp = osc_->get_mutable_inverse_dynamics_qp();
+  accel_bounds_ =
+      qp.get_mutable_prog()
+          .AddBoundingBoxConstraint(
+              VectorXd::Constant(20, -gains.joint_acceleration),
+              VectorXd::Constant(20, gains.joint_acceleration), qp.dv())
+          .evaluator();
+  osc_context_ = osc_->CreateDefaultContext();
+}
+void WujiControl::SetMode(bool c3) {
+  if (mode_c3_ == c3) return;
+  mode_c3_ = c3;
+  changed_ = true;
+  ready_ = false;
+  if (!c3) {
+    flatten_ = true;
+    have_sample_ = false;
+  }
+}
+bool WujiControl::SetSample(const VectorXd& sample) {
+  if (sample.size() != 20 || !sample.allFinite()) return false;
+  if (sample.isZero(1e-8)) {
+    have_sample_ = false;
+    return true;
+  }
+  if (mode_c3_) return false;
+  if ((sample.array() < model.lower.array()).any() ||
+      (sample.array() > model.upper.array()).any() ||
+      !model.JointSelfSafe(sample))
+    return false;
+  if (!have_sample_ || !sample_.isApprox(sample, 1e-8)) ready_ = false;
+  sample_ = sample;
+  have_sample_ = true;
+  return true;
+}
+bool WujiControl::SetTrajectory(const lcmt_timestamped_saved_traj& message) {
+  const LcmTrajectory saved(message.saved_traj);
+  if (!saved.HasTrajectory("joint_position_target")) return false;
+  const auto& q = saved.GetTrajectory("joint_position_target");
+  MatrixXd v = MatrixXd::Zero(20, q.time_vector.size()), torque, acceleration;
+  for (const auto& [name, data] :
+       std::vector<std::pair<std::string, MatrixXd*>>{
+           {"joint_velocity_target", &v}, {"joint_torque_target", &torque},
+           {"joint_acceleration_target", &acceleration}}) {
+    if (!saved.HasTrajectory(name)) continue;
+    const auto& block = saved.GetTrajectory(name);
+    if (block.time_vector.size() != q.time_vector.size() ||
+        !block.time_vector.isApprox(q.time_vector, 1e-12))
+      return false;
+    *data = block.datapoints;
+  }
+  VectorXd stiffness;
+  if (saved.HasTrajectory("joint_stiffness")) {
+    const auto& block = saved.GetTrajectory("joint_stiffness");
+    if (block.datapoints.rows() != 20 ||
+        block.datapoints.cols() != q.time_vector.size() ||
+        !block.time_vector.isApprox(q.time_vector) ||
+        !block.datapoints.allFinite() ||
+        (block.datapoints.array() <= 0).any() ||
+        (block.datapoints.array() > 100).any())
+      return false;
+    stiffness = block.datapoints.col(0);
+    if (!block.datapoints.isApprox(
+            stiffness.replicate(1, block.datapoints.cols())))
+      return false;
+  }
+  if (!SetReference(q.time_vector, q.datapoints, torque, v,
+                    message.utime * 1e-6, acceleration))
+    return false;
+  command_stiffness_ = stiffness;
+  return true;
+}
+bool WujiControl::SetReference(const VectorXd& times, const MatrixXd& q,
+                               const MatrixXd& torque, const MatrixXd& velocity,
+                               double reference_time, const MatrixXd& accelerations) {
+  if (times.size() < 2 || q.rows() != 20 || q.cols() != times.size() ||
+      (torque.size() && (torque.rows() != 20 || torque.cols() != times.size())) ||
+      !times.allFinite() || !q.allFinite() || !torque.allFinite() ||
+      (velocity.size() &&
+       (velocity.rows() != 20 || velocity.cols() != times.size() ||
+        !velocity.allFinite())) ||
+      (accelerations.size() &&
+       (accelerations.rows() != 20 || accelerations.cols() != times.size() ||
+        !accelerations.allFinite())))
+    return false;
+  for (int i = 1; i < times.size(); ++i)
+    if (times[i] <= times[i - 1]) return false;
+  const double stamp = reference_time >= 0 ? reference_time : times[0];
+  // Updated solve-time estimates can move the first scheduled knot backward.
+  // Order packets by their measurement/publication timestamp instead.
+  if (times_.size() && stamp < reference_time_) return false;
+  for (int column = 0; column < q.cols(); ++column)
+    if ((q.col(column).array() < model.lower.array() - .001).any() ||
+        (q.col(column).array() > model.upper.array() + .001).any()) {
+      ++rejected_plans_;
+      return false;
+    }
+  times_ = times;
+  positions_ = q;
+  for (int column = 0; column < q.cols(); ++column)
+    positions_.col(column) =
+        q.col(column).cwiseMax(model.lower).cwiseMin(model.upper);
+  velocities_ = velocity.size() ? velocity : MatrixXd::Zero(20, times.size());
+  torques_ = torque;
+  have_torque_plan_ = torque.size() != 0;
+  cartesian_forces_ = MatrixXd::Zero(15, times.size());
+  reactions_ = MatrixXd::Zero(20, times.size());
+  if ((force_tracking_ || torque_feedforward_) && have_torque_plan_) {
+    for (int k = 0; k < times.size(); ++k) {
+      osc_plant_.SetPositions(plant_context_.get(), positions_.col(k));
+      osc_plant_.SetVelocities(plant_context_.get(), velocities_.col(k));
+      const int interval = std::min<int>(k, times.size() - 2);
+      const VectorXd acceleration = accelerations.size()
+          ? VectorXd(accelerations.col(k))
+          : VectorXd((velocities_.col(interval + 1) - velocities_.col(interval)) /
+                     (times[interval + 1] - times[interval]));
+      MatrixXd mass(20, 20);
+      VectorXd bias(20);
+      osc_plant_.CalcMassMatrix(*plant_context_, &mass);
+      osc_plant_.CalcBiasTerm(*plant_context_, &bias);
+      // u is actuator torque. The force variable in OSC is the world-frame
+      // reaction ON the hand: J^T f = M*vdot + C - gravity - u_plan.
+      const VectorXd reaction = mass * acceleration + bias -
+          osc_plant_.CalcGravityGeneralizedForces(*plant_context_) - torques_.col(k);
+      reactions_.col(k) = reaction;
+      if (!force_tracking_) continue;
+      cartesian_forces_.col(k) = JointTorquesToCartesianForces(
+          model.Jacobian(positions_.col(k)), reaction);
+      // Tuning diagnostic only: planned reaction torque vs the torque the
+      // fingertip force reproduces (J^T F), first knot.
+      if (std::getenv("OSC_DEBUG_FORCES") && k == 0) {
+        const MatrixXd jacobian = model.Jacobian(positions_.col(k));
+        VectorXd reproduced(20);
+        for (int i = 0; i < kFingers; ++i)
+          reproduced.segment<4>(4 * i) =
+              jacobian.block<3, 4>(3 * i, 4 * i).transpose() *
+              cartesian_forces_.col(k).segment<3>(3 * i);
+        std::cout << "OSCTAU reaction " << reaction.transpose()
+                  << " | reproduced " << reproduced.transpose() << std::endl;
+      }
+    }
+  }
+  reference_time_ = stamp;
+  command_stiffness_.resize(0);
+  return true;
+}
+void WujiControl::SetMeasuredTorques(const VectorXd& torque, double time) {
+  if (torque.size() == 20 && torque.allFinite() &&
+      time >= measured_torque_time_) {
+    measured_torque_ = torque;
+    measured_torque_time_ = time;
+  }
+}
+VectorXd WujiControl::Interpolate(const MatrixXd& data, double time) const {
+  if (time <= times_[0]) return data.col(0);
+  for (int i = 1; i < times_.size(); ++i)
+    if (time < times_[i]) {
+      const double alpha = (time - times_[i - 1]) / (times_[i] - times_[i - 1]);
+      return (1 - alpha) * data.col(i - 1) + alpha * data.col(i);
+    }
+  return data.col(data.cols() - 1);
+}
+void WujiControl::AdvanceReference(const VectorXd& goal, double dt,
+                                   double speed) {
+  const auto& gains = settings_.osc;
+  const VectorXd before = q_ref_;
+  const VectorXd delta = goal - before;
+  // Synchronized: every joint moves along the straight joint-space line to
+  // the goal (the path the LLM query checks), at the pace of the most limited
+  // joint. Per-joint caps would bend the path and can drive neighboring
+  // fingers into each other.
+  double rate = 1 / dt;  // Fraction of the remaining move per second.
+  for (int i = 0; i < 20; ++i) {
+    if (std::abs(delta[i]) < 1e-12) continue;
+    const double cap = std::min(
+        {speed, model.velocity_limits[i],
+         std::sqrt(2 * gains.joint_acceleration * std::abs(delta[i]))});
+    rate = std::min(rate, cap / std::abs(delta[i]));
+  }
+  const VectorXd change = rate * delta - v_ref_;
+  const double largest = change.cwiseAbs().maxCoeff();
+  v_ref_ += largest > gains.joint_acceleration * dt
+                ? VectorXd(change * (gains.joint_acceleration * dt / largest))
+                : change;
+  VectorXd next =
+      (before + dt * v_ref_).cwiseMax(model.lower).cwiseMin(model.upper);
+  for (int i = 0; i < 20; ++i)
+    if ((goal[i] - next[i]) * delta[i] < 0) next[i] = goal[i];
+  // Cube contact is modeled by joint-space C3 and may involve any segment.
+  // Reject self collision, rather than forbidding finger-segment/cube contact.
+  if (model.JointSelfSafe(next) && model.JointSelfSafe((before + next) / 2)) {
+    q_ref_ = next;
+  } else {
+    for (int finger = 0; finger < 5; ++finger) {
+      VectorXd partial = q_ref_;
+      partial.segment<4>(4 * finger) = next.segment<4>(4 * finger);
+      if (model.JointSelfSafe(partial) &&
+          model.JointSelfSafe((before + partial) / 2))
+        q_ref_ = partial;
+    }
+    ++rejected_plans_;
+  }
+  v_ref_ = (q_ref_ - before) / dt;
+}
+VectorXd WujiControl::Compute(const VectorXd& q, const VectorXd& v,
+                              const VectorXd& cube, double time) {
+  DRAKE_THROW_UNLESS(q.size() == 20 && v.size() == 20 && cube.size() == 13 &&
+                     q.allFinite() && v.allFinite() && cube.allFinite());
+  if (initialized_ && time <= last_time_) return last_torque_;
+  const auto& gains = settings_.osc;
+  const double dt = initialized_ ? std::clamp(time - last_time_, 1e-6,
+                                              2 / gains.controller_frequency)
+                                 : 1 / gains.controller_frequency;
+  model.SetCube(cube);
+  if (!initialized_ || changed_) {
+    q_ref_ = q.cwiseMax(model.lower).cwiseMin(model.upper);
+    v_ref_.setZero();
+    initialized_ = true;
+    changed_ = false;
+  }
+  const bool fresh =
+      times_.size() > 1 &&
+      time - std::max(reference_time_, times_[0]) < gains.max_plan_age &&
+      time - times_[times_.size() - 1] < .02 &&
+      times_[0] - time < gains.max_plan_age;
+  force_target_.setZero();
+  if (mode_c3_ && command_stiffness_.size()) {
+    // The quasidynamic input is the spring's rest angle, not the predicted
+    // contact-deflected joint angle. Use the same finite stiffness as C3.
+    if (fresh) q_ref_ = Interpolate(positions_, time);
+    last_torque_ = ImplicitJointServo(osc_plant_, plant_context_.get(), q, v,
+                                      q_ref_, command_stiffness_, dt);
+    last_time_ = time;
+    debug_.utime = std::llround(time * 1e6);
+    debug_.fsm_state = 1;
+    return last_torque_;
+  }
+  VectorXd desired_velocity;
+  // As in sampling_c3, the latest C3 plan is tracked directly as a first-order
+  // hold of its joint-position knots. Past the final knot, the trajectory
+  // clamps to that knot rather than being discarded as stale.
+  const bool track_plan = mode_c3_ && times_.size() > 1;
+  if (track_plan) {
+    ready_ = false;
+    q_ref_ = Interpolate(positions_, time);
+    v_ref_ = Interpolate(velocities_, time);
+  } else if (mode_c3_) {
+    ready_ = false;
+    AdvanceReference(q_ref_, dt, gains.joint_velocity);
+  } else {
+    if (flatten_) {
+      AdvanceReference(settings_.geometry.flat_q, dt,
+                       gains.reposition_joint_speed);
+      if ((q_ref_ - settings_.geometry.flat_q).cwiseAbs().maxCoeff() < 1e-4 &&
+          (q - settings_.geometry.flat_q).cwiseAbs().maxCoeff() <
+              gains.flatten_tolerance &&
+          v.cwiseAbs().maxCoeff() < gains.settled_joint_velocity)
+        flatten_ = false;
+    } else if (have_sample_) {
+      AdvanceReference(sample_, dt, gains.reposition_joint_speed);
+      ready_ = (q_ref_ - sample_).cwiseAbs().maxCoeff() < 1e-4 &&
+               (q - sample_).cwiseAbs().maxCoeff() < .005 &&
+               v.cwiseAbs().maxCoeff() < gains.settled_joint_velocity;
+    }
+  }
+  if (!desired_velocity.size()) desired_velocity = v_ref_;
+  const VectorXd velocity_cap =
+      model.velocity_limits.cwiseMin(gains.joint_velocity);
+  desired_velocity =
+      desired_velocity.cwiseMax(-velocity_cap).cwiseMin(velocity_cap);
+  systems::OutputVector<double> output(q, v, VectorXd::Zero(20));
+  output.SetIMUAccelerations(Vector3d::Zero());
+  output.set_timestamp(time);
+  osc_context_->SetTime(time);
+  osc_->get_input_port_robot_output().FixValue(osc_context_.get(), output);
+  for (int finger = 0; finger < 5; ++finger) {
+    tasks_[finger]->SetWeightMatrix(
+        (mode_c3_ ? gains.W_posture : gains.W_reposition)
+            .segment<4>(4 * finger)
+            .asDiagonal());
+    if (track_plan) {
+      osc_->get_input_port_tracking_data(Task(finger))
+          .FixValue(osc_context_.get(),
+                    drake::Value<drake::trajectories::Trajectory<double>>(
+                        drake::trajectories::PiecewisePolynomial<double>::
+                            FirstOrderHold(times_, MatrixXd(positions_.middleRows(
+                                                       4 * finger, 4)))));
+    } else {
+      FixTrajectory(osc_->get_input_port_tracking_data(Task(finger)),
+                    osc_context_.get(), q_ref_.segment<4>(4 * finger),
+                    desired_velocity.segment<4>(4 * finger), time);
+    }
+  }
+  VectorXd lower = VectorXd::Constant(20, -gains.joint_acceleration),
+           upper = -lower;
+  const double horizon = gains.joint_limit_horizon;
+  for (int i = 0; i < 20; ++i) {
+    lower[i] = std::max(
+        {lower[i],
+         2 * (model.lower[i] - q[i] - horizon * v[i]) / (horizon * horizon),
+         (-velocity_cap[i] - v[i]) / horizon});
+    upper[i] = std::min(
+        {upper[i],
+         2 * (model.upper[i] - q[i] - horizon * v[i]) / (horizon * horizon),
+         (velocity_cap[i] - v[i]) / horizon});
+    if (v[i] > velocity_cap[i])
+      lower[i] = std::min(lower[i], (-velocity_cap[i] - v[i]) / horizon);
+    if (v[i] < -velocity_cap[i])
+      upper[i] = std::max(upper[i], (velocity_cap[i] - v[i]) / horizon);
+    if (lower[i] > upper[i])
+      lower[i] = upper[i] = -gains.JointSpaceKd[i] * v[i];
+  }
+  accel_bounds_->UpdateLowerBound(lower);
+  accel_bounds_->UpdateUpperBound(upper);
+  auto& qp = osc_->get_mutable_inverse_dynamics_qp();
+  const VectorXd measured =
+      std::abs(time - measured_torque_time_) <= 4 / gains.controller_frequency
+          ? measured_torque_
+          : VectorXd::Zero(20);
+  const bool track_forces = force_tracking_ && track_plan && have_torque_plan_;
+  // Full cancellation of sampled contact reactions integrates force against
+  // an obstructed position target: each update adds the requested acceleration
+  // torque to the previous contact load. Retain finite contact impedance.
+  force_target_ = track_forces ? Interpolate(cartesian_forces_, time) : VectorXd::Zero(15);
+  // Tuning diagnostic only: per-finger force target norms (N).
+  if (std::getenv("OSC_DEBUG_FORCES") && track_forces) {
+    std::cout << "OSCDBG t=" << time;
+    for (int finger = 0; finger < kFingers; ++finger)
+      std::cout << " " << force_target_.segment<3>(3 * finger).norm();
+    std::cout << std::endl;
+  }
+  // Cartesian force variables already account for the contact reaction in
+  // dynamics. Do not also inject the same measured reaction as a disturbance.
+  const bool feedforward = torque_feedforward_ && track_plan && have_torque_plan_;
+  const VectorXd compensated =
+      track_forces ? VectorXd::Zero(20)
+      : feedforward
+          ? (feedforward_limit_ > 0
+                 ? VectorXd(Interpolate(reactions_, time)
+                                .cwiseMax(-feedforward_limit_)
+                                .cwiseMin(feedforward_limit_))
+                 : Interpolate(reactions_, time))
+                    : VectorXd(gains.contact_torque_compensation * measured);
+  qp.SetExternalGeneralizedForces(compensated);
+  osc_->SetForceTrackingEnabled(track_forces);
+  if (force_tracking_) {
+    for (int finger = 0; finger < kFingers; ++finger)
+      FixTrajectory(osc_->get_input_port_tracking_data(ForceTask(finger)),
+                    osc_context_.get(), force_target_.segment<3>(3 * finger),
+                    Vector3d::Zero(), time);
+  }
+  last_torque_ = osc_->get_output_port_osc_command()
+                     .Eval<systems::TimestampedVector<double>>(*osc_context_)
+                     .get_data();
+  debug_ =
+      osc_->get_output_port_osc_debug().Eval<lcmt_osc_output>(*osc_context_);
+  debug_.fsm_state = mode_c3_ ? 1 : 0;
+  if (!osc_->last_solution_success() || !last_torque_.allFinite()) {
+    ++failures_;
+    osc_plant_.SetPositions(plant_context_.get(), q);
+    osc_plant_.SetVelocities(plant_context_.get(), v);
+    MatrixXd mass(20, 20);
+    osc_plant_.CalcMassMatrix(*plant_context_, &mass);
+    VectorXd bias(20);
+    osc_plant_.CalcBiasTerm(*plant_context_, &bias);
+    const VectorXd acceleration =
+        (gains.JointSpaceKp.array() * (q_ref_ - q).array() -
+         gains.JointSpaceKd.array() * v.array())
+            .matrix()
+            .cwiseMax(-gains.joint_acceleration)
+            .cwiseMin(gains.joint_acceleration);
+    last_torque_ = mass * acceleration + bias -
+                   osc_plant_.CalcGravityGeneralizedForces(*plant_context_) -
+                   compensated;
+  }
+  last_torque_ =
+      last_torque_.cwiseMax(-model.effort_limits).cwiseMin(model.effort_limits);
+  last_time_ = time;
+  return last_torque_;
+}
+}  // namespace dairlib::wuji
+
+namespace dairlib::wuji {
+using drake::trajectories::PiecewisePolynomial;
+using drake::trajectories::Trajectory;
+WujiPositionSplitter::WujiPositionSplitter(std::string name)
+    : trajectory_name_(std::move(name)) {
+  set_name("wuji_" + trajectory_name_ + "_splitter");
+  DeclareAbstractInputPort("lcmt_timestamped_saved_traj",
+                           drake::Value<lcmt_timestamped_saved_traj>{});
+  for (int i = 0; i < kFingers; ++i)
+    DeclareAbstractOutputPort(
+        kFingerNames[i],
+        []() -> std::unique_ptr<drake::AbstractValue> {
+          return std::make_unique<drake::Value<Trajectory<double>>>(
+              PiecewisePolynomial<double>(VectorXd::Zero(4)));
+        },
+        [this, i](const Context& context, drake::AbstractValue* output) {
+          Output(context, output, i);
+        });
+}
+void WujiPositionSplitter::Output(const Context& context,
+                                  drake::AbstractValue* output,
+                                  int finger) const {
+  auto& curve = dynamic_cast<PiecewisePolynomial<double>&>(
+      output->get_mutable_value<Trajectory<double>>());
+  const auto& message =
+      get_input_port_trajectory().Eval<lcmt_timestamped_saved_traj>(context);
+  const LcmTrajectory saved(message.saved_traj);
+  if (!saved.HasTrajectory(trajectory_name_)) {
+    curve = PiecewisePolynomial<double>(VectorXd::Zero(4));
+    return;
+  }
+  const auto& block = saved.GetTrajectory(trajectory_name_);
+  DRAKE_THROW_UNLESS(block.datapoints.rows() == 20 &&
+                     block.time_vector.size() >= 2);
+  DRAKE_THROW_UNLESS(block.datapoints.cols() == block.time_vector.size() &&
+                     block.datapoints.allFinite() &&
+                     block.time_vector.allFinite());
+  for (int i = 1; i < block.time_vector.size(); ++i)
+    DRAKE_THROW_UNLESS(block.time_vector[i] > block.time_vector[i - 1]);
+  curve = PiecewisePolynomial<double>::FirstOrderHold(
+      block.time_vector, MatrixXd(block.datapoints.middleRows(4 * finger, 4)));
+}
+}  // namespace dairlib::wuji
+
+namespace dairlib::wuji {
+namespace {
+lcmt_c3_state StateMessage(const VectorXd& value, double time,
+                           std::vector<std::string> names = {}) {
+  lcmt_c3_state message{};
+  message.utime = std::llround(time * 1e6);
+  message.num_states = value.size();
+  message.state.assign(value.data(), value.data() + value.size());
+  if (names.empty())
+    for (int i = 0; i < value.size(); ++i)
+      names.push_back("x_" + std::to_string(i));
+  message.state_names = std::move(names);
+  return message;
+}
+VectorXd Read(const lcmt_c3_state& message, int size) {
+  DRAKE_THROW_UNLESS(message.num_states == size &&
+                     message.state.size() == static_cast<size_t>(size));
+  VectorXd value = Eigen::Map<const Eigen::VectorXf>(message.state.data(), size)
+                       .cast<double>();
+  DRAKE_THROW_UNLESS(value.allFinite());
+  return value;
+}
+}  // namespace
+
+WujiOscSystem::WujiOscSystem(const Settings& settings, bool forces,
+                             bool continuous, bool trajectory_playback)
+    : settings_(settings),
+      force_tracking_(forces),
+      continuous_c3_(continuous),
+      trajectory_playback_(trajectory_playback),
+      control_(std::make_unique<WujiControl>(settings, forces)) {
+  set_name("wuji_osc");
+  DeclareVectorInputPort("hand_state",
+                         systems::OutputVector<double>(20, 20, 20));
+  DeclareVectorInputPort("object_state", systems::StateVector<double>(7, 6));
+  DeclareAbstractInputPort("trajectory",
+                           drake::Value<lcmt_timestamped_saved_traj>{});
+  DeclareAbstractInputPort("mode", drake::Value<lcmt_sampling_c3_debug>{});
+  DeclareAbstractInputPort("sample", drake::Value<lcmt_c3_state>{});
+  DeclareAbstractInputPort("measured_forces", drake::Value<lcmt_c3_state>{});
+  const drake::trajectories::PiecewisePolynomial<double> zero(
+      VectorXd::Zero(4));
+  for (const std::string kind : {"position", "force", "velocity"})
+    for (const auto& name : kFingerNames)
+      DeclareAbstractInputPort(
+          name + "_" + kind,
+          drake::Value<drake::trajectories::Trajectory<double>>(zero));
+  output_state_ = DeclareAbstractState(drake::Value<Output>{});
+  DeclareForcedUnrestrictedUpdateEvent(&WujiOscSystem::Update);
+  DeclareVectorOutputPort("command", systems::TimestampedVector<double>(20),
+                          &WujiOscSystem::Command);
+  DeclareAbstractOutputPort("debug", &WujiOscSystem::Debug);
+  DeclareAbstractOutputPort("ready", &WujiOscSystem::Ready);
+  DeclareAbstractOutputPort("status", &WujiOscSystem::Status);
+}
+drake::systems::EventStatus WujiOscSystem::Update(
+    const Context& context, drake::systems::State<double>* state) const {
+  const auto* hand = EvalVectorInput<systems::OutputVector>(context, 0);
+  const auto& old = context.get_abstract_state<Output>(output_state_);
+  const double t = hand->get_timestamp();
+  if (t >= old.stamp &&
+      t - old.stamp < 1 / settings_.osc.controller_frequency - 1e-9)
+    return drake::systems::EventStatus::Succeeded();
+  auto& out = state->get_mutable_abstract_state<Output>(output_state_);
+  if (t < old.stamp) {
+    control_ = std::make_unique<WujiControl>(settings_, force_tracking_);
+    control_->set_torque_feedforward(torque_feedforward_, feedforward_limit_);
+    out = Output{};
+  }
+  const auto* object = EvalVectorInput<systems::StateVector>(context, 1);
+  VectorXd cube(13);
+  cube << object->GetPositions(), object->GetVelocities();
+  if (cube.head<4>().norm() < 1e-12) cube.head(7) = settings_.initial_cube;
+  cube.head<4>().normalize();
+  const auto mode =
+      continuous_c3_
+          ? lcmt_sampling_c3_debug{}
+          : get_input_port_mode().Eval<lcmt_sampling_c3_debug>(context);
+  const bool track = continuous_c3_ || mode.is_c3_mode ||
+                     (trajectory_playback_ && !mode.llm_sample_is_valid);
+  const bool enter_reposition = control_->mode_c3() && !track;
+  control_->SetMode(track);
+  if (trajectory_playback_ && enter_reposition)
+    control_->SetSample(VectorXd::Zero(20));
+  const auto& sample = get_input_port_sample().Eval<lcmt_c3_state>(context);
+  if (!continuous_c3_ && sample.num_states == 20)
+    control_->SetSample(Read(sample, 20));
+  const auto& force = get_input_port_forces().Eval<lcmt_c3_state>(context);
+  if (force.num_states == 20)
+    control_->SetMeasuredTorques(Read(force, 20), force.utime * 1e-6);
+  const auto& message =
+      get_input_port_trajectory().Eval<lcmt_timestamped_saved_traj>(context);
+  if (message.saved_traj.num_trajectories &&
+      message.utime != out.trajectory_stamp) {
+    const LcmTrajectory saved(message.saved_traj);
+    if (saved.HasTrajectory("joint_stiffness")) {
+      if (control_->SetTrajectory(message))
+        out.trajectory_stamp = message.utime;
+    } else if (saved.HasTrajectory("joint_position_target")) {
+      const auto& times =
+          saved.GetTrajectory("joint_position_target").time_vector;
+      MatrixXd positions(20, times.size()), forces,
+          velocities;
+      const bool has_torque = saved.HasTrajectory("joint_torque_target");
+      if (has_torque) forces.resize(20, times.size());
+      const bool has_velocity = saved.HasTrajectory("joint_velocity_target");
+      if (has_velocity) velocities.resize(20, times.size());
+      for (int i = 0; i < kFingers; ++i) {
+        const auto& position =
+            get_input_port_position(i)
+                .Eval<drake::trajectories::Trajectory<double>>(context);
+        for (int k = 0; k < times.size(); ++k) {
+          positions.block<4, 1>(4 * i, k) = position.value(times[k]);
+          if (has_torque)
+            forces.block<4, 1>(4 * i, k) =
+                get_input_port_force(i)
+                    .Eval<drake::trajectories::Trajectory<double>>(context)
+                    .value(times[k]);
+          if (has_velocity)
+            velocities.block<4, 1>(4 * i, k) =
+                get_input_port_velocity(i)
+                    .Eval<drake::trajectories::Trajectory<double>>(context)
+                    .value(times[k]);
+        }
+      }
+      const bool has_acceleration = saved.HasTrajectory("joint_acceleration_target");
+      const bool acceleration_matches = !has_acceleration ||
+          (saved.GetTrajectory("joint_acceleration_target").time_vector.size() == times.size() &&
+           saved.GetTrajectory("joint_acceleration_target").time_vector.isApprox(times, 1e-12));
+      if (acceleration_matches && control_->SetReference(times, positions, forces, velocities,
+                                 message.utime * 1e-6,
+                                 has_acceleration
+                                     ? saved.GetTrajectory("joint_acceleration_target").datapoints
+                                     : MatrixXd{}))
+        out.trajectory_stamp = message.utime;
+    }
+  }
+  out.torque =
+      control_->Compute(hand->GetPositions(), hand->GetVelocities(), cube, t);
+  out.debug = control_->debug();
+  out.ready = StateMessage(VectorXd::Constant(1, control_->ready()), t,
+                           {"reposition_ready"});
+  Eigen::Vector2d status(control_->failures(), control_->rejected_plans());
+  out.status = StateMessage(status, t, {"osc_failures", "rejected_plans"});
+  out.stamp = t;
+  return drake::systems::EventStatus::Succeeded();
+}
+void WujiOscSystem::Command(const Context& context,
+                            systems::TimestampedVector<double>* output) const {
+  const auto& cached = context.get_abstract_state<Output>(output_state_);
+  output->get_mutable_data() = cached.torque;
+  output->set_timestamp(cached.stamp);
+}
+void WujiOscSystem::Debug(const Context& c, lcmt_osc_output* output) const {
+  *output = c.get_abstract_state<Output>(output_state_).debug;
+}
+void WujiOscSystem::Ready(const Context& c, lcmt_c3_state* output) const {
+  *output = c.get_abstract_state<Output>(output_state_).ready;
+}
+void WujiOscSystem::Status(const Context& c, lcmt_c3_state* output) const {
+  *output = c.get_abstract_state<Output>(output_state_).status;
+}
+
+}  // namespace dairlib::wuji
+
+#ifndef DAIRLIB_WUJI_NO_MAIN
+
 DEFINE_string(hand, "right", "left or right hand");
 DEFINE_string(lcm_url, "udpm://239.255.76.67:7667?ttl=0", "LCM URL");
 DEFINE_bool(force_tracking, false,
-            "Enable fingertip force tracking (also enabled by YAML)");
-int main(int argc, char** argv) {
+            "Override YAML Cartesian force tracking from the C3 joint torque plan");
+DEFINE_bool(trajectory_playback, false,
+            "Execute LLM PD trajectories with measured reposition readiness");
+DEFINE_bool(optuna_scenario, false,
+            "Hold the curled tuning posture, then track continuous C3");
+DEFINE_bool(reduced_model, false, "Execute quasidynamic C3 position commands");
+DEFINE_bool(yaw_mpc, false, "Hold the initial posture, then execute full-model yaw MPC");
+DEFINE_bool(roll_mpc, false, "Hold the initial posture, then execute full-model roll MPC");
+DEFINE_bool(yaw_grasp, false,
+            "Yaw grasp settings (as --yaw_mpc) for LLM-driven C3: flatten, "
+            "move to LLM samples, then track C3 (not continuous)");
+DEFINE_bool(torque_feedforward, false,
+            "With force tracking off: expect the plan's generalized contact "
+            "reaction, so the OSC outputs C3's planned joint torques when the "
+            "planned contact happens (any links)");
+DEFINE_double(torque_feedforward_limit, 0.,
+              "Per-joint bound (N m) on the torque feedforward (0: none)");
+DEFINE_double(controller_frequency, 0.,
+              "OSC rate (Hz; 0 = osc_params). The sim must publish states at "
+              "least this fast (wuji_sim --publish_rate)");
+DEFINE_double(joint_kp, -1,
+              "Joint tracking Kp for every joint (1/s^2; negative = osc_params)");
+DEFINE_double(joint_kd, -1,
+              "Joint tracking Kd for every joint (1/s; negative = osc_params)");
+DEFINE_double(joint_acceleration, -1,
+              "Joint acceleration bound (rad/s^2; negative = osc_params)");
+
+namespace dairlib::wuji {
+int DoMain(int argc, char** argv) {
   gflags::ParseCommandLineFlags(&argc, &argv, true);
-  using namespace dairlib;
-  using namespace dairlib::wuji;
-  const Settings s(FLAGS_hand);
-  const bool force_tracking =
+  Settings settings =
+      FLAGS_reduced_model ? ReducedSettings(FLAGS_hand)
+      : FLAGS_roll_mpc ? RollGraspSettings(FLAGS_hand)
+      : FLAGS_yaw_mpc || FLAGS_yaw_grasp ? YawGraspSettings(FLAGS_hand)
+      : FLAGS_optuna_scenario
+          ? OptunaSettings(
+                FLAGS_hand,
+                Load<OptunaScenario>("examples/wuji/optuna_scenario.yaml"))
+          : Settings(FLAGS_hand);
+  if (FLAGS_controller_frequency > 0)
+    settings.osc.controller_frequency = FLAGS_controller_frequency;
+  if (FLAGS_joint_kp >= 0) settings.osc.JointSpaceKp.setConstant(FLAGS_joint_kp);
+  if (FLAGS_joint_kd >= 0) settings.osc.JointSpaceKd.setConstant(FLAGS_joint_kd);
+  if (FLAGS_joint_acceleration >= 0)
+    settings.osc.joint_acceleration = FLAGS_joint_acceleration;
+  DRAKE_THROW_UNLESS(!(FLAGS_trajectory_playback &&
+                       (FLAGS_optuna_scenario || FLAGS_reduced_model)));
+  const bool forces =
       gflags::GetCommandLineFlagInfoOrDie("force_tracking").is_default
-          ? s.osc.force_tracking
+          ? settings.osc.force_tracking
           : FLAGS_force_tracking;
-  WujiControl control(s, force_tracking);
-  drake::lcm::DrakeLcm bus(FLAGS_lcm_url);
-  VectorXd q = s.initial_q, v = VectorXd::Zero(20), cube = VectorXd::Zero(13);
-  cube.head(7) = s.initial_cube;
-  int64_t stamp = -1, last_stamp = -1;
-  std::vector<std::string> effort_names;
-  drake::lcm::Subscribe<lcmt_robot_output>(
-      &bus, s.channels.wuji_state_channel, [&](const auto& m) {
-        if (m.num_positions == 20 && m.num_velocities == 20 &&
-            m.utime > stamp) {
-          q = Eigen::Map<const VectorXd>(m.position.data(), 20);
-          v = Eigen::Map<const VectorXd>(m.velocity.data(), 20);
-          stamp = m.utime;
-          effort_names = m.position_names;
-        }
-      });
-  drake::lcm::Subscribe<lcmt_object_state>(
-      &bus, s.channels.object_state_channels.at(0), [&](const auto& m) {
-        if (m.num_positions == 7 && m.num_velocities == 6) {
-          cube.head(7) = Eigen::Map<const VectorXd>(m.position.data(), 7);
-          cube.tail(6) = Eigen::Map<const VectorXd>(m.velocity.data(), 6);
-        }
-      });
-  drake::lcm::Subscribe<lcmt_sampling_c3_debug>(
-      &bus, s.channels.sampling_c3_debug_channel,
-      [&](const auto& m) { control.SetMode(m.is_c3_mode); });
-  drake::lcm::Subscribe<lcmt_c3_state>(
-      &bus, s.channels.fingertip_contact_forces_channel, [&](const auto& m) {
-        if (m.num_states == 15 && m.state.size() == 15)
-          control.SetMeasuredForces(
-              Eigen::Map<const Eigen::VectorXf>(m.state.data(), 15)
-                  .cast<double>(),
-              m.utime * 1e-6);
-      });
-  drake::lcm::Subscribe<lcmt_c3_state>(
-      &bus, s.channels.LLM_sample, [&](const auto& m) {
-        if (m.num_states == 15)
-          control.SetSample(
-              Eigen::Map<const Eigen::VectorXf>(m.state.data(), 15)
-                  .cast<double>());
-      });
-  drake::lcm::Subscribe<lcmt_timestamped_saved_traj>(
-      &bus, s.channels.tracking_trajectory_actor_channel,
-      [&](const auto& m) { control.SetTrajectory(m); });
-  std::cout << "Wuji " << s.hand
-            << " C++ OSC; five fingertip tasks; native OSC tracking debug on "
-            << s.channels.osc_debug_channel << std::endl;
-  while (true) {
-    bus.HandleSubscriptions(5);
-    if (stamp < 0 ||
-        stamp - last_stamp <
-            static_cast<int64_t>(1e6 / s.osc.controller_frequency) - 1)
-      continue;
-    last_stamp = stamp;
-    const auto tau = control.Compute(q, v, cube, stamp * 1e-6);
-    lcmt_robot_input input{};
-    input.utime = stamp;
-    input.num_efforts = 20;
-    input.effort_names = effort_names;
-    input.efforts.assign(tau.data(), tau.data() + 20);
-    drake::lcm::Publish(&bus, s.channels.wuji_input_channel, input);
-    lcmt_c3_state ready{};
-    ready.utime = stamp;
-    ready.num_states = 1;
-    ready.state = {control.ready() ? 1.f : 0.f};
-    ready.state_names = {"reposition_ready"};
-    drake::lcm::Publish(&bus, s.channels.reposition_ready_channel, ready);
-    if (s.osc.publish_debug_info)
-      drake::lcm::Publish(&bus, s.channels.osc_debug_channel, control.debug());
+  Plant hand_plant(0), object_plant(0);
+  AddHand(&hand_plant, nullptr, settings.hand);
+  hand_plant.Finalize();
+  drake::multibody::Parser(&object_plant)
+      .AddModels(settings.sim.object_models.at(0));
+  object_plant.Finalize();
+  drake::lcm::DrakeLcm lcm(FLAGS_lcm_url);
+  drake::systems::DiagramBuilder<double> builder;
+  using drake::systems::lcm::LcmPublisherSystem;
+  using drake::systems::lcm::LcmSubscriberSystem;
+  const drake::systems::TriggerTypeSet forced{
+      drake::systems::TriggerType::kForced};
+  auto* hand_receiver =
+      builder.AddSystem<systems::RobotOutputReceiver>(hand_plant);
+  auto* cube_sub =
+      builder.AddSystem(LcmSubscriberSystem::Make<lcmt_object_state>(
+          settings.channels.object_state_channels.at(0), &lcm));
+  auto* cube_receiver =
+      builder.AddSystem<systems::ObjectStateReceiver>(object_plant);
+  auto* trajectory_sub =
+      builder.AddSystem(LcmSubscriberSystem::Make<lcmt_timestamped_saved_traj>(
+          settings.channels.tracking_trajectory_actor_channel, &lcm));
+  auto* mode_sub =
+      builder.AddSystem(LcmSubscriberSystem::Make<lcmt_sampling_c3_debug>(
+          settings.channels.sampling_c3_debug_channel, &lcm));
+  const auto subscribe_state = [&](const std::string& channel) {
+    return builder.AddSystem(
+        LcmSubscriberSystem::Make<lcmt_c3_state>(channel, &lcm));
+  };
+  auto* sample_sub = subscribe_state(settings.channels.LLM_sample);
+  auto* force_sub =
+      subscribe_state(settings.channels.joint_contact_torques_channel);
+  auto* positions =
+      builder.AddSystem<WujiPositionSplitter>("joint_position_target");
+  auto* force_targets =
+      builder.AddSystem<WujiPositionSplitter>("joint_torque_target");
+  auto* velocities =
+      builder.AddSystem<WujiPositionSplitter>("joint_velocity_target");
+  auto* osc = builder.AddSystem<WujiOscSystem>(
+      settings, forces,
+      FLAGS_optuna_scenario || FLAGS_reduced_model || FLAGS_yaw_mpc ||
+          FLAGS_roll_mpc,
+      FLAGS_trajectory_playback);
+  DRAKE_THROW_UNLESS(!(forces && FLAGS_torque_feedforward));
+  osc->set_torque_feedforward(FLAGS_torque_feedforward,
+                              FLAGS_torque_feedforward_limit);
+  auto* command_sender =
+      builder.AddSystem<systems::RobotCommandSender>(hand_plant);
+  auto* command_pub =
+      builder.AddSystem(LcmPublisherSystem::Make<lcmt_robot_input>(
+          settings.channels.wuji_input_channel, &lcm, forced));
+  builder.Connect(hand_receiver->get_output_port(),
+                  osc->get_input_port_hand_state());
+  builder.Connect(cube_sub->get_output_port(), cube_receiver->get_input_port());
+  builder.Connect(cube_receiver->get_output_port(),
+                  osc->get_input_port_object_state());
+  builder.Connect(trajectory_sub->get_output_port(),
+                  positions->get_input_port_trajectory());
+  builder.Connect(trajectory_sub->get_output_port(),
+                  force_targets->get_input_port_trajectory());
+  builder.Connect(trajectory_sub->get_output_port(),
+                  velocities->get_input_port_trajectory());
+  builder.Connect(trajectory_sub->get_output_port(),
+                  osc->get_input_port_trajectory());
+  builder.Connect(mode_sub->get_output_port(), osc->get_input_port_mode());
+  builder.Connect(sample_sub->get_output_port(), osc->get_input_port_sample());
+  builder.Connect(force_sub->get_output_port(), osc->get_input_port_forces());
+  for (int i = 0; i < kFingers; ++i) {
+    builder.Connect(velocities->get_output_port_finger(i),
+                    osc->get_input_port_velocity(i));
+    builder.Connect(positions->get_output_port_finger(i),
+                    osc->get_input_port_position(i));
+    builder.Connect(force_targets->get_output_port_finger(i),
+                    osc->get_input_port_force(i));
   }
+  builder.Connect(osc->get_output_port_command(),
+                  command_sender->get_input_port());
+  builder.Connect(command_sender->get_output_port(),
+                  command_pub->get_input_port());
+  for (const auto& [channel, port] : std::vector<
+           std::pair<std::string, const drake::systems::OutputPort<double>*>>{
+           {settings.channels.reposition_ready_channel,
+            &osc->get_output_port_ready()},
+           {settings.channels.osc_status_channel,
+            &osc->get_output_port_status()}}) {
+    auto* pub = builder.AddSystem(
+        LcmPublisherSystem::Make<lcmt_c3_state>(channel, &lcm, forced));
+    builder.Connect(*port, pub->get_input_port());
+  }
+  if (settings.osc.publish_debug_info) {
+    auto* debug_pub =
+        builder.AddSystem(LcmPublisherSystem::Make<lcmt_osc_output>(
+            settings.channels.osc_debug_channel, &lcm, forced));
+    builder.Connect(osc->get_output_port_debug(), debug_pub->get_input_port());
+  }
+  std::shared_ptr<drake::systems::Diagram<double>> diagram = builder.Build();
+  systems::LcmDrivenLoop<lcmt_robot_output> loop(
+      &lcm, diagram, hand_receiver, settings.channels.wuji_state_channel, true);
+  auto& cube_context = diagram->GetMutableSubsystemContext(
+      *cube_sub, &loop.get_diagram_mutable_context());
+  cube_receiver->InitializeSubscriberPositions(object_plant, cube_context);
+  auto& initial = cube_context.get_mutable_abstract_state<lcmt_object_state>(0);
+  initial.position.assign(settings.initial_cube.data(),
+                          settings.initial_cube.data() + 7);
+  std::cout << "Wuji OSC diagram: five four-joint tasks; debug on "
+            << settings.channels.osc_debug_channel
+            << "; force tracking " << (forces ? "ON" : "OFF") << std::endl;
+  loop.Simulate();
+  return 0;
 }
+}  // namespace dairlib::wuji
+
+int main(int argc, char** argv) { return dairlib::wuji::DoMain(argc, argv); }
+#endif

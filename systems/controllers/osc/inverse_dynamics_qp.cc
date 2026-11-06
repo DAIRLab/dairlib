@@ -30,7 +30,8 @@ InverseDynamicsQp::InverseDynamicsQp(const MultibodyPlant<double>& plant,
       context_(context),
       nq_(plant.num_positions()),
       nv_(plant.num_velocities()),
-      nu_(plant.num_actuated_dofs()) {}
+      nu_(plant.num_actuated_dofs()),
+      external_generalized_force_(VectorXd::Zero(plant.num_velocities())) {}
 
 void InverseDynamicsQp::AddHolonomicConstraint(
     unique_ptr<const KinematicEvaluatorSet<double>> eval) {
@@ -177,6 +178,8 @@ void InverseDynamicsQp::UpdateDynamics(
   if (with_gravity_compensation_) {
     bias = bias - grav;
   }
+
+  bias -= external_generalized_force_;
 
   MatrixXd Jh = MatrixXd::Zero(nh_, nv_);
   VectorXd Jh_dot_v = VectorXd::Zero(nh_);

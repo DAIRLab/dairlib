@@ -1,0 +1,15 @@
+object_models: [examples/sampling_c3/block_ramp/urdf/cube/cube.sdf]
+franka_publish_rate: 1000
+object_publish_rate: 20
+actuator_delay: 0.000
+
+visualize_drake_sim: false
+publish_efforts: true
+
+dt: 0.001
+realtime_rate: 1
+
+q_init_franka: [2.191, 1.1, -1.33, -2.22, 1.30, 2.02, 0.08]
+# Cube resting flat on the table beside the ramp's low end (table z=-0.029,
+# cube half-width 0.04), with identity orientation.
+q_init_objects: [[1.0, 0.0, 0.0, 0.0, 0.355, 0.20, 0.011]]

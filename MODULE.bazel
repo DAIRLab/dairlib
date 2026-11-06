@@ -91,7 +91,15 @@ bazel_dep(name = "c3")
 git_override(
     module_name = "c3",
     remote = "https://github.com/DAIRLab/c3.git",
-    commit = "5c08cb2e14b1ab10e024cb46e8504970cffcd5ea"
+    commit = "5c08cb2e14b1ab10e024cb46e8504970cffcd5ea",
+    patches = [
+        "//tools/workspace/c3:stage_constraints.patch",
+        # Test penalize_input_change's value, not whether it is set.
+        "//tools/workspace/c3:penalize_input_change.patch",
+        # C3::AddAccelerationCost (from eric/stuff_for_ic3_tracking).
+        "//tools/workspace/c3:acceleration_cost.patch",
+    ],
+    patch_strip = 1,
 )
 
 

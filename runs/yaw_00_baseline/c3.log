@@ -1,0 +1,3 @@
+Setting C3 and LCS factory options for pose and position tracking.
+terminate called after throwing an instance of 'drake_vendor::YAML::BadFile'
+  what():  bad file: runs/yaw_00_baseline/c3_options.yaml

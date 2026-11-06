@@ -15,6 +15,9 @@ import numpy as np
 SCRIPT_DIR = op.dirname(op.dirname(op.abspath(__file__)))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
+LLM_DIR = op.join(op.dirname(op.dirname(SCRIPT_DIR)), "systems", "llm")
+if LLM_DIR not in sys.path:
+    sys.path.insert(0, LLM_DIR)
 
 import query_LLM as base  # noqa: E402
 import query_LLM_vision as vision  # noqa: E402

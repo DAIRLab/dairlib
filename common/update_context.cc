@@ -14,12 +14,23 @@ void UpdateContext(const int& n_q, const int& n_v, const int& n_u,
                    drake::multibody::MultibodyPlant<AutoDiffXd>& plant_ad,
                    drake::systems::Context<AutoDiffXd>* context_ad,
                    const Eigen::VectorXd& x) {
+  UpdateContext(n_q, n_v, n_u, plant, context, plant_ad, context_ad, x,
+                VectorXd::Constant(n_u, 1000));
+}
+
+void UpdateContext(const int& n_q, const int& n_v, const int& n_u,
+                   drake::multibody::MultibodyPlant<double>& plant,
+                   drake::systems::Context<double>* context,
+                   drake::multibody::MultibodyPlant<AutoDiffXd>& plant_ad,
+                   drake::systems::Context<AutoDiffXd>* context_ad,
+                   const Eigen::VectorXd& x,
+                   const Eigen::VectorXd& nominal_input) {
+  DRAKE_THROW_UNLESS(x.size() == n_q + n_v && x.allFinite() &&
+                     nominal_input.size() == n_u && nominal_input.allFinite());
   // Update autodiff.
   VectorXd xu_test(n_q + n_v + n_u);
 
-  // TODO u has always been set to a vector of 1000s here but unsure why or if
-  // it matters.
-  VectorXd test_u = 1000 * VectorXd::Ones(n_u);
+  const VectorXd& test_u = nominal_input;
 
   // Update context with respect to positions and velocities associated with
   // the candidate state.

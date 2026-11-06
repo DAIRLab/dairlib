@@ -1,0 +1,109 @@
+<?xml version="1.0"?>
+<!-- Fixed three-incline ramp (ramp.obj): X uphill, Y width centered at zero, Z
+     up, origin at the center of the leading edge on the ground. Three 15 degree
+     inclines (run 0.08 m, rise 0.0214 m) each followed by a 0.10 m landing; the
+     top platform spans x=[0.44, 0.54] m at z=0.0643 m. Collision geometry is the
+     exact convex decomposition into one prism per profile segment
+     (ramp_convex_0..5.obj). Friction 0.230769 (=3/13) combines with the
+     cube's 3/17 to 0.2 under Drake's 2*mu1*mu2/(mu1+mu2) rule. -->
+<sdf version="1.7" xmlns:drake="http://drake.mit.edu">
+  <model name="ramp">
+    <link name="ramp">
+      <inertial>
+        <mass>1.0</mass>
+        <inertia>
+          <ixx>0.004</ixx><iyy>0.004</iyy><izz>0.004</izz>
+          <ixy>0</ixy><ixz>0</ixz><iyz>0</iyz>
+        </inertia>
+      </inertial>
+      <visual name="ramp_visual">
+        <geometry>
+          <mesh>
+            <uri>ramp.obj</uri>
+          </mesh>
+        </geometry>
+        <material>
+          <diffuse>0.7 0.7 0.7 1</diffuse>
+        </material>
+      </visual>
+      <collision name="ramp_convex_0">
+        <geometry>
+          <mesh>
+            <uri>ramp_convex_0.obj</uri>
+            <drake:declare_convex/>
+          </mesh>
+        </geometry>
+        <drake:proximity_properties>
+          <drake:mu_static>0.230769</drake:mu_static>
+          <drake:mu_dynamic>0.230769</drake:mu_dynamic>
+          <drake:point_contact_stiffness>1e7</drake:point_contact_stiffness>
+        </drake:proximity_properties>
+      </collision>
+      <collision name="ramp_convex_1">
+        <geometry>
+          <mesh>
+            <uri>ramp_convex_1.obj</uri>
+            <drake:declare_convex/>
+          </mesh>
+        </geometry>
+        <drake:proximity_properties>
+          <drake:mu_static>0.230769</drake:mu_static>
+          <drake:mu_dynamic>0.230769</drake:mu_dynamic>
+          <drake:point_contact_stiffness>1e7</drake:point_contact_stiffness>
+        </drake:proximity_properties>
+      </collision>
+      <collision name="ramp_convex_2">
+        <geometry>
+          <mesh>
+            <uri>ramp_convex_2.obj</uri>
+            <drake:declare_convex/>
+          </mesh>
+        </geometry>
+        <drake:proximity_properties>
+          <drake:mu_static>0.230769</drake:mu_static>
+          <drake:mu_dynamic>0.230769</drake:mu_dynamic>
+          <drake:point_contact_stiffness>1e7</drake:point_contact_stiffness>
+        </drake:proximity_properties>
+      </collision>
+      <collision name="ramp_convex_3">
+        <geometry>
+          <mesh>
+            <uri>ramp_convex_3.obj</uri>
+            <drake:declare_convex/>
+          </mesh>
+        </geometry>
+        <drake:proximity_properties>
+          <drake:mu_static>0.230769</drake:mu_static>
+          <drake:mu_dynamic>0.230769</drake:mu_dynamic>
+          <drake:point_contact_stiffness>1e7</drake:point_contact_stiffness>
+        </drake:proximity_properties>
+      </collision>
+      <collision name="ramp_convex_4">
+        <geometry>
+          <mesh>
+            <uri>ramp_convex_4.obj</uri>
+            <drake:declare_convex/>
+          </mesh>
+        </geometry>
+        <drake:proximity_properties>
+          <drake:mu_static>0.230769</drake:mu_static>
+          <drake:mu_dynamic>0.230769</drake:mu_dynamic>
+          <drake:point_contact_stiffness>1e7</drake:point_contact_stiffness>
+        </drake:proximity_properties>
+      </collision>
+      <collision name="ramp_convex_5">
+        <geometry>
+          <mesh>
+            <uri>ramp_convex_5.obj</uri>
+            <drake:declare_convex/>
+          </mesh>
+        </geometry>
+        <drake:proximity_properties>
+          <drake:mu_static>0.230769</drake:mu_static>
+          <drake:mu_dynamic>0.230769</drake:mu_dynamic>
+          <drake:point_contact_stiffness>1e7</drake:point_contact_stiffness>
+        </drake:proximity_properties>
+      </collision>
+    </link>
+  </model>
+</sdf>

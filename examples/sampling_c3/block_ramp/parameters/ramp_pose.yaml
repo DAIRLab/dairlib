@@ -1,0 +1,11 @@
+# Welded pose of the fixed ramp (block_ramp/urdf/ramp.sdf). The ramp's origin is
+# the center of its low leading edge on the table (z=-0.029). Yawed -90 degrees,
+# its uphill axis points along world -y: it spans x=[0.43, 0.53] m and
+# y=[-0.27, 0.27] m, with the top platform at y=[-0.27, -0.17] m.
+model: examples/sampling_c3/block_ramp/urdf/ramp.sdf
+body: ramp
+quaternion_wxyz: [0.7071067811865476, 0, 0, -0.7071067811865476]
+position_xyz: [0.48, 0.27, -0.029]
+# Table friction for this demo. With the cube's 3/17, Drake's
+# 2*mu1*mu2/(mu1+mu2) gives the specified cube-table friction of 0.2.
+ground_friction: 0.23076923076923078

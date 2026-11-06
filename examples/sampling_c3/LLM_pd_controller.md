@@ -11,7 +11,7 @@ Build and run the controller alongside the existing simulation and OSC:
 bazel build //examples/sampling_c3:franka_LLM_pd_controller //examples/sampling_c3:franka_osc_controller
 ./bazel-bin/examples/sampling_c3/franka_LLM_pd_controller --demo_name=anything
 ./bazel-bin/examples/sampling_c3/franka_osc_controller --demo_name=anything --force_tracking=false
-python3 examples/sampling_c3/query_LLM_pd.py --demo-name anything
+python3 systems/llm/query_LLM_pd.py --demo-name anything
 ```
 
 For Procman, use `anything/franka_LLM_pd_sim_anything.pmd` or

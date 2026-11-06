@@ -1,0 +1,685 @@
+#pragma once
+
+#include <array>
+#include <chrono>
+#include <deque>
+#include <memory>
+
+#include <optional>
+
+#include "dairlib/lcmt_c3_state.hpp"
+#include "dairlib/lcmt_osc_output.hpp"
+#include "dairlib/lcmt_robot_input.hpp"
+#include "dairlib/lcmt_sampling_c3_debug.hpp"
+#include "dairlib/lcmt_timestamped_saved_traj.hpp"
+#include "examples/sampling_c3/parameter_headers/lcm_channels.h"
+#include "examples/sampling_c3/parameter_headers/osc_params.h"
+#include "examples/sampling_c3/parameter_headers/sampling_c3_controller_params.h"
+#include "systems/controllers/LLM_c3_controller.h"
+#include "systems/controllers/LLM_pd_controller.h"
+#include "systems/controllers/osc/joint_space_tracking_data.h"
+#include "systems/controllers/osc/operational_space_control.h"
+#include "systems/framework/output_vector.h"
+#include "systems/framework/state_vector.h"
+#include "systems/framework/timestamped_vector.h"
+
+#include "drake/common/trajectories/trajectory.h"
+#include "drake/common/yaml/yaml_io.h"
+#include "drake/geometry/scene_graph.h"
+#include "drake/multibody/plant/contact_results.h"
+#include "drake/multibody/plant/multibody_plant.h"
+#include "drake/systems/framework/diagram.h"
+#include "drake/systems/framework/leaf_system.h"
+
+namespace dairlib::wuji {
+inline constexpr int kFingers = 5, kJoints = 20;
+inline constexpr double kCubeSize = 0.04, kTipRadius = 0.008;
+inline const std::array<std::string, 5> kFingerNames{
+    "thumb", "index_finger", "middle_finger", "ring_finger", "pinky"};
+using Eigen::MatrixXd;
+using Eigen::Vector3d;
+using Eigen::VectorXd;
+using Plant = drake::multibody::MultibodyPlant<double>;
+using SceneGraph = drake::geometry::SceneGraph<double>;
+using Index = drake::multibody::ModelInstanceIndex;
+using Context = drake::systems::Context<double>;
+
+template <class T>
+T Load(const std::string& path) {
+  drake::yaml::LoadYamlOptions options;
+  options.allow_yaml_with_no_cpp = true;
+  return drake::yaml::LoadYamlFile<T>(path, {}, {}, options);
+}
+struct Kinematics {
+  Vector3d palm_center, palm_size, cube_position, mount_rpy;
+  double palm_top;
+  VectorXd flat_q;
+  std::vector<Vector3d> workspace_lower, workspace_upper, initial_positions;
+  std::vector<Eigen::Vector2d> palm_support_polygon;
+  template <class A>
+  void Serialize(A* a) {
+#define WUJI_VISIT(x) a->Visit(DRAKE_NVP(x))
+    WUJI_VISIT(mount_rpy);
+    WUJI_VISIT(palm_center);
+    WUJI_VISIT(palm_size);
+    WUJI_VISIT(cube_position);
+    WUJI_VISIT(palm_top);
+    WUJI_VISIT(palm_support_polygon);
+    WUJI_VISIT(flat_q);
+    WUJI_VISIT(workspace_lower);
+    WUJI_VISIT(workspace_upper);
+    WUJI_VISIT(initial_positions);
+  }
+};
+struct Channels : SamplingC3LcmChannels {
+  std::string wuji_state_channel, wuji_input_channel, lcs_state_channel,
+      reposition_ready_channel, finger_contact_forces_channel,
+      osc_status_channel, joint_contact_torques_channel;
+  template <class A>
+  void Serialize(A* a) {
+    SamplingC3LcmChannels::Serialize(a);
+    WUJI_VISIT(wuji_state_channel);
+    WUJI_VISIT(wuji_input_channel);
+    WUJI_VISIT(lcs_state_channel);
+    WUJI_VISIT(reposition_ready_channel);
+    WUJI_VISIT(finger_contact_forces_channel);
+    WUJI_VISIT(osc_status_channel);
+    WUJI_VISIT(joint_contact_torques_channel);
+  }
+};
+struct SimParams {
+  std::vector<std::string> object_models;
+  std::vector<VectorXd> q_init_objects;
+  VectorXd q_init_wuji, q_init_wuji_left;
+  double wuji_publish_rate, object_publish_rate, actuator_delay, dt,
+      realtime_rate, command_timeout, standby_joint_kp, standby_joint_kd,
+      standby_joint_acceleration;
+  bool visualize_drake_sim, publish_efforts;
+  template <class A>
+  void Serialize(A* a) {
+    WUJI_VISIT(object_models);
+    WUJI_VISIT(q_init_objects);
+    WUJI_VISIT(q_init_wuji);
+    WUJI_VISIT(q_init_wuji_left);
+    WUJI_VISIT(wuji_publish_rate);
+    WUJI_VISIT(object_publish_rate);
+    WUJI_VISIT(actuator_delay);
+    WUJI_VISIT(dt);
+    WUJI_VISIT(realtime_rate);
+    WUJI_VISIT(command_timeout);
+    WUJI_VISIT(standby_joint_kp);
+    WUJI_VISIT(standby_joint_kd);
+    WUJI_VISIT(standby_joint_acceleration);
+    WUJI_VISIT(visualize_drake_sim);
+    WUJI_VISIT(publish_efforts);
+  }
+};
+struct OscParams : SamplingC3OSCParams {
+  VectorXd JointSpaceKp, JointSpaceKd, W_posture, W_reposition, W_joint_torque;
+  double joint_acceleration, joint_velocity, joint_limit_horizon,
+      reposition_joint_speed, flatten_tolerance, settled_joint_velocity,
+      non_tip_clearance, max_plan_age, contact_torque_compensation;
+  bool force_tracking;
+  template <class A>
+  void Serialize(A* a) {
+    SamplingC3OSCParams::Serialize(a);
+    WUJI_VISIT(JointSpaceKp);
+    WUJI_VISIT(JointSpaceKd);
+    WUJI_VISIT(W_posture);
+    WUJI_VISIT(W_reposition);
+    WUJI_VISIT(W_joint_torque);
+    WUJI_VISIT(joint_acceleration);
+    WUJI_VISIT(joint_velocity);
+    WUJI_VISIT(joint_limit_horizon);
+    WUJI_VISIT(reposition_joint_speed);
+    WUJI_VISIT(flatten_tolerance);
+    WUJI_VISIT(settled_joint_velocity);
+    WUJI_VISIT(non_tip_clearance);
+    WUJI_VISIT(force_tracking);
+    WUJI_VISIT(max_plan_age);
+    WUJI_VISIT(contact_torque_compensation);
+  }
+};
+#undef WUJI_VISIT
+struct Settings {
+  explicit Settings(const std::string& side);
+  std::string hand;
+  SamplingC3ControllerParams controller;
+  Kinematics geometry;
+  Channels channels;
+  SimParams sim;
+  OscParams osc;
+  VectorXd initial_q, initial_cube;
+  std::string reduced_c3_options_file, reduced_llm_params_file;
+  // LCS palm: "box" (one enclosing box), "boxes" (<hand>_palm_boxes.json,
+  // tiles of the true wrist mesh top surface), or "urdf" (that surface as a
+  // non-convex mesh, <hand>_palm_surface.obj). Both from fit_palm.py.
+  std::string lcs_palm = "box";
+  // Vertical shift (m, + up) of the LCS palm geometry: the simulator's
+  // compliant cube rests a few mm into the rigid palm.
+  double lcs_palm_offset = 0;
+  // LCS cube contact spheres: the eight corners, plus (true) the twelve
+  // edge midpoints, which touch a cupped palm where corners cannot.
+  bool lcs_cube_edge_spheres = false;
+};
+struct MeshcatSettings {
+  int meshcat_port;
+  template <class A>
+  void Serialize(A* a) {
+    a->Visit(DRAKE_NVP(meshcat_port));
+  }
+};
+struct FingerContactSphere {
+  int finger;
+  std::string body;
+  Vector3d center;
+  double radius;
+  bool fingertip;
+  template <class A>
+  void Serialize(A* a) {
+    a->Visit(DRAKE_NVP(finger));
+    a->Visit(DRAKE_NVP(body));
+    a->Visit(DRAKE_NVP(center));
+    a->Visit(DRAKE_NVP(radius));
+    a->Visit(DRAKE_NVP(fingertip));
+  }
+};
+struct FingerContactFits {
+  std::vector<FingerContactSphere> spheres;
+  template <class A>
+  void Serialize(A* a) { a->Visit(DRAKE_NVP(spheres)); }
+};
+std::vector<FingerContactSphere> FittedFingerContacts(const std::string& side);
+// With model_contact_patches, replace finger collision meshes by the shared
+// CAD-inscribed spheres. Visuals, inertia, joints, and the palm are retained.
+Index AddHand(Plant* plant, SceneGraph* scene_graph, const std::string& hand,
+              const std::string& model_path = "", bool model_contact_patches = false);
+std::vector<drake::geometry::GeometryId> AddFixedUrdfPalm(
+    Plant* plant, const Settings& settings);
+using ContactPairs =
+    std::vector<drake::SortedPair<drake::geometry::GeometryId>>;
+using ContactGroups = std::vector<ContactPairs>;
+inline constexpr int kPalmContacts = 8;
+inline constexpr double kCubeCornerRadius = .0005;
+struct PalmBox {
+  Vector3d center, size, rpy;
+  template <class A>
+  void Serialize(A* a) {
+    a->Visit(DRAKE_NVP(center));
+    a->Visit(DRAKE_NVP(size));
+    a->Visit(DRAKE_NVP(rpy));
+  }
+};
+struct PalmBoxes {
+  std::vector<PalmBox> boxes;
+  template <class A>
+  void Serialize(A* a) {
+    a->Visit(DRAKE_NVP(boxes));
+  }
+};
+// The manipulated object: a cube (half = half edge) or a sphere (half =
+// radius), read from settings.controller.object_models[0].
+struct ObjectShape {
+  bool sphere = false;
+  double half = kCubeSize / 2;
+};
+ObjectShape LoadObjectShape(const Settings& settings);
+inline constexpr char kSphereObjectModel[] =
+    "examples/wuji/urdf/cube/sphere_4cm.sdf";
+// Switches sim and controller to the 4 cm sphere, centered where the cube
+// starts. The palm cup (~4-5 mm deep) cannot hold it alone: it settles into
+// the cage formed by the fingers' standoff posture.
+void UseSphereObject(Settings* settings);
+// LCS only: the palm (settings.lcs_palm) and eight cube-attached,
+// face-tangent corner spheres; one pair per corner and palm geometry, so a
+// "box" palm gives exactly kPalmContacts pairs. Register after the CAD and
+// finger proxies; these shapes collide only with each other. Never call this
+// helper in physical simulation. For a sphere object, the pairs are the
+// object's own sphere against each palm geometry (needs >= kPalmContacts
+// palm geometries, i.e. "boxes").
+ContactPairs AddLcsPalmContacts(Plant*, SceneGraph*, Index cube,
+                                const Settings&);
+// Actor-major full hand state: [q_hand(20), cube pose(7), v_hand(20),
+// cube angular/translational velocity(6)]. Hand inputs are joint torques.
+VectorXd JointState(const VectorXd& q, const VectorXd& v, const VectorXd& cube);
+// Desired-angle actuator used by the quasidynamic planner and execution.
+VectorXd ImplicitJointServo(const Plant&, Context*, const VectorXd& q,
+                           const VectorXd& v, const VectorXd& command,
+                           const VectorXd& stiffness, double period,
+                           double speed_fraction = .8, double damping_ratio = 1.);
+// Five separate finger groups contain every segment collision shape; the last
+// group contains all cube-corner/palm-box pairs. Resolve e.g. [2,2,2,2,2,4].
+ContactGroups HandCubeContactPairs(
+    const Plant& plant, Index hand, Index cube, const std::string& side,
+    const ContactPairs& palm_contacts);
+VectorXd FingerContactForces(const Plant& plant, const Context& context,
+                             Index hand, const std::string& side);
+VectorXd FingerContactForces(
+    const Plant& plant,
+    const drake::multibody::ContactResults<double>& contacts, Index hand,
+    const std::string& side);
+class HandModel {
+ public:
+  explicit HandModel(const Settings& settings, bool cube = true,
+                     const std::string& hand_path = "",
+                     const std::string& cube_path = "");
+  void SetState(const VectorXd& q, const VectorXd& v = VectorXd::Zero(20));
+  void SetCube(const VectorXd& cube);
+  MatrixXd Positions(const VectorXd& q);
+  MatrixXd Jacobian(const VectorXd& q);
+  bool Safe(const VectorXd& q, double clearance = -1);
+  bool JointSelfSafe(const VectorXd& q);
+  VectorXd TipCubeClearances(const VectorXd& q);
+  double TipCubeClearance(const VectorXd& q);
+  bool SolveIk(const MatrixXd& target, const VectorXd& seed, VectorXd* result,
+               double clearance = -1, double tolerance = .00001);
+  VectorXd State(const VectorXd& q, const VectorXd& v, const VectorXd& cube);
+  Plant* plant{};
+  SceneGraph* scene_graph{};
+  Index hand_index, cube_index;
+  std::unique_ptr<drake::systems::Diagram<double>> diagram;
+  std::unique_ptr<Context> context;
+  Context* pc{};
+  std::array<const drake::multibody::Frame<double>*, 5> tips;
+  VectorXd lower, upper, effort_limits, velocity_limits;
+
+ private:
+  Settings settings_;
+  std::vector<std::pair<drake::geometry::GeometryId,
+                        const drake::multibody::RigidBody<double>*>>
+      non_tip_;
+  std::vector<drake::geometry::GeometryId> palm_geometries_;
+  std::array<drake::geometry::GeometryId, 5> tip_geometries_;
+  Eigen::Matrix<double, 5, 1> tip_radii_;
+  drake::geometry::GeometryId cube_geometry_;
+  bool with_cube_;
+};
+}  // namespace dairlib::wuji
+
+namespace dairlib::wuji {
+struct OptunaScenario {
+  double duration, settling_duration, goal_yaw, fall_penalty,
+      fall_drop_below_palm, max_cube_distance;
+  Vector3d cube_center_right, cube_center_left;
+  VectorXd q_init_right, q_init_left;
+  template <class A>
+  void Serialize(A* a) {
+#define WUJI_OPTUNA_VISIT(x) a->Visit(DRAKE_NVP(x))
+    WUJI_OPTUNA_VISIT(duration);
+    WUJI_OPTUNA_VISIT(settling_duration);
+    WUJI_OPTUNA_VISIT(goal_yaw);
+    WUJI_OPTUNA_VISIT(fall_penalty);
+    WUJI_OPTUNA_VISIT(fall_drop_below_palm);
+    WUJI_OPTUNA_VISIT(max_cube_distance);
+    WUJI_OPTUNA_VISIT(cube_center_right);
+    WUJI_OPTUNA_VISIT(cube_center_left);
+    WUJI_OPTUNA_VISIT(q_init_right);
+    WUJI_OPTUNA_VISIT(q_init_left);
+#undef WUJI_OPTUNA_VISIT
+  }
+};
+
+Settings OptunaSettings(const std::string& side, const OptunaScenario& scenario,
+                        const std::string& c3_options_file = "");
+double QuaternionError(const Eigen::Vector4d& goal,
+                       const Eigen::Vector4d& actual);
+Eigen::Vector4d YawGoal(const Eigen::Vector4d& initial, double yaw);
+Eigen::Vector4d RollGoal(const Eigen::Vector4d& initial, double roll);
+bool CubeHasFallen(const Settings& settings, const OptunaScenario& scenario,
+                   const Vector3d& position);
+}  // namespace dairlib::wuji
+
+namespace dairlib::wuji {
+// Full-hand joint-space reference coordinator and shared inverse-dynamics OSC.
+// Minimum-norm world XYZ forces at the five fingertip contact frames, from
+// generalized reaction torques using the Jacobian-transpose pseudoinverse.
+VectorXd JointTorquesToCartesianForces(const MatrixXd& jacobian,
+                                        const VectorXd& reaction_torques);
+class WujiControl {
+ public:
+  explicit WujiControl(const Settings&, bool force_tracking = false);
+  void SetMode(bool c3);
+  bool SetSample(const VectorXd& sample);
+  bool SetTrajectory(const lcmt_timestamped_saved_traj&);
+  bool SetReference(const VectorXd& times, const MatrixXd& positions,
+                    const MatrixXd& torques,
+                    const MatrixXd& velocities = MatrixXd{},
+                    double reference_time = -1,
+                    const MatrixXd& accelerations = MatrixXd{});
+  void SetMeasuredTorques(const VectorXd& torque, double time);
+  VectorXd Compute(const VectorXd& q, const VectorXd& v, const VectorXd& cube,
+                   double t);
+  bool ready() const { return ready_; }
+  bool mode_c3() const { return mode_c3_; }
+  int failures() const { return failures_; }
+  int rejected_plans() const { return rejected_plans_; }
+  const lcmt_osc_output& debug() const { return debug_; }
+  const VectorXd& reference_q() const { return q_ref_; }
+  const MatrixXd& cartesian_force_plan() const { return cartesian_forces_; }
+  const VectorXd& cartesian_force_target() const { return force_target_; }
+  // Joint-space alternative to force tracking: the OSC is told to expect the
+  // plan's generalized contact reaction (M vdot + C - g - u_plan), so it
+  // outputs C3's planned joint torque when that contact happens, whichever
+  // links touch the object.
+  void set_torque_feedforward(bool on, double limit = 0) {
+    torque_feedforward_ = on;
+    feedforward_limit_ = limit;
+  }
+  HandModel model;
+
+ private:
+  VectorXd Interpolate(const MatrixXd&, double time) const;
+  void AdvanceReference(const VectorXd& goal, double dt, double speed);
+  Settings settings_;
+  Plant osc_plant_{0.0};
+  std::unique_ptr<Context> plant_context_, osc_context_;
+  std::unique_ptr<systems::controllers::OperationalSpaceControl> osc_;
+  std::array<systems::controllers::JointSpaceTrackingData*, 5> tasks_{};
+  std::shared_ptr<drake::solvers::BoundingBoxConstraint> accel_bounds_;
+  VectorXd q_ref_, v_ref_, sample_, last_torque_, times_;
+  VectorXd command_stiffness_;
+  MatrixXd positions_, velocities_, torques_, cartesian_forces_, reactions_;
+  bool torque_feedforward_ = false;
+  double feedforward_limit_ = 0;  // Per joint (N m); 0: unbounded.
+  VectorXd force_target_{VectorXd::Zero(15)};
+  VectorXd measured_torque_{VectorXd::Zero(20)};
+  bool force_tracking_, mode_c3_{false}, changed_{false}, initialized_{false},
+      ready_{false}, have_sample_{false}, flatten_{true}, have_torque_plan_{false};
+  double last_time_{-1}, reference_time_{-1}, measured_torque_time_{-1e6};
+  int failures_{0}, rejected_plans_{0};
+  lcmt_osc_output debug_{};
+};
+}  // namespace dairlib::wuji
+
+namespace dairlib::wuji {
+class WujiC3Controller {
+ public:
+  explicit WujiC3Controller(const Settings& settings);
+  void Update(const VectorXd& measured, const VectorXd& sample,
+              const VectorXd& subgoal, const VectorXd& final, bool ready,
+              double time, bool force_c3 = false);
+  systems::LLMC3Controller& controller() { return *controller_; }
+  const Context& context() const { return *context_; }
+
+ private:
+  SamplingC3ControllerParams params_;
+  std::vector<std::vector<drake::SortedPair<drake::geometry::GeometryId>>>
+      pairs_;
+  std::unique_ptr<drake::systems::Diagram<double>> diagram_;
+  std::unique_ptr<Context> model_context_, context_;
+  std::unique_ptr<drake::multibody::MultibodyPlant<drake::AutoDiffXd>>
+      plant_ad_;
+  std::unique_ptr<drake::systems::Context<drake::AutoDiffXd>> autodiff_context_;
+  std::unique_ptr<systems::LLMC3Controller> controller_;
+};
+}  // namespace dairlib::wuji
+
+namespace dairlib::wuji {
+class Actuation final : public drake::systems::LeafSystem<double> {
+ public:
+  explicit Actuation(const Settings& settings);
+  const auto& get_input_port_hand_state() const { return get_input_port(0); }
+  const auto& get_input_port_command() const { return get_input_port(1); }
+
+ private:
+  drake::systems::EventStatus Update(
+      const Context&, drake::systems::DiscreteValues<double>*) const;
+  void Output(const Context&, drake::systems::BasicVector<double>*) const;
+  Settings settings_;
+  Plant plant_{0};
+  std::unique_ptr<Context> plant_context_;
+  struct Command {
+    double time;
+    VectorXd torque;
+    std::chrono::steady_clock::time_point received;
+  };
+  mutable std::deque<Command> pending_;
+  mutable std::optional<Command> command_;
+  mutable VectorXd standby_q_, efforts_;
+  mutable bool was_active_{false};
+  mutable double received_stamp_{-1};
+};
+
+// Sample every physics step; publish a complete mean force window at the hand
+// feedback rate, so short impulses survive the slower LCM sampling period.
+class FingerForceSampler final : public drake::systems::LeafSystem<double> {
+ public:
+  FingerForceSampler(const Plant&, Index hand, const Settings&);
+
+ private:
+  drake::systems::EventStatus Update(
+      const Context&, drake::systems::DiscreteValues<double>*) const;
+  void Output(const Context&, systems::TimestampedVector<double>*) const;
+  void JointTorques(const Context&, systems::TimestampedVector<double>*) const;
+  const Plant& plant_;
+  Index hand_;
+  std::string side_;
+  int samples_;
+};
+
+// Optional tuning horizon. Default simulation remains a normal AdvanceTo loop;
+// the finite tuning run ends on the first C3 target's simulated-time deadline.
+class SimulationHorizon final : public drake::systems::LeafSystem<double> {
+ public:
+  SimulationHorizon(double duration, double period);
+  double end_time(const Context& context) const {
+    return context.get_discrete_state_vector().GetAtIndex(0);
+  }
+
+ private:
+  drake::systems::EventStatus Update(
+      const Context&, drake::systems::DiscreteValues<double>*) const;
+  double duration_;
+};
+}  // namespace dairlib::wuji
+
+namespace dairlib::wuji {
+// Wuji counterpart of TrifingerKinematics: typed measured states ->
+// 53-coordinate joint state, with normalized WXYZ object orientation and the
+// hand timestamp.
+class WujiKinematics final : public drake::systems::LeafSystem<double> {
+ public:
+  explicit WujiKinematics(const Settings& settings);
+  const auto& get_input_port_hand_state() const { return get_input_port(0); }
+  const auto& get_input_port_object_state() const { return get_input_port(1); }
+  const auto& get_output_port_lcs_state() const { return get_output_port(0); }
+
+ private:
+  void Output(const Context&, systems::TimestampedVector<double>*) const;
+  VectorXd initial_cube_;
+};
+
+// Standard timestamped-vector -> lcmt_c3_state sender for diagnostics.
+class WujiStateSender final : public drake::systems::LeafSystem<double> {
+ public:
+  explicit WujiStateSender(int size, const std::string& prefix);
+
+ private:
+  void Output(const Context&, lcmt_c3_state*) const;
+  std::vector<std::string> names_;
+};
+}  // namespace dairlib::wuji
+
+namespace dairlib::wuji {
+// Five-finger version of TrifingerPositionSplitter. The same system splits
+// either a 20-row joint position, velocity, or torque block into four-joint
+// trajectories.
+class WujiPositionSplitter final : public drake::systems::LeafSystem<double> {
+ public:
+  explicit WujiPositionSplitter(std::string trajectory_name);
+  const auto& get_input_port_trajectory() const { return get_input_port(0); }
+  const auto& get_output_port_finger(int finger) const {
+    return get_output_port(finger);
+  }
+
+ private:
+  void Output(const Context&, drake::AbstractValue*, int finger) const;
+  std::string trajectory_name_;
+};
+}  // namespace dairlib::wuji
+
+namespace dairlib::wuji {
+// Diagram adapter for the tested reference coordinator and native OSC QP.
+// Solves run in update events; output evaluations only read cached results.
+class WujiOscSystem final : public drake::systems::LeafSystem<double> {
+ public:
+  WujiOscSystem(const Settings&, bool force_tracking, bool continuous_c3,
+                bool trajectory_playback = false);
+  // See WujiControl::set_torque_feedforward (use without force tracking).
+  void set_torque_feedforward(bool on, double limit = 0) {
+    torque_feedforward_ = on;
+    feedforward_limit_ = limit;
+    control_->set_torque_feedforward(on, limit);
+  }
+  const auto& get_input_port_hand_state() const { return get_input_port(0); }
+  const auto& get_input_port_object_state() const { return get_input_port(1); }
+  const auto& get_input_port_trajectory() const { return get_input_port(2); }
+  const auto& get_input_port_mode() const { return get_input_port(3); }
+  const auto& get_input_port_sample() const { return get_input_port(4); }
+  const auto& get_input_port_forces() const { return get_input_port(5); }
+  const auto& get_input_port_position(int i) const {
+    return get_input_port(6 + i);
+  }
+  const auto& get_input_port_force(int i) const {
+    return get_input_port(11 + i);
+  }
+  const auto& get_input_port_velocity(int i) const {
+    return get_input_port(16 + i);
+  }
+  const auto& get_output_port_command() const { return get_output_port(0); }
+  const auto& get_output_port_debug() const { return get_output_port(1); }
+  const auto& get_output_port_ready() const { return get_output_port(2); }
+  const auto& get_output_port_status() const { return get_output_port(3); }
+
+ private:
+  struct Output {
+    VectorXd torque{VectorXd::Zero(20)};
+    lcmt_osc_output debug{};
+    lcmt_c3_state ready{}, status{};
+    double stamp{-1};
+    int64_t trajectory_stamp{-1};
+  };
+  drake::systems::EventStatus Update(const Context&,
+                                     drake::systems::State<double>*) const;
+  void Command(const Context&, systems::TimestampedVector<double>*) const;
+  void Debug(const Context&, lcmt_osc_output*) const;
+  void Ready(const Context&, lcmt_c3_state*) const;
+  void Status(const Context&, lcmt_c3_state*) const;
+  Settings settings_;
+  bool force_tracking_, continuous_c3_, trajectory_playback_;
+  bool torque_feedforward_ = false;
+  double feedforward_limit_ = 0;
+  drake::systems::AbstractStateIndex output_state_;
+  mutable std::unique_ptr<WujiControl> control_;
+};
+
+// C3 controller adapter for a feedback-driven diagram. The full hand plant and
+// LLMC3Controller remain owned by WujiC3Controller; its outputs are cached per
+// solve.
+class WujiC3System final : public drake::systems::LeafSystem<double> {
+ public:
+  enum TrajectoryPort {
+    kTracking,
+    kActorPlan,
+    kObjectPlan,
+    kC3Execution,
+    kRepositionExecution,
+    kFeasibleActor,
+    kFeasibleObject,
+    kMode,
+    kNumTrajectories
+  };
+  WujiC3System(const Settings&, bool continuous_c3, double goal_yaw,
+               bool reduced_model = false, bool llm_subgoals = false,
+               bool roll_mode = false, double goal_roll = 0.0);
+  const auto& get_input_port_lcs_state() const { return get_input_port(0); }
+  const auto& get_input_port_sample() const { return get_input_port(1); }
+  const auto& get_input_port_subgoal() const { return get_input_port(2); }
+  const auto& get_input_port_ready() const { return get_input_port(3); }
+  const auto& get_output_port_trajectory(TrajectoryPort i) const {
+    return get_output_port(i);
+  }
+  const auto& get_output_port_debug() const {
+    return get_output_port(kNumTrajectories);
+  }
+  const auto& get_output_port_actual() const {
+    return get_output_port(kNumTrajectories + 1);
+  }
+  const auto& get_output_port_target() const {
+    return get_output_port(kNumTrajectories + 2);
+  }
+  const auto& get_output_port_final() const {
+    return get_output_port(kNumTrajectories + 3);
+  }
+
+ private:
+  struct Output {
+    std::array<lcmt_timestamped_saved_traj, kNumTrajectories> trajectories{};
+    lcmt_sampling_c3_debug debug{};
+    lcmt_c3_state actual{}, target{}, final{};
+    VectorXd goal{VectorXd::Zero(53)};
+    double stamp{-1};
+    VectorXd llm_target{VectorXd::Zero(53)}, hold_command{VectorXd::Zero(20)};
+    int64_t accepted_subgoal_stamp{-1};
+    double stage_start{0};
+    double stage_success_threshold{0};
+    bool llm_active{false};
+  };
+  drake::systems::EventStatus Update(const Context&,
+                                     drake::systems::State<double>*) const;
+  Settings settings_;
+  bool continuous_c3_;
+  double goal_yaw_;
+  drake::systems::AbstractStateIndex output_state_;
+  mutable std::unique_ptr<WujiC3Controller> planner_;
+  bool reduced_model_{false};
+  mutable std::shared_ptr<class WujiReducedModel> reduced_planner_;
+  bool llm_subgoals_{false};
+  double llm_stage_duration_{4}, llm_success_threshold_{.08},
+      llm_max_subgoal_angle_{M_PI/6};
+  bool roll_mode_{false};
+  double goal_roll_{0.0};
+};
+}  // namespace dairlib::wuji
+
+namespace dairlib::wuji {
+// Feedback-driven five-fingertip playback adapter. The shared PD controller
+// owns plan acceptance and playback; Wuji OSC owns feasible repositioning.
+class WujiPdSystem final : public drake::systems::LeafSystem<double> {
+ public:
+  // spline: LLMPDController::UseCubicSpline (query_wuji_pd.py --spline).
+  explicit WujiPdSystem(const Settings&, bool spline = false);
+  const auto& get_input_port_lcs_state() const { return get_input_port(0); }
+  const auto& get_input_port_sample() const { return get_input_port(1); }
+  const auto& get_input_port_subgoal() const { return get_input_port(2); }
+  const auto& get_input_port_ready() const { return get_input_port(3); }
+  const auto& get_input_port_trajectory() const { return get_input_port(4); }
+  const auto& get_output_port_tracking() const { return get_output_port(0); }
+  const auto& get_output_port_playback() const { return get_output_port(1); }
+  const auto& get_output_port_reposition() const { return get_output_port(2); }
+  const auto& get_output_port_mode() const { return get_output_port(3); }
+  const auto& get_output_port_debug() const { return get_output_port(4); }
+  const auto& get_output_port_actual() const { return get_output_port(5); }
+  const auto& get_output_port_target() const { return get_output_port(6); }
+  const auto& get_output_port_final() const { return get_output_port(7); }
+
+ private:
+  struct Output {
+    std::array<lcmt_timestamped_saved_traj, 4> trajectories{};
+    lcmt_sampling_c3_debug debug{};
+    std::array<lcmt_c3_state, 3> states{};
+    double stamp{-1};
+  };
+  drake::systems::EventStatus Update(const Context&,
+                                     drake::systems::State<double>*) const;
+  void ValidateTrajectory(const lcmt_saved_traj&) const;
+  void ResetController() const;
+  Settings settings_;
+  bool spline_;
+  HandModel model_;
+  VectorXd final_goal_{VectorXd::Zero(53)};
+  drake::systems::AbstractStateIndex output_state_;
+  mutable std::unique_ptr<systems::LLMPDController> controller_;
+  mutable std::unique_ptr<Context> controller_context_;
+};
+}  // namespace dairlib::wuji

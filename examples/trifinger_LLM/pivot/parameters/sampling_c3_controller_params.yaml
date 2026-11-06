@@ -1,0 +1,23 @@
+sampling_c3_options_file: examples/trifinger_LLM/pivot/parameters/sampling_c3plus_options.yaml
+reposition_params_file: examples/trifinger_LLM/pivot/parameters/reposition_params.yaml
+progress_params_file: examples/trifinger_LLM/pivot/parameters/progress_params_c3plus.yaml
+sampling_params_file: examples/trifinger_LLM/pivot/parameters/sampling_params.yaml
+goal_params_file: examples/trifinger_LLM/pivot/parameters/goal_params.yaml
+
+sim_params_file: examples/trifinger_LLM/pivot/parameters/sim_params.yaml
+vis_params_file: examples/trifinger_LLM/pivot/parameters/vis_params.yaml
+osc_params_file: examples/trifinger_LLM/pivot/parameters/osc_params.yaml
+osqp_settings_file: examples/trifinger_LLM/parameters/trifinger_osqp_settings.yaml
+osc_qp_settings_file: examples/trifinger_LLM/parameters/trifinger_osc_qp_settings.yaml
+franka_driver_channels_file: ''
+lcm_channels_hardware_file: examples/trifinger_LLM/pivot/parameters/lcm_channels_simulation.yaml
+lcm_channels_simulation_file: examples/trifinger_LLM/pivot/parameters/lcm_channels_simulation.yaml
+
+# Reduced cube model used for C3 contact planning.
+object_models: [examples/trifinger_LLM/urdf/cube_for_lcs_pivot_heavy.sdf]
+
+base_names: [cube]
+
+include_end_effector_orientation: false
+
+control_loop_delay_ms: 0

@@ -1,0 +1,28 @@
+# Fixed goal: the cube centered on the ramp's top platform, yawed 180 degrees
+# from its initial orientation (identity). The goal is in the Franka world
+# frame. The top platform is ramp.obj's x=[0.44, 0.54] m landing at height
+# 0.0643 m; with the ramp yawed -90 degrees at ramp_pose.yaml's position it spans
+# world y=[-0.27, -0.17] m, x=[0.43, 0.53] m, at z=0.0353 m. The cube center
+# rests 0.04 m above it.
+goal_mode: 2
+
+position_success_threshold: 0.02
+orientation_success_threshold: 0.1
+only_use_xy_position: false
+
+resting_object_heights: [0.011]
+ee_target_z_offset_above_object: 0.12
+
+lookahead_step_size: 0.10
+lookahead_angle: 2.0
+angle_hysteresis: 0.4
+angle_err_to_vel_factor: 0
+
+fixed_target_positions: [[0.48, -0.22, 0.075307806]]
+fixed_target_orientations: [[0.0, 0.0, 0.0, 1.0]]
+
+random_goal_x_limits: [0.35, 0.65]
+random_goal_y_limits: [-0.20, 0.20]
+random_goal_radius_limits: [0.28, 0.75]
+random_goal_gen_max_attempts: 100
+pairwise_goal_distance: 0.20

@@ -1,0 +1,33 @@
+# Copied from the iC3 trifinger example (eric/iC3_tracking,
+# examples/iC3/trifinger/parameters/trifinger_osc_qp_settings.yaml), with OSQP's current option
+# names (warm_starting, polishing). Shared by every trifinger_LLM task.
+print_to_console: 0
+log_file_name: ""
+int_options:
+  max_iter: 1000
+  verbose: 0
+  warm_starting: 1
+  scaling: 2
+  adaptive_rho: 1
+  adaptive_rho_interval: 0
+  polishing: 1
+  polish_refine_iter: 1
+  scaled_termination: 1
+  check_termination: 25
+  # The iC3 trifinger example ran OSQP 0.6.3 (Drake v1.42.0), which has no
+  # duality-gap termination test; OSQP 1.0 (Drake v1.51.1) enables one by
+  # default. Disable it to keep iC3's termination criteria.
+  check_dualgap: 0
+double_options:
+  rho: 0.01
+  sigma: 1e-6
+  eps_abs: 1e-5
+  eps_rel: 1e-5
+  eps_prim_inf: 1e-5
+  eps_dual_inf: 1e-5
+  alpha: 1.6
+  delta: 1e-6
+  adaptive_rho_tolerance: 5
+  adaptive_rho_fraction: 0.4
+  time_limit: 0
+string_options: {}

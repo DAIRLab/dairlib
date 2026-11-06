@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<sdf version="1.7">
+  <model name="cube">
+    <link name="cube">
+      <inertial>
+        <mass>0.02190623577605826</mass>
+        <inertia>
+          <ixx>5.841515784030401e-06</ixx>
+          <iyy>5.841515784030401e-06</iyy>
+          <izz>5.841515784030401e-06</izz>
+        </inertia>
+      </inertial>
+      <visual name="colored_cube">
+        <geometry><mesh><uri>cube_v2.obj</uri><scale>0.6153846153846154 0.6153846153846154 0.6153846153846154</scale></mesh></geometry>
+      </visual>
+      <collision name="cube">
+        <geometry><box><size>0.04 0.04 0.04</size></box></geometry>
+        <surface><friction><ode><mu>0.8</mu><mu2>0.7</mu2></ode></friction></surface>
+      </collision>
+    </link>
+  </model>
+</sdf>

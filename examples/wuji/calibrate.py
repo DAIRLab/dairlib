@@ -12,7 +12,7 @@ from scipy.optimize import least_squares
 from scipy.spatial import ConvexHull
 from scipy.spatial.transform import Rotation
 from pydrake.all import MultibodyPlant, Parser, RigidTransform, RollPitchYaw, RotationMatrix
-from model import ROOT, FINGERS
+from model import ROOT, FINGERS, CUBE_SIZE
 
 
 def calibrate(side):
@@ -56,7 +56,7 @@ def calibrate(side):
     boundary = ConvexHull(surface)
     support = surface[boundary.vertices]
     # Supported placement with room for the URDF's finger mounting housings.
-    center = np.array([.004 if side == "right" else -.004, .074])
+    center = np.mean(support, axis=0)
     edges = np.roll(support, -1, axis=0)-support
     offsets = center-support
     margins = (edges[:, 0]*offsets[:, 1]-edges[:, 1]*offsets[:, 0])/np.linalg.norm(edges, axis=1)
@@ -75,12 +75,12 @@ def calibrate(side):
     config = dict(hand=side, mount_rpy=RollPitchYaw(RotationMatrix(mount)).vector().tolist(),
         palm_support_polygon=support.tolist(),fingertip_order=["thumb","index","middle","ring","pinky"],
         palm_center=((lower+upper)/2).tolist(),palm_size=(upper-lower).tolist(),palm_top=float(top),
-        cube_position=[*center.tolist(),float(top+.025+.00005)],
+        cube_position=[*center.tolist(),float(top+CUBE_SIZE/2+.00005)],
         initial_q=initial.tolist(),flat_q=flat.tolist(),flat_positions=positions(flat).tolist(),
         initial_positions=positions(initial).tolist(),joint_lower=q_lower.tolist(),joint_upper=q_upper.tolist(),
         workspace_lower=(samples.min(0)-.003).tolist(),workspace_upper=(samples.max(0)+.003).tolist(),
         workspace_note="FK screening bounds from 1500 deterministic joint-limit samples; every issued target must also pass bounded full-hand IK and non-tip collision checks.")
-    path = ROOT/"parameters"/f"{side}_kinematics.json"
+    path = ROOT/"calibration"/f"{side}_kinematics.json"
     path.write_text(json.dumps(config, indent=2)+"\n")
     # Keep the real mounting housings clear of every supported yaw stage.
     # First open the proximal flexion axis, then solve the other three joints
@@ -88,7 +88,7 @@ def calibrate(side):
     # bounded search deterministic and avoid local constrained-IK minima.
     from model import HandModel
     model = HandModel(side, with_cube=True)
-    cube_center = [*center, top+.025]
+    cube_center = [*center, top+CUBE_SIZE/2]
     def clearance(q, finger):
         model.set_state(q)
         distance = np.inf

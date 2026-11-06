@@ -1,13 +1,13 @@
 group "simulations" {
     cmd "wuji_sim" {
-        exec = "bazel-bin/examples/wuji/wuji_sim --hand=right";
+        exec = "bazel-bin/examples/wuji/wuji_sim --hand=right --yaw_mpc --tip_standoff=0.005 --publish_rate=1000 --realtime_rate=1";
         host = "localhost";
     }
 }
 
 group "operator" {
     cmd "visualizer" {
-        exec = "bazel-bin/examples/wuji/wuji_visualizer --hand=right";
+        exec = "bazel-bin/examples/wuji/wuji_visualizer --hand=right --meshcat_port=0";
         host = "localhost";
     }
     cmd "query_wuji" {
@@ -18,11 +18,11 @@ group "operator" {
 
 group "controllers" {
     cmd "wuji_osc" {
-        exec = "bazel-bin/examples/wuji/wuji_osc_controller --hand=right";
+        exec = "bazel-bin/examples/wuji/wuji_osc_controller --hand=right --yaw_grasp --force_tracking=false --torque_feedforward --controller_frequency=1000 --joint_kp=1000 --joint_kd=63 --joint_acceleration=200";
         host = "localhost";
     }
     cmd "wuji_LLM_c3" {
-        exec = "bazel-bin/examples/wuji/wuji_LLM_c3_controller --hand=right";
+        exec = "bazel-bin/examples/wuji/wuji_LLM_c3_controller --hand=right --yaw_grasp";
         host = "localhost";
     }
 }
@@ -35,14 +35,16 @@ group "debug" {
 }
 
 script "init_experiment" {
+    stop cmd "query_wuji";
+    stop cmd "visualizer";
     stop cmd "wuji_sim";
     stop cmd "wuji_osc";
     stop cmd "wuji_LLM_c3";
     wait ms 1000;
+    start cmd "wuji_osc";
     start cmd "wuji_sim";
     start cmd "visualizer";
-    start cmd "wuji_osc";
-    wait ms 50;
+    wait ms 5000;
     start cmd "wuji_LLM_c3";
     start cmd "query_wuji";
 }
@@ -50,10 +52,10 @@ script "init_experiment" {
 script "start_experiment_text_llm" {
     stop cmd "query_wuji";
     wait ms 1000;
+    restart cmd "wuji_osc";
     restart cmd "wuji_sim";
     restart cmd "visualizer";
-    restart cmd "wuji_osc";
-    wait ms 50;
+    wait ms 5000;
     restart cmd "wuji_LLM_c3";
     restart cmd "query_wuji";
 }

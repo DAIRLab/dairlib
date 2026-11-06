@@ -1,0 +1,10 @@
+__pycache__/
+*.db
+*.db-*
+best_c3_options.yaml
+first_stage_trajectory.json
+query_LLM*reasoning_trace.txt
+llm_tokens.csv
+test/results/*
+!test/results/.gitkeep
+*/test/results/

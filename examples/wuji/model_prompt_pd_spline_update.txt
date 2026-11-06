@@ -1,0 +1,76 @@
+Plan the next substantial executable stage using the geometry, joint limits, controller description, planning rules, and output contract established at the start of this context.
+
+The poses below are the CURRENT observed poses. They supersede previous observations and predicted endpoints. Previously returned subgoals are not evidence that those poses were reached.
+
+## Updated state
+
+Current cube pose:
+{object current poses}
+
+Final cube goal:
+{object final poses}
+
+Hand:
+- Start mode: the hand first opens flat (fingers parallel to the palm), then moves all twenty joints simultaneously and linearly to your joint sample; playback starts once the hand has settled there.
+- Measured joint state, previous joint sample, joint limits, and palm geometry:
+{wuji joint model and limits}
+
+Previous command and observed outcome: supplied in the surrounding messages.
+
+All unchanged geometry and limits remain in force.
+
+Already at goal: Ignore the cube when its current position is within 0.02 m AND its orientation is within 0.1 rad of its final goal. Leave it untouched and set its intermediate goal to its current pose. Use Euclidean position distance and quaternion angular distance.
+
+## Select and extend the next stage
+
+Evaluate the useful manipulation available from the current arrangement before changing strategies or choosing a nearby subgoal.
+
+If the previous manipulation worked and its continuation remains useful, prefer continuing that manipulation. Do not introduce another small subgoal merely because a new prompt has arrived.
+
+If the previous command produced little actual cube motion, identify a plausible contact, geometric, or execution cause (see how the trajectory is executed) and adjust the approach or strategy. Do not assume that increasing commanded travel alone resolves ineffective contact.
+
+Compare direct continuation/progress with one purposeful alternative addressing a concrete difficulty. Keep the continuation to the final goal qualitative.
+
+For the selected candidate:
+1. Choose the joint sample and intended contact.
+2. Estimate approach time and the remaining useful manipulation time.
+3. Extend the manipulation until a meaningful enabling/final arrangement, a concrete restriction, a necessary strategy change, or the execution horizon is reached.
+4. Derive the cube subgoal from the predicted endpoint of that extended trajectory.
+
+Do not choose a tiny subgoal first and then pad the trajectory to five seconds.
+
+Before accepting the endpoint, test whether the same joint sample and contact sequence permit substantially more useful progress within the remaining time. If they do, extend the motion. Do not stop at an arbitrary displacement, add unnecessary holds, or select artificially low velocities to make a short motion occupy the horizon.
+
+A small stage is justified only by a specific nearby event requiring it. Preserve access to subsequent manipulation and avoid overshooting a useful arrangement merely to increase travel.
+
+## Trajectory and checks
+
+Return a best-effort trajectory reference. A dynamics rollout or exhaustive collision proof is not required.
+
+Use exactly 20 explicit knots:
+- knot_dt = 0.25.
+- t_k = k × 0.25, k = 0, ..., 19.
+- Positions only, twenty joint angles each, in joint_names order; no velocities.
+- position[0] equals the joint sample within 1e-5 rad.
+- Hold the last knot from 4.75 through 5.00 s.
+- The controller interpolates the knots with the established MuJoCo MPC-style cubic spline: zero velocity at the first and last knot, interior knot velocity (position[k+1] − position[k−1]) / 0.5. The path can bulge slightly past a knot where the direction changes, and speed between knots can reach 1.5 × |position[k+1] − position[k]| / 0.25. The motion rests only at the final knot; repeat a position on consecutive knots to slow down or wait.
+
+Check the serialized numbers, and all joint position and velocity limits along the whole spline. Apply the established rule for the motion from the flat hand to the joint sample.
+
+Assess the intended first contact, hand self collision, anticipated cube contacts, the palm-supported cube subgoal, and accessibility of the next required contact side. Preserve model-origin coordinates and normalized quaternions.
+
+Confirm that an earlier endpoint or stationary padding is justified by a specific event or restriction. Otherwise extend the useful motion before returning.
+
+Do not claim dynamic validation unless performed. Lack of rollout tools or uncertainty in predicted contact motion is not a reason to return failure.
+
+## Output
+
+Return one JSON code block containing a single object with:
+- `joint sample`: twenty joint angles in joint_names order.
+- `object 0 goal orientation`: [w, x, y, z] and `object 0 goal position`: [x, y, z], the cube's intermediate goal.
+- `knot_dt`: 0.25.
+- `knots`: exactly 20 explicit records with `t` and `position` (no `velocity`).
+
+The joint sample must match the first knot position. The cube goal must match the estimated outcome of this trajectory.
+
+No planning narrative.

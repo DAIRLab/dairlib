@@ -27,7 +27,11 @@ group "operator" {
         host = "localhost";
     }
     cmd "query_LLM_pd" {
-        exec = "python3 examples/sampling_c3/query_LLM_pd.py --demo-name=3d_printer --prompt-type=3d_printer";
+        exec = "python3 systems/llm/query_LLM_pd.py --demo-name=3d_printer --prompt-type=3d_printer";
+        host = "localhost";
+    }
+    cmd "query_LLM_pd_spline" {
+        exec = "python3 systems/llm/query_LLM_pd.py --demo-name=3d_printer --prompt-type=3d_printer --spline";
         host = "localhost";
     }
 }
@@ -45,12 +49,18 @@ group "controllers" {
         exec = "bazel-bin/examples/sampling_c3/franka_LLM_pd_controller --is_simulation=true --demo_name=3d_printer";
         host = "localhost";
     }
+    cmd "LLM_pd_spline" {
+        exec = "bazel-bin/examples/sampling_c3/franka_LLM_pd_controller --is_simulation=true --demo_name=3d_printer --spline";
+        host = "localhost";
+    }
 }
 script "init_experiment" {
     stop cmd "query_LLM_pd";
+    stop cmd "query_LLM_pd_spline";
     stop cmd "franka_3d_printer_sim";
     stop cmd "franka_osc";
     stop cmd "LLM_pd";
+    stop cmd "LLM_pd_spline";
     wait ms 1000;
     start cmd "move_to_init";
     start cmd "franka_3d_printer_sim";
@@ -61,9 +71,11 @@ script "init_experiment" {
 
 script "move_to_target_joints" {
     stop cmd "query_LLM_pd";
+    stop cmd "query_LLM_pd_spline";
     stop cmd "franka_3d_printer_sim";
     stop cmd "franka_osc";
     stop cmd "LLM_pd";
+    stop cmd "LLM_pd_spline";
     stop cmd "move_to_init";
     wait ms 1000;
     start cmd "move_to_init";
@@ -79,7 +91,9 @@ group "debug" {
     }
 }
 
-script "start_experiment_no_logs"{
+script "start_experiment_no_logs" {
+    stop cmd "LLM_pd_spline";
+    stop cmd "query_LLM_pd_spline";
     stop cmd "start_logging";
     stop cmd "query_LLM_pd";
     wait ms 1000;
@@ -90,22 +104,52 @@ script "start_experiment_no_logs"{
     restart cmd "query_LLM_pd";
 }
 
-script "start_experiment_text_llm"{
-    stop cmd "query_LLM_pd";
-    stop cmd "start_logging";
-    wait ms 1000;
-    restart cmd "franka_3d_printer_sim";
-    restart cmd "franka_osc";
-    wait ms 50;
-    restart cmd "LLM_pd";
-    restart cmd "query_LLM_pd";
-}
-
-script "end_experiment"{
+script "start_experiment_no_logs_spline" {
     stop cmd "LLM_pd";
+    stop cmd "query_LLM_pd";
+    stop cmd "start_logging";
+    stop cmd "query_LLM_pd_spline";
+    wait ms 1000;
+    restart cmd "franka_3d_printer_sim";
+    restart cmd "franka_osc";
+    wait ms 50;
+    restart cmd "LLM_pd_spline";
+    restart cmd "query_LLM_pd_spline";
+}
+
+script "start_experiment_text_llm" {
+    stop cmd "LLM_pd_spline";
+    stop cmd "query_LLM_pd_spline";
+    stop cmd "query_LLM_pd";
+    stop cmd "start_logging";
+    wait ms 1000;
+    restart cmd "franka_3d_printer_sim";
+    restart cmd "franka_osc";
+    wait ms 50;
+    restart cmd "LLM_pd";
+    restart cmd "query_LLM_pd";
+}
+
+script "start_experiment_text_llm_spline" {
+    stop cmd "LLM_pd";
+    stop cmd "query_LLM_pd";
+    stop cmd "query_LLM_pd_spline";
+    stop cmd "start_logging";
+    wait ms 1000;
+    restart cmd "franka_3d_printer_sim";
+    restart cmd "franka_osc";
+    wait ms 50;
+    restart cmd "LLM_pd_spline";
+    restart cmd "query_LLM_pd_spline";
+}
+
+script "end_experiment" {
+    stop cmd "LLM_pd";
+    stop cmd "LLM_pd_spline";
     stop cmd "franka_osc";
     stop cmd "franka_3d_printer_sim";
     stop cmd "query_LLM_pd";
+    stop cmd "query_LLM_pd_spline";
     wait ms 10;
     stop cmd "start_logging";
 }

@@ -205,6 +205,13 @@ class InverseDynamicsQp {
     all_costs_.at(name)->UpdateCoefficients(Q, b, c, true);
   };
 
+  // Measured external generalized forces, expressed in plant velocity order.
+  // Defaults to zero. These are known disturbances, not QP decision variables.
+  void SetExternalGeneralizedForces(const Eigen::VectorXd& force) {
+    DRAKE_THROW_UNLESS(force.size() == nv_ && force.allFinite());
+    external_generalized_force_ = force;
+  }
+
   /*!
    * updates the dynamics and contact constraints to reflect a given
    * state and contact configuration.
@@ -303,6 +310,7 @@ class InverseDynamicsQp {
   drake::solvers::VectorXDecisionVariable lambda_h_{};
   drake::solvers::VectorXDecisionVariable lambda_c_{};
   drake::solvers::VectorXDecisionVariable lambda_e_{};
+  Eigen::VectorXd external_generalized_force_;
   drake::solvers::VectorXDecisionVariable epsilon_{};
 
   // Costs

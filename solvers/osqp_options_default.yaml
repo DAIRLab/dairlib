@@ -1,7 +1,7 @@
 print_to_console: 0
 log_file_name: ""
 int_options:
-  max_iter: 200
+  max_iter: 5000
   verbose: 0
   warm_starting: 1
   polishing: 1
@@ -13,7 +13,7 @@ int_options:
   adaptive_rho_interval: 0
 
 double_options:
-  rho: 0.001
+  rho: 0.01
   sigma: 1e-5
   eps_abs: 1e-4
   eps_rel: 1e-4

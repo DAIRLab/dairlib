@@ -146,15 +146,20 @@ int DoMain(int argc, char* argv[]) {
       AddMultibodyPlantSceneGraph(&plant_lcs_builder, 0.0);
   const bool is_3d_printer_demo = FLAGS_demo_name == "3d_printer";
   const bool is_t_in_hole_demo = FLAGS_demo_name == "T_in_hole";
+  const bool is_block_ramp_demo = FLAGS_demo_name == "block_ramp";
   std::vector<ModelInstanceIndex> object_indices_lcs = AddLCSModelsToPlant(
       &plant_lcs, &scene_graph, controller_params.object_models,
       controller_params.include_end_effector_orientation,
-      sampling_c3_options.include_walls && !is_3d_printer_demo);
+      sampling_c3_options.include_walls && !is_3d_printer_demo &&
+          !is_block_ramp_demo);
   if (is_3d_printer_demo) {
     Add3DPrinterRampToFrankaPlant(&plant_lcs, &scene_graph);
   }
   if (is_t_in_hole_demo) {
     AddTInHoleToFrankaPlant(&plant_lcs, &scene_graph);
+  }
+  if (is_block_ramp_demo) {
+    AddBlockRampToFrankaPlant(&plant_lcs, &scene_graph);
   }
   plant_lcs.Finalize();
 
@@ -184,6 +189,10 @@ int DoMain(int argc, char* argv[]) {
   if (is_t_in_hole_demo) {
     contact_pairs = BuildTInHoleContactPairs(plant_lcs, controller_params.base_names);
   }
+  if (is_block_ramp_demo) {
+    contact_pairs =
+        BuildBlockRampContactPairs(plant_lcs, controller_params.base_names);
+  }
 
   // All other demos include the end effector and ground.
   drake::geometry::GeometryId ee_contact_points =
@@ -202,7 +211,7 @@ int DoMain(int argc, char* argv[]) {
   std::vector<std::vector<SortedPair<GeometryId>>> object_object_contact_pairs;
   std::vector<std::vector<SortedPair<GeometryId>>> wall_object_contact_pairs;
 
-  if (is_3d_printer_demo || is_t_in_hole_demo) {
+  if (is_3d_printer_demo || is_t_in_hole_demo || is_block_ramp_demo) {
     // Contact groups were constructed above because this demo replaces the
     // generic bin walls with the fixed ramp environment.
   } else if (FLAGS_demo_name == "jacktoy") {
@@ -406,7 +415,7 @@ int DoMain(int argc, char* argv[]) {
   } else {
     throw std::runtime_error("Unknown --demo_name value: " + FLAGS_demo_name);
   }
-  if (!is_3d_printer_demo && !is_t_in_hole_demo) {
+  if (!is_3d_printer_demo && !is_t_in_hole_demo && !is_block_ramp_demo) {
     // Order: EE-ground, EE-object, object-ground, object-object, object-wall.
     contact_pairs.push_back(ee_ground_contact);
     contact_pairs.push_back(ee_contact_pairs);
@@ -463,7 +472,7 @@ int DoMain(int argc, char* argv[]) {
   } else if (FLAGS_demo_name == "anything" || is_t_in_hole_demo) {
     target_generator = std::make_unique<systems::SamplingC3GoalGeneratorPlanar>(
         plant_object, controller_params.goal_params, object_indices);
-  } else if (is_3d_printer_demo) {
+  } else if (is_3d_printer_demo || is_block_ramp_demo) {
     const Eigen::Vector4d& quat =
         controller_params.goal_params.fixed_target_orientations.at(0);
     std::vector<std::vector<Eigen::Quaterniond>> nominal_orientations{
@@ -554,6 +563,9 @@ int DoMain(int argc, char* argv[]) {
   auto controller = builder.AddSystem<systems::LLMC3Controller>(
       plant_lcs, &plant_lcs_context, *plant_lcs_autodiff,
       plant_lcs_context_ad.get(), contact_pairs, controller_params, true);
+  // The OSC (sim) or Franka driver (hardware) compensates the arm's gravity;
+  // do not also send the LCS end effector's weight as a force target.
+  controller->set_remove_actor_gravity_from_force_target(true);
 
   // Systems for publishing the current planned trajectories.
   auto actor_trajectory_sender_curr_plan = builder.AddSystem(

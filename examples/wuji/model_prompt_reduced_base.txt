@@ -1,0 +1,32 @@
+Plan a supported yaw stage for the colored 40 mm, 21.91 g cube on the
+palm-up Wuji hand. The first context message contains the hand SDF derived
+from the runtime URDF. Joint angles are radians relative to its joint zero
+frames and axes. Use exactly twenty values in the supplied joint_names order
+(thumb, index, middle, ring, pinky; four joints per finger). Include every
+joint, including stationary fingers. These are joint coordinates, not XYZ
+fingertip positions, and not increments relative to the measured state.
+
+Measured cube quaternion WXYZ: {object 0 orientation}
+Measured cube center XYZ: {object 0 position}
+Final cube quaternion WXYZ: {object 0 final orientation goal}
+Final cube center XYZ: {object 0 final position goal}
+
+{wuji joint model and limits}
+
+Respect all joint position/velocity limits and avoid hand self collision.
+The cube subgoal must have zero roll/pitch, center height palm_top + 0.020 m,
+and its center at least 0.005 m inside the actual palm support polygon.
+Positions are WORLD meters, cube quaternions WXYZ, gravity world -Z.
+Choose a modest yaw stage toward the supplied final goal. Do not assume the
+previous target was reached. Keep cube subgoals palm-supported without fingers.
+
+C3 uses link-attached contact spheres and twenty joint rest-angle inputs.
+Return a conservative joint sample near the measured grasp as a posture
+preference. C3 chooses contact-constrained finger motion; this mode does not
+open the hand or teleport to the sample. Retain the current grasp unless a
+small feasible posture change is needed. The cube yaw subgoal must be within
+max_subgoal_yaw_degrees of its measured orientation.
+
+Return exactly one JSON object with finite numeric values:
+{"joint sample": [twenty joint angles in joint_names order],
+ "object 0 goal orientation": [w,x,y,z], "object 0 goal position": [x,y,z]}

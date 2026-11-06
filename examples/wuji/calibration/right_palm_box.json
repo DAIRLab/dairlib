@@ -1,0 +1,23 @@
+{
+  "center": [
+    -0.005967627995913147,
+    0.0661854447615606,
+    0.00874187433915911
+  ],
+  "size": [
+    0.0762942693489265,
+    0.08950957593545504,
+    0.034502149866407206
+  ],
+  "rpy": [
+    0.0,
+    0.0,
+    -0.18122969459039506
+  ],
+  "description": "Minimum-volume enclosing wrist box constrained parallel to the calibrated palm face",
+  "mesh_sha256": {
+    "urdf/wuji/meshes/right/r_wrist.obj": "bf292b32545a9b5f4d17278af95301c02b897533066faab2c95e56c933d695f3"
+  },
+  "box_volume_m3": 0.00023561751708584054,
+  "urdf_collision_hull_volume_m3": 0.0001150831250693385
+}

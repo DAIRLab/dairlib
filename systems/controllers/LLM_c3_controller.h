@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <queue>
 #include <string>
 #include <vector>
@@ -82,7 +83,81 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
       SamplingC3ControllerParams controller_params, int num_end_effectors,
       bool verbose = false);
 
+  struct JointSpaceActor {
+    int num_joints;
+    int num_end_effectors{1};
+  };
+  // A fully actuated articulated actor preceding the floating objects in q/v.
+  // Samples and execution trajectories contain joint coordinates, not XYZ.
+  LLMC3Controller(
+      MultibodyPlant<double>& plant, Context<double>* context,
+      MultibodyPlant<AutoDiffXd>& plant_ad, Context<AutoDiffXd>* context_ad,
+      const std::vector<std::vector<SortedPair<GeometryId>>>& contact_geoms,
+      SamplingC3ControllerParams controller_params, JointSpaceActor actor,
+      bool verbose = false);
+
   int num_end_effectors() const { return num_end_effectors_; }
+
+  // Disable aborts on measured/sample workspace excursions for wrappers that
+  // project C3 execution references. Planning constraints remain enabled.
+  void set_workspace_checks_enabled(bool enabled) {
+    workspace_checks_enabled_ = enabled;
+  }
+  // Disable C3's position constraints (workspace_limits on the end effectors
+  // and objects, end_effector_workspace_limits) for wrappers that clamp the
+  // executed position knots instead, as the iC3 trifinger controllers do.
+  // Velocity and input limits remain.
+  void set_position_constraints_enabled(bool enabled) {
+    position_constraints_enabled_ = enabled;
+  }
+  // Disable C3's end-effector velocity constraints (ee_velocity_limits).
+  void set_velocity_constraints_enabled(bool enabled) {
+    velocity_constraints_enabled_ = enabled;
+  }
+  // Replace the per-end-effector workspace limits used as planning
+  // constraints (e.g. after a regrasp moves an end effector elsewhere).
+  void set_end_effector_workspace_limits(
+      const std::vector<std::vector<Eigen::VectorXd>>& limits) {
+    DRAKE_THROW_UNLESS(limits.size() ==
+                       sampling_c3_options_.end_effector_workspace_limits.size());
+    sampling_c3_options_.end_effector_workspace_limits = limits;
+  }
+
+  // Extra linear state constraints lower <= row * x <= upper, applied at
+  // every knot of each subsequent solve (e.g. linearized finger separation).
+  struct StateConstraint {
+    Eigen::RowVectorXd row;
+    double lower, upper;
+  };
+  // weight * sum_i |v[i+1] - v[i]|^2 on every plan's state velocities (an
+  // acceleration cost; C3::AddAccelerationCost), added each solve (0: off).
+  // Execution knots keep the measurement's time (as in joint space): the
+  // first knot is the measured state, so the executor starts partway along
+  // the plan instead of at a measurement one solve time old. Default: the
+  // knots start at the solve's end.
+  void set_measurement_clock(bool on) { measurement_clock_ = on; }
+  // C3's floating actor carries its own weight, so its input includes the
+  // force holding the actor against gravity. The OSC already compensates the
+  // robot's gravity, so when enabled the C3 execution force target adds the
+  // actor's generalized gravity (B^T tau_g) to remove it, as iC3's
+  // C3TrajectoryGenerator does. Cartesian actors only; repositioning force
+  // targets stay zero.
+  void set_remove_actor_gravity_from_force_target(bool on) {
+    DRAKE_THROW_UNLESS(!on || !joint_space_);
+    remove_actor_gravity_ = on;
+  }
+  void set_acceleration_cost(double weight) {
+    DRAKE_THROW_UNLESS(weight >= 0);
+    acceleration_cost_ = weight;
+  }
+  void set_extra_state_constraints(std::vector<StateConstraint> constraints) {
+    for (const auto& c : constraints)
+      DRAKE_THROW_UNLESS(c.row.size() == n_x_ && c.lower <= c.upper);
+    extra_state_constraints_ = std::move(constraints);
+  }
+
+  // Wall-clock milliseconds: preparation, LCS, QP setup, solve, outputs, total.
+  const std::array<double, 6>& last_plan_timing() const { return plan_timing_; }
 
   /// Optional readiness signal from a full-order repositioning controller.
   /// An unconnected port defaults to ready for existing single-actor demos.
@@ -109,6 +184,10 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
 
   bool llm_sample_is_valid() const { return llm_sample_is_valid_; }
   void set_llm_sample_is_valid(bool valid) const { llm_sample_is_valid_ = valid; }
+  bool is_doing_c3() const { return is_doing_c3_; }
+  // The C3 problem of the most recent solve (nullptr before the first), for
+  // diagnostics.
+  const c3::C3* c3_plan() const { return c3_curr_plan_.get(); }
 
   // Output ports
   const drake::systems::OutputPort<double>&
@@ -159,6 +238,21 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
   }
 
  private:
+  LLMC3Controller(
+      MultibodyPlant<double>& plant, Context<double>* context,
+      MultibodyPlant<AutoDiffXd>& plant_ad, Context<AutoDiffXd>* context_ad,
+      const std::vector<std::vector<SortedPair<GeometryId>>>& contact_geoms,
+      SamplingC3ControllerParams controller_params, int num_end_effectors,
+      int actor_coordinates, bool joint_space, bool verbose);
+  const char* ActorPositionName() const {
+    return joint_space_ ? "joint_position_target"
+                        : "end_effector_position_target";
+  }
+  const char* ActorInputName() const {
+    return joint_space_ ? "joint_torque_target" : "end_effector_force_target";
+  }
+  void NormalizeObjectQuaternions(Eigen::VectorXd* state) const;
+  void UpdateModelContext(const Eigen::VectorXd& state) const;
   /// Function for computing one control loop
   drake::systems::EventStatus ComputePlan(
       const drake::systems::Context<double>& context,
@@ -277,13 +371,20 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
   c3::multibody::ContactModel contact_model_;
 
   const SamplingC3ControllerParams controller_params_;
-  const SamplingC3Options sampling_c3_options_;
+  SamplingC3Options sampling_c3_options_;
   const SamplingC3RepositionParams reposition_params_;
   const SamplingC3ProgressParams progress_params_;
   const SamplingC3GoalParams goal_params_;
   const SamplingParams sampling_params_;
   const int num_end_effectors_;
-  const int n_ee_;
+  const int n_ee_;  // Actor coordinates: Cartesian XYZ blocks or joints.
+  const bool joint_space_;
+  double acceleration_cost_ = 0;
+  bool measurement_clock_ = false;
+  bool remove_actor_gravity_ = false;
+  bool workspace_checks_enabled_{true};
+  bool position_constraints_enabled_{true};
+  bool velocity_constraints_enabled_{true};
   drake::solvers::SolverOptions solver_options_;
 
   const bool verbose_;
@@ -359,6 +460,17 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
   mutable bool finished_reposition_flag_ = false;
   mutable bool crossed_cost_switching_threshold_ = false;
   mutable bool llm_sample_is_valid_ = false;
+  // Repositioning mode without a valid sample (waiting for the LLM): the
+  // actor positions latched when the wait began, held until a sample arrives.
+  mutable bool holding_ = false;
+  mutable Eigen::VectorXd hold_ee_position_;
+  // Repositioning to a sample: the farthest actor's closest approach to it
+  // so far, when that was last improved, and the sample it is for.
+  mutable double closest_approach_ = 0;
+  mutable double approach_time_ = 0;
+  mutable Eigen::VectorXd approach_target_;
+  mutable std::array<double, 6> plan_timing_{};
+  std::vector<StateConstraint> extra_state_constraints_;
   mutable bool prev_radio_13_valid_ = false;
 
   mutable ModeSwitchReason mode_switch_reason_ = kNoSwitch;

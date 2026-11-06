@@ -1505,6 +1505,10 @@ void SamplingC3Controller::UpdateCostMatrices(
           std::max(0.0, -min_eigval) * MatrixXd::Identity(4, 4);
       MatrixXd Q_quaternion_dependent_regularizers_part_2 =
           quat_desired * quat_desired.transpose();
+      // As in iC3's UpdateQuaternionCosts: keep the block strictly positive
+      // definite, since the regularized Hessian can still be singular.
+      MatrixXd Q_quaternion_dependent_regularizers_part_3 =
+          1e-4 * MatrixXd::Identity(4, 4);
       DRAKE_ASSERT(Q_quaternion_dependent_cost.rows() == 4 &&
                    Q_quaternion_dependent_cost.cols() == 4 &&
                    Q_quaternion_dependent_regularizers_part_1.rows() == 4 &&
@@ -1519,7 +1523,8 @@ void SamplingC3Controller::UpdateCostMatrices(
             (Q_quaternion_dependent_cost +
              Q_quaternion_dependent_regularizers_part_1 +
              sampling_c3_options_.q_quaternion_dependent_regularizer_fraction *
-                 Q_quaternion_dependent_regularizers_part_2);
+                 Q_quaternion_dependent_regularizers_part_2 +
+             Q_quaternion_dependent_regularizers_part_3);
         discount_factor *= sampling_c3_options_.gamma;
       }
     }
@@ -1733,6 +1738,13 @@ void SamplingC3Controller::UpdateC3ExecutionTrajectory(
   MatrixXd force_samples = MatrixXd::Zero(3, N_);
   for (int i = 0; i < N_; i++) {
     force_samples.col(i) = u_sol[i];
+  }
+  if (remove_actor_gravity_) {
+    // tau_g < 0 along z: adding it removes the end effector's weight from u.
+    const VectorXd actor_gravity =
+        plant_.MakeActuationMatrix().transpose() *
+        plant_.CalcGravityGeneralizedForces(*context_);
+    force_samples.colwise() += actor_gravity;
   }
   LcmTrajectory::Trajectory force_traj;
   force_traj.traj_name = "end_effector_force_target";

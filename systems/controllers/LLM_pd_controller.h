@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -31,6 +32,26 @@ class LLMPDController : public drake::systems::LeafSystem<double> {
           contact_geoms,
       SamplingC3ControllerParams controller_params, bool verbose = false);
 
+  // Playback needs state dimensions, not a contact/dynamics model. XYZ blocks
+  // are ordered by end-effector, followed by object poses and velocities.
+  LLMPDController(int num_positions, int num_velocities,
+                  SamplingC3ControllerParams controller_params,
+                  int num_end_effectors = 1, bool verbose = false);
+
+  // Optional measured readiness gate for articulated-hand repositioning.
+  struct JointSpaceActor {
+    int num_joints;
+    int num_end_effectors{1};
+  };
+  LLMPDController(int num_positions, int num_velocities,
+                  SamplingC3ControllerParams controller_params,
+                  JointSpaceActor actor, bool verbose = false);
+
+  const drake::systems::InputPort<double>& get_input_port_reposition_ready()
+      const {
+    return get_input_port(reposition_ready_input_port_);
+  }
+
   const drake::systems::InputPort<double>& get_input_port_target() const {
     return get_input_port(target_input_port_);
   }
@@ -50,7 +71,19 @@ class LLMPDController : public drake::systems::LeafSystem<double> {
       const {
     return get_input_port(ee_trajectory_input_port_);
   }
+  // Interpret each accepted trajectory's knots as a cubic Hermite spline (the
+  // position block holds knot positions, the velocity block their slopes, as
+  // in MuJoCo MPC's cubic TimeSpline) instead of first-order holds. The spline
+  // is resampled every sample_dt seconds (position and its exact derivative),
+  // so the OSC's linear interpolation of the published knots tracks it.
+  void UseCubicSpline(double sample_dt = 0.02) {
+    DRAKE_THROW_UNLESS(sample_dt > 0 && std::isfinite(sample_dt));
+    spline_sample_dt_ = sample_dt;
+  }
+  bool uses_cubic_spline() const { return spline_sample_dt_ > 0; }
   bool llm_sample_is_valid() const { return llm_sample_is_valid_; }
+  // True during trajectory playback ("C3 mode").
+  bool is_doing_c3() const { return is_doing_c3_; }
 
   const drake::systems::OutputPort<double>&
   get_output_port_c3_traj_execute_actor() const {
@@ -72,10 +105,30 @@ class LLMPDController : public drake::systems::LeafSystem<double> {
   }
 
  private:
+  LLMPDController(int num_positions, int num_velocities,
+                  SamplingC3ControllerParams controller_params,
+                  int num_end_effectors, int actor_coordinates,
+                  bool joint_space, bool verbose);
+  const char* PositionName() const {
+    return joint_space_ ? "joint_position" : "end_effector_position";
+  }
+  const char* VelocityName() const {
+    return joint_space_ ? "joint_velocity" : "end_effector_velocity";
+  }
+  std::string PositionTargetName() const {
+    return std::string(PositionName()) + "_target";
+  }
+  std::string VelocityTargetName() const {
+    return std::string(VelocityName()) + "_target";
+  }
+  const char* InputTargetName() const {
+    return joint_space_ ? "joint_torque_target" : "end_effector_force_target";
+  }
   drake::systems::EventStatus ComputePlan(
       const drake::systems::Context<double>& context,
       drake::systems::DiscreteValues<double>* discrete_state) const;
   bool AcceptTrajectory(const lcmt_saved_traj& message) const;
+  LcmTrajectory ResampleCubicSpline(const LcmTrajectory& knots) const;
   void UpdateRepositioningExecutionTrajectory(const Eigen::VectorXd& x,
                                               double time) const;
   void StartPlayback(double time) const;
@@ -100,6 +153,7 @@ class LLMPDController : public drake::systems::LeafSystem<double> {
   drake::systems::InputPortIndex lcs_state_input_port_;
   drake::systems::InputPortIndex sample_input_port_;
   drake::systems::InputPortIndex ee_trajectory_input_port_;
+  drake::systems::InputPortIndex reposition_ready_input_port_;
   drake::systems::OutputPortIndex c3_traj_execute_actor_port_;
   drake::systems::OutputPortIndex repos_traj_execute_actor_port_;
   drake::systems::OutputPortIndex traj_execute_actor_port_;
@@ -109,9 +163,14 @@ class LLMPDController : public drake::systems::LeafSystem<double> {
   const SamplingC3ControllerParams controller_params_;
   const int n_q_;
   const int n_x_;
+  const int num_end_effectors_, n_ee_;
+  const bool joint_space_;
   const int N_;
   const double dt_;
   const bool verbose_;
+  // Zero: first-order holds of the received knots. Positive: cubic spline
+  // resampling period (seconds).
+  double spline_sample_dt_ = 0.0;
 
   // Retransmissions carry the same metadata and do not rearm a consumed plan.
   // Give each new plan a unique metadata.datetime, even when knots are
@@ -120,8 +179,8 @@ class LLMPDController : public drake::systems::LeafSystem<double> {
   mutable LcmTrajectory input_trajectory_;
   mutable LcmTrajectory c3_execution_lcm_traj_{{}, {}, "", "", false};
   mutable LcmTrajectory repos_execution_lcm_traj_{{}, {}, "", "", false};
-  mutable Eigen::Vector3d reposition_target_ = Eigen::Vector3d::Zero();
-  mutable Eigen::Vector3d ee_position_curr_ = Eigen::Vector3d::Zero();
+  mutable Eigen::VectorXd reposition_target_;
+  mutable Eigen::VectorXd ee_position_curr_;
   mutable bool llm_sample_is_valid_ = false;
   mutable bool is_doing_c3_ = false;
   mutable double playback_end_time_ = 0.0;

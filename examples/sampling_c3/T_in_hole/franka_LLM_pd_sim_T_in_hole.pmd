@@ -27,7 +27,11 @@ group "operator" {
         host = "localhost";
     }
     cmd "query_LLM_pd" {
-        exec = "python3 examples/sampling_c3/query_LLM_pd.py --demo-name=T_in_hole --prompt-type=T_in_hole --trajectory-json-file=examples/sampling_c3/T_in_hole/first_stage_trajectory.json";
+        exec = "python3 systems/llm/query_LLM_pd.py --demo-name=T_in_hole --prompt-type=T_in_hole --trajectory-json-file=examples/sampling_c3/T_in_hole/first_stage_trajectory.json";
+        host = "localhost";
+    }
+    cmd "query_LLM_pd_spline" {
+        exec = "python3 systems/llm/query_LLM_pd.py --demo-name=T_in_hole --prompt-type=T_in_hole --trajectory-json-file=examples/sampling_c3/T_in_hole/first_stage_trajectory.json --spline";
         host = "localhost";
     }
     cmd "generate_files" {
@@ -57,12 +61,18 @@ group "controllers" {
         exec = "bazel-bin/examples/sampling_c3/franka_LLM_pd_controller --is_simulation=true --demo_name=T_in_hole";
         host = "localhost";
     }
+    cmd "LLM_pd_controller_spline" {
+        exec = "bazel-bin/examples/sampling_c3/franka_LLM_pd_controller --is_simulation=true --demo_name=T_in_hole --spline";
+        host = "localhost";
+    }
 }
 script "init_experiment" {
     stop cmd "query_LLM_pd";
+    stop cmd "query_LLM_pd_spline";
     stop cmd "franka_sim";
     stop cmd "franka_osc";
     stop cmd "LLM_pd_controller";
+    stop cmd "LLM_pd_controller_spline";
     wait ms 1000;
     start cmd "move_to_init";
     start cmd "franka_sim";
@@ -73,9 +83,11 @@ script "init_experiment" {
 
 script "move_to_target_joints" {
     stop cmd "query_LLM_pd";
+    stop cmd "query_LLM_pd_spline";
     stop cmd "franka_sim";
     stop cmd "franka_osc";
     stop cmd "LLM_pd_controller";
+    stop cmd "LLM_pd_controller_spline";
     stop cmd "move_to_init";
     wait ms 1000;
     start cmd "move_to_init";
@@ -91,7 +103,9 @@ group "debug" {
     }
 }
 
-script "start_experiment_no_logs"{
+script "start_experiment_no_logs" {
+    stop cmd "LLM_pd_controller_spline";
+    stop cmd "query_LLM_pd_spline";
     stop cmd "query_LLM_pd";
     stop cmd "start_logging";
     wait ms 1000;
@@ -102,9 +116,24 @@ script "start_experiment_no_logs"{
     restart cmd "query_LLM_pd";
 }
 
-script "end_experiment"{
-    stop cmd "query_LLM_pd";
+script "start_experiment_no_logs_spline" {
     stop cmd "LLM_pd_controller";
+    stop cmd "query_LLM_pd";
+    stop cmd "query_LLM_pd_spline";
+    stop cmd "start_logging";
+    wait ms 1000;
+    restart cmd "franka_sim";
+    restart cmd "franka_osc";
+    wait ms 50;
+    restart cmd "LLM_pd_controller_spline";
+    restart cmd "query_LLM_pd_spline";
+}
+
+script "end_experiment" {
+    stop cmd "query_LLM_pd";
+    stop cmd "query_LLM_pd_spline";
+    stop cmd "LLM_pd_controller";
+    stop cmd "LLM_pd_controller_spline";
     stop cmd "franka_osc";
     stop cmd "franka_sim";
     wait ms 10;

@@ -1,0 +1,17 @@
+# Shared sampling_c3 schema: legacy Franka names refer to the nine-joint Trifinger.
+# The selected object's simulation model (0.05 kg), set by object_rewrite.py.
+object_models: [examples/trifinger_LLM/anything/urdf/bunny/bunny.sdf]
+franka_publish_rate: 1000
+object_publish_rate: 1000
+actuator_delay: 0.0
+
+visualize_drake_sim: false
+publish_efforts: true
+
+dt: 0.0005
+realtime_rate: 1.0
+
+q_init_franka: [0.0, -1.1562132703997137, -1.5844686293246406, 0.0001832181806566962, -1.1563861651504361, -1.5842602378018318, -0.00018321818065704894, -1.156386165150436, -1.5842602378018318]
+# The object's most probable stable pose, centered between the fingers; set
+# by object_rewrite.py from urdf/<object>/<object>_stable_poses.yaml.
+q_init_objects: [[0.999996902392, -0.00180593387751, -0.0015029227165, -0.000821603660214, 0.0, 0.0, 0.0394454103535]]

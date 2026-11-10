@@ -110,7 +110,9 @@ drake::multibody::ModelInstanceIndex AddBlockRampToFrankaPlant(
     drake::geometry::SceneGraph<double>* scene_graph = nullptr);
 
 /// Build contact-pair groups for the cube-on-ramp task.  Groups are ordered as
-/// EE/environment (ground and ramp), EE/cube, cube/ground, and cube/ramp.
+/// EE/environment (table and ramp), EE/cube, cube/ground (corner spheres), and
+/// cube/ramp (corner spheres against every convex ramp piece; resolve it with
+/// one contact per sphere).
 std::vector<std::vector<drake::SortedPair<drake::geometry::GeometryId>>>
 BuildBlockRampContactPairs(
     const drake::multibody::MultibodyPlant<double>& plant_lcs,
@@ -122,7 +124,9 @@ BuildTInHoleContactPairs(const drake::multibody::MultibodyPlant<double>& plant,
                          const std::vector<std::string>& base_names);
 
 /// Build contact-pair groups for the cone-on-ramp task.  Groups are ordered as
-/// EE/environment, EE/cone, cone/ground, and cone/ramp.
+/// EE/environment (table and ramp), EE/cone, cone/ground (corner spheres), and
+/// cone/ramp (corner spheres against every convex ramp piece; resolve it with
+/// one contact per sphere).
 std::vector<std::vector<drake::SortedPair<drake::geometry::GeometryId>>>
 Build3DPrinterConeContactPairs(
     const drake::multibody::MultibodyPlant<double>& plant_lcs,

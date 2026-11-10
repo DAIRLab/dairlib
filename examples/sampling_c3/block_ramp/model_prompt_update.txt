@@ -9,7 +9,7 @@ Final orientation [w,x,y,z]: {object 0 final orientation goal}
 Final model-origin position: {object 0 final position goal}
 Current end-effector position: {current ee position}
 
-Environment: table at z=-0.029 m and fixed ramp.sdf with ramp.obj and collision parts ramp_convex_0.obj–ramp_convex_5.obj.
+Environment: table at z=-0.029 m and fixed ramp.sdf with ramp.obj and collision parts ramp_convex_0.obj–ramp_convex_5.obj (deck) and ramp_rail_0.obj–ramp_rail_11.obj (thin side rails along both deck edges).
 Ramp-link world orientation [w,x,y,z]: {ramp link world orientation}
 Ramp-link world position: {ramp link world position}
 
@@ -19,21 +19,21 @@ Before choosing coordinates, identify a physically connected sequence of support
 
 Select the first transition on that route whose prerequisites are not yet satisfied. Determine the approach configuration needed to execute it. This configuration anchors the current maneuver; neither proximity to the final goal nor the size of a possible push determines its direction.
 
-Choose a subgoal that establishes this approach configuration or completes the transition if it can be executed directly. Any motion away from the selected approach must resolve a concrete obstruction or contact-access problem; identify that prerequisite before accepting the motion. Otherwise reject it.
+Choose a subgoal that establishes this approach configuration or completes the transition if it can be executed directly. Any motion away from the selected approach must resolve a concrete obstruction or contact-access problem; identify that prerequisite before accepting the motion. Otherwise reject it. Ensure that the subgoal is a stable configuration. DO NOT return a subgoal unless you have EXPLICITLY checked it is stable. 
 
-Only then merge redundant waypoints: if consecutive portions of the route can be pursued as one continuous push without an intervening repositioning or necessary change of motion direction, return their endpoint as one subgoal. Compression must preserve the route and its prerequisites.
+Only then merge redundant waypoints: if consecutive portions of the route can be pursued as one continuous push without an intervening repositioning or necessary change of motion direction, return their endpoint as one subgoal. Compression must preserve the route and its prerequisites. Do not merge waypoints if doing so will require risky maneuvers to navigate to the next subgoal.
 
-Finally choose the end-effector sample so its compressive push advances the selected maneuver. Check the expected initial object motion against the intended approach direction. Keep this maneuver active across MPC updates until completion or evidence that it needs revision.
+Finally choose the end-effector sample so its compressive push advances the selected maneuver. Check the expected initial object motion against the intended approach direction. Keep this maneuver active across MPC updates until completion or evidence that it needs revision. C3 will always attempt to contact the nearest face to the chosen sample, so ensure that the chosen end-effector position is sufficiently close to the face of desired contact. Pick a sample that will be robust to bad C3 solutions, model error, or other minor disturbances. 
 
 Re-check the cached plan from context to make sure it is still plausible. If the previous sample location did not make progress towards the subgoal, check that the subgoal is kinematically feasible and that the sample location enables C3 to make progress towards the subgoal. 
 
 End-effector radius: 0.02 m. Its center must remain within:
 0.23 <= x <= 0.75
--0.40 <= y <= 0.40
+-0.5 <= y <= 0.5
 0.28 <= sqrt(x*x+y*y) <= 0.75
 0.015 <= z <= 0.50
 
-At the sample, the center must be outside and at least 0.035 m from every cube and ramp collision solid. This clearance applies to the initial sample; subsequent intended contact is allowed. Avoid penetration of the table, ramp, and object throughout repositioning and pushing. Geometry and mechanical feasibility take priority over goal proximity.
+At the sample, the center must be outside and at least 0.03 m from every cube and ramp collision solid. This clearance applies to the initial sample; subsequent intended contact is allowed. Avoid penetration of the table, ramp, and object throughout repositioning and pushing. Geometry and mechanical feasibility take priority over goal proximity.
 
 OUTPUT
 Plan the complete route qualitatively; compute coordinates only for the selected first stage. Return exactly three lines with finite numbers and a normalized quaternion:

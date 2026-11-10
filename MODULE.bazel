@@ -98,6 +98,9 @@ git_override(
         "//tools/workspace/c3:penalize_input_change.patch",
         # C3::AddAccelerationCost (from eric/stuff_for_ic3_tracking).
         "//tools/workspace/c3:acceleration_cost.patch",
+        # GeomGeomCollider: normalize contact normals; fall back to world +z
+        # when Drake returns a NaN/zero normal at degenerate configurations.
+        "//tools/workspace/c3:contact_normal_fallback.patch",
     ],
     patch_strip = 1,
 )

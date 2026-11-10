@@ -427,7 +427,8 @@ class QueryLLMPDTest(unittest.TestCase):
             self.assertEqual(getattr(controller, f"prompt_{kind}_template"),
                              (script_dir / "3d_printer" / f"model_prompt_pd_{kind}.txt").read_text())
         self.assertEqual(controller.trajectory_channel, "LLM_ee_trajectory")
-        self.assertEqual(len(controller.env_contexts[0]["objs"]), 14)
+        # 14 visual meshes plus ramp9's two convex collision pieces.
+        self.assertEqual(len(controller.env_contexts[0]["objs"]), 16)
         self.assertEqual(controller.context_limit_tokens, 260000)
 
     def printer_state(self):

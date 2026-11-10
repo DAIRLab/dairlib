@@ -811,6 +811,46 @@ void OperationalSpaceControl::AssignOscLcmOutput(
     }
   }
 
+  // External force tracking tasks, after the motion tasks and in the same
+  // format: y is the QP's force (lambda_e, in the OSC's convention: the force
+  // the environment applies to the robot), y_des the target and error_y
+  // y_des - y. A force task has no velocity or acceleration, so those fields
+  // are zero. Disabled force tracking (SetForceTrackingEnabled) is inactive
+  // and, like inactive motion tasks, not published.
+  int force_offset = 0;
+  for (const auto& force_tracking_data : *force_tracking_data_vec_) {
+    const int dim = force_tracking_data->GetWeight().rows();
+    if (force_tracking_enabled_) {
+      const VectorXd lambda = lambda_e_sol_->segment(force_offset, dim);
+      const VectorXd& lambda_des = force_tracking_data->GetLambdaDes();
+      const std::vector<double> zeros(dim, 0.0);
+
+      lcmt_osc_tracking_data osc_output;
+      osc_output.y_dim = dim;
+      osc_output.ydot_dim = dim;
+      osc_output.name = force_tracking_data->GetName();
+      osc_output.is_active = true;
+      osc_output.y = CopyVectorXdToStdVector(lambda);
+      osc_output.y_des = CopyVectorXdToStdVector(lambda_des);
+      osc_output.error_y = CopyVectorXdToStdVector(lambda_des - lambda);
+      osc_output.ydot = zeros;
+      osc_output.ydot_des = zeros;
+      osc_output.error_ydot = zeros;
+      osc_output.yddot_des = zeros;
+      osc_output.yddot_command = zeros;
+      osc_output.yddot_command_sol = zeros;
+
+      VectorXd force_tracking_cost = VectorXd::Zero(1);
+      id_qp_.get_cost_evaluator(force_tracking_data->GetName())
+          .Eval(*lambda_e_sol_, &force_tracking_cost);
+      total_cost += force_tracking_cost[0];
+      output->tracking_costs.push_back(force_tracking_cost[0]);
+      output->tracking_data.push_back(osc_output);
+      output->tracking_data_names.push_back(force_tracking_data->GetName());
+    }
+    force_offset += dim;
+  }
+
   *u_prev_ = *u_sol_;
   output->num_tracking_data = output->tracking_data_names.size();
   output->num_regularization_costs = output->regularization_cost_names.size();

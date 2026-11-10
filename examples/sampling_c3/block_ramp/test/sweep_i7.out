@@ -1,0 +1,12 @@
+a i7_base3/a_0                 err  17.0cm min  17.0 t_succ    - hold 0.00 rot   1.0 tilt   0.2 yaw    1.0 cont 0.02 eez 0.011 lam ee/g/r  -0.1/  1.2/ -1.1 u  0.6 final (0.356,0.200,0.011) n 459
+b i7_base3/b_0                 err  18.8cm min  18.7 t_succ    - hold 0.00 rot  30.6 tilt  32.2 yaw    0.0 cont 0.99 eez 0.010 lam ee/g/r   0.2/  0.6/  0.5 u  0.6 final (0.480,0.343,0.022) n 442
+a i7_wG001_wQ500/a_0           err   0.5cm min   0.5 t_succ    - hold 0.00 rot  13.7 tilt   0.3 yaw   13.7 cont 0.98 eez 0.011 lam ee/g/r   0.5/  1.1/ -0.2 u  0.9 final (0.353,0.366,0.011) n 538
+b i7_wG001_wQ500/b_0           err   0.1cm min   0.1 t_succ  3.2 hold 1.00 rot   1.2 tilt  21.8 yaw    1.2 cont 0.98 eez 0.010 lam ee/g/r   1.0/  0.1/  1.4 u  1.5 final (0.480,0.161,0.067) n 528
+a i7_wG003_wQ200/a_0           err   9.7cm min   9.7 t_succ    - hold 0.00 rot  29.7 tilt   0.6 yaw   29.7 cont 0.10 eez 0.011 lam ee/g/r  -0.1/  1.2/ -0.7 u  0.8 final (0.343,0.274,0.011) n 511
+b i7_wG003_wQ200/b_0           err   6.0cm min   5.6 t_succ    - hold 0.00 rot  14.5 tilt  27.1 yaw   -1.1 cont 0.98 eez 0.010 lam ee/g/r   0.9/ -0.0/  0.6 u  1.3 final (0.486,0.220,0.066) n 521
+a i7_wG003_wQ500/a_0           err   5.3cm min   5.3 t_succ    - hold 0.00 rot  25.2 tilt   0.5 yaw   25.2 cont 0.17 eez 0.011 lam ee/g/r   0.1/  1.2/ -0.6 u  0.8 final (0.342,0.319,0.011) n 531
+b i7_wG003_wQ500/b_0           err   0.1cm min   0.1 t_succ  3.2 hold 1.00 rot   1.0 tilt  20.5 yaw   -1.0 cont 0.98 eez 0.011 lam ee/g/r   0.7/  0.1/  1.1 u  1.2 final (0.479,0.161,0.067) n 523
+a i7_wG01_wQ500/a_0            err  16.3cm min  16.3 t_succ    - hold 0.00 rot  11.7 tilt   0.4 yaw   11.7 cont 0.04 eez -0.010 lam ee/g/r  -0.1/  1.2/ -0.8 u  0.6 final (0.360,0.207,0.011) n 500
+b i7_wG01_wQ500/b_0            err  18.5cm min  18.2 t_succ    - hold 0.00 rot  35.2 tilt  35.3 yaw    0.1 cont 0.99 eez 0.010 lam ee/g/r   0.2/  0.5/  0.5 u  0.5 final (0.480,0.339,0.023) n 522
+a i7_wQ500/a_0                 err  16.6cm min  16.6 t_succ    - hold 0.00 rot   8.4 tilt   0.9 yaw    8.4 cont 0.02 eez 0.011 lam ee/g/r  -0.2/  1.1/ -1.0 u  0.7 final (0.360,0.204,0.011) n 523
+b i7_wQ500/b_0                 err  18.8cm min  18.6 t_succ    - hold 0.00 rot  30.4 tilt  32.0 yaw    0.0 cont 0.99 eez 0.010 lam ee/g/r   0.2/  0.6/  0.4 u  0.6 final (0.480,0.343,0.022) n 466

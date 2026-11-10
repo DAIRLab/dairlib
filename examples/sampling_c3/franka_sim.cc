@@ -55,14 +55,19 @@ DEFINE_string(lcm_url, "udpm://239.255.76.67:7667?ttl=0",
               "LCM URL with IP, port, and TTL settings");
 DEFINE_string(demo_name, "jacktoy",
               "Name for the demo, used when building filepaths for output.");
+DEFINE_string(controller_params_file, "",
+              "Override for <demo>/parameters/sampling_c3_controller_params.yaml "
+              "(test harnesses point it at per-trial copies).");
 
 int DoMain(int argc, char* argv[]) {
   gflags::ParseCommandLineFlags(&argc, &argv, true);
 
   // Load parameters.
   std::string controller_params_path =
-      "examples/sampling_c3/" + FLAGS_demo_name +
-      "/parameters/sampling_c3_controller_params.yaml";
+      FLAGS_controller_params_file.empty()
+          ? "examples/sampling_c3/" + FLAGS_demo_name +
+                "/parameters/sampling_c3_controller_params.yaml"
+          : FLAGS_controller_params_file;
   SamplingC3ControllerParams controller_params =
       drake::yaml::LoadYamlFile<SamplingC3ControllerParams>(
           controller_params_path);

@@ -1,0 +1,8 @@
+a i13_live_wQ100/a_0           err   0.2cm min   0.2 t_succ  1.9 hold 1.00 rot   2.7 tilt   0.4 yaw    2.7 cont 0.98 eez 0.011 lam ee/g/r   0.3/  1.0/  0.0 u  0.8 final (0.354,0.368,0.011) n 517
+a i13_live_wQ100/a_1           err   0.2cm min   0.2 t_succ  1.8 hold 1.00 rot   2.6 tilt   0.4 yaw    2.6 cont 0.98 eez 0.011 lam ee/g/r   0.3/  1.0/  0.0 u  0.8 final (0.354,0.368,0.011) n 522
+a i13_live_wQ100/a_2           err   0.2cm min   0.2 t_succ  1.9 hold 1.00 rot   2.4 tilt   0.4 yaw    2.4 cont 0.98 eez 0.011 lam ee/g/r   0.3/  1.0/  0.0 u  0.8 final (0.354,0.368,0.011) n 531
+a i13_live_wQ100/a_3           err   0.2cm min   0.2 t_succ  1.9 hold 1.00 rot   2.9 tilt   0.3 yaw    2.9 cont 0.98 eez 0.011 lam ee/g/r   0.3/  1.0/  0.0 u  0.8 final (0.354,0.368,0.011) n 534
+b i13_live_wQ100/b_0           err   1.1cm min   1.1 t_succ  2.4 hold 0.00 rot   6.6 tilt   7.0 yaw   -6.6 cont 0.98 eez 0.010 lam ee/g/r   0.3/  1.0/  0.1 u  0.9 final (0.471,0.166,0.067) n 530
+b i13_live_wQ100/b_1           err   0.5cm min   0.5 t_succ  2.5 hold 1.00 rot   0.5 tilt  14.7 yaw   -0.5 cont 0.98 eez 0.010 lam ee/g/r   0.4/  1.0/  0.1 u  0.9 final (0.475,0.161,0.067) n 524
+b i13_live_wQ100/b_2           err   0.7cm min   0.7 t_succ  2.4 hold 1.00 rot   2.4 tilt  12.5 yaw    2.4 cont 0.98 eez 0.010 lam ee/g/r   0.4/  1.0/  0.1 u  0.9 final (0.485,0.164,0.067) n 529
+b i13_live_wQ100/b_3           err   0.7cm min   0.7 t_succ  2.5 hold 1.00 rot   0.2 tilt  13.4 yaw    0.2 cont 0.98 eez 0.010 lam ee/g/r   0.4/  1.0/  0.1 u  1.0 final (0.480,0.167,0.067) n 520

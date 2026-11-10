@@ -23,6 +23,17 @@ Settings YawGraspSettings(const std::string& side) {
                      settings.initial_q.allFinite());
   return settings;
 }
+void UseGrasp(const std::string& grasp, Settings* settings) {
+  if (grasp == "designed") return;
+  DRAKE_THROW_UNLESS(grasp == "shelf");
+  const auto shelf = Load<ShelfGrasp>("examples/wuji/calibration/" +
+                                      settings->hand + "_shelf_grasp.json");
+  DRAKE_THROW_UNLESS(shelf.joint_positions.size() == 20 &&
+                     shelf.joint_positions.allFinite() &&
+                     shelf.cube_center.allFinite());
+  settings->initial_q = shelf.joint_positions;
+  settings->initial_cube.tail<3>() = shelf.cube_center;
+}
 Settings RollGraspSettings(const std::string& side) {
   auto settings = YawGraspSettings(side);
   const std::string cube_file = "examples/wuji/urdf/cube/cube_roll_4cm.sdf";

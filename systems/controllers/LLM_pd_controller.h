@@ -181,6 +181,7 @@ class LLMPDController : public drake::systems::LeafSystem<double> {
   mutable LcmTrajectory repos_execution_lcm_traj_{{}, {}, "", "", false};
   mutable Eigen::VectorXd reposition_target_;
   mutable Eigen::VectorXd ee_position_curr_;
+  mutable Eigen::Vector3d object_position_curr_ = Eigen::Vector3d::Zero();
   mutable bool llm_sample_is_valid_ = false;
   mutable bool is_doing_c3_ = false;
   mutable double playback_end_time_ = 0.0;

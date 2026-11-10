@@ -708,6 +708,8 @@ DEFINE_bool(roll_mpc, false, "Hold the initial posture, then execute full-model 
 DEFINE_bool(yaw_grasp, false,
             "Yaw grasp settings (as --yaw_mpc) for LLM-driven C3: flatten, "
             "move to LLM samples, then track C3 (not continuous)");
+DEFINE_string(grasp, "designed",
+              "Starting grasp (as wuji_sim --grasp): designed or shelf");
 DEFINE_bool(torque_feedforward, false,
             "With force tracking off: expect the plan's generalized contact "
             "reaction, so the OSC outputs C3's planned joint torques when the "
@@ -723,6 +725,12 @@ DEFINE_double(joint_kd, -1,
               "Joint tracking Kd for every joint (1/s; negative = osc_params)");
 DEFINE_double(joint_acceleration, -1,
               "Joint acceleration bound (rad/s^2; negative = osc_params)");
+DEFINE_double(joint_limit_horizon, -1,
+              "Horizon (s) of the joint position/velocity limit acceleration "
+              "bounds (negative = osc_params). The velocity bound caps |a| at "
+              "joint_velocity / horizon near rest: with the cube's weight on "
+              "the shelf grasp's first links, 0.05 s leaves the light PIP/DIP "
+              "too little torque, so they fold (use 0.01)");
 
 namespace dairlib::wuji {
 int DoMain(int argc, char** argv) {
@@ -736,12 +744,15 @@ int DoMain(int argc, char** argv) {
                 FLAGS_hand,
                 Load<OptunaScenario>("examples/wuji/optuna_scenario.yaml"))
           : Settings(FLAGS_hand);
+  UseGrasp(FLAGS_grasp, &settings);
   if (FLAGS_controller_frequency > 0)
     settings.osc.controller_frequency = FLAGS_controller_frequency;
   if (FLAGS_joint_kp >= 0) settings.osc.JointSpaceKp.setConstant(FLAGS_joint_kp);
   if (FLAGS_joint_kd >= 0) settings.osc.JointSpaceKd.setConstant(FLAGS_joint_kd);
   if (FLAGS_joint_acceleration >= 0)
     settings.osc.joint_acceleration = FLAGS_joint_acceleration;
+  if (FLAGS_joint_limit_horizon > 0)
+    settings.osc.joint_limit_horizon = FLAGS_joint_limit_horizon;
   DRAKE_THROW_UNLESS(!(FLAGS_trajectory_playback &&
                        (FLAGS_optuna_scenario || FLAGS_reduced_model)));
   const bool forces =

@@ -28,7 +28,11 @@ sphere_radius: 0.18
 circle_radius: 0.20
 circle_height: 0.00
 
-max_tilt_angle: 20
+max_tilt_angle: 10  # degrees; block_ramp's flange tilt away from the cube
 
 # Piecewise-linear-specific parameters.
-pwl_waypoint_height: 0.15
+# World z of the EE ball center on the transit leg. It must clear the cube on
+# the top platform: cube top 0.1789 + 0.04 = 0.219 m (0.248 m for a corner of
+# a tilted or edge-standing cube) plus the 0.0195 m ball radius; the rails top
+# out at 0.169 m.
+pwl_waypoint_height: 0.28

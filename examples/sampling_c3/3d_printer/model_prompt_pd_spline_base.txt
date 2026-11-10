@@ -98,9 +98,9 @@ End-effector radius: 0.02 m. Its center must remain within:
 
 At the selected sample:
 - The center must be outside every cone and ramp collision solid.
-- Its distance to every such solid must be at least 0.035 m.
+- Its distance to every such solid must be at least 0.03 m.
 - Evaluate clearance against the current observed object pose; the separate repositioning phase should leave the object stationary.
-- This is center-to-solid distance, giving at least 0.015 m sphere-surface clearance.
+- This is center-to-solid distance, giving at least 0.01 m sphere-surface clearance.
 
 The sample clearance does not apply during intended pushing contact. If the current end effector is in contact, select a pre-contact sample that permits disengagement during the separate repositioning phase.
 

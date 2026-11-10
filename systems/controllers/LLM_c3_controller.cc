@@ -1,5 +1,6 @@
 #include "LLM_c3_controller.h"
 
+#include <algorithm>
 #include <cmath>
 #include <ctime>
 #include <iostream>
@@ -13,6 +14,8 @@
 #include "c3/core/c3_qp.h"
 #include "c3/core/lcs.h"
 #include "c3/multibody/lcs_factory.h"
+#include "c3/multibody/geom_geom_collider.h"
+#include "systems/controllers/end_effector_tilt.h"
 #include "common/quaternion_error_hessian.h"
 #include "dairlib/lcmt_radio_out.hpp"
 #include "examples/sampling_c3/reposition.h"
@@ -109,7 +112,11 @@ LLMC3Controller::LLMC3Controller(
       joint_space_(joint_space),
       verbose_(verbose),
       N_(sampling_c3_options_.N),
-      adaptive_ee_tilt_(controller_params_.include_end_effector_orientation),
+      // tilt_ee_away_from_object adds only the orientation target; the LCS
+      // state keeps no end-effector orientation.
+      adaptive_ee_tilt_(controller_params_.include_end_effector_orientation ||
+                        controller_params_.tilt_ee_away_from_object.value_or(
+                            false)),
       G_(vector<MatrixXd>(sampling_c3_options_.N, sampling_c3_options_.G)),
       U_(vector<MatrixXd>(sampling_c3_options_.N, sampling_c3_options_.U)) {
   DRAKE_THROW_UNLESS(num_end_effectors_ > 0 && n_ee_ > 0);
@@ -125,10 +132,17 @@ LLMC3Controller::LLMC3Controller(
   prev_repositioning_target_ = VectorXd::Zero(n_ee_);
   prev_sample_input_ = VectorXd::Zero(n_ee_);
   this->set_name("LLM_c3_controller");
+  auto qp_settings = drake::yaml::LoadYamlFile<c3::SolverOptionsFromYaml>(
+      controller_params_.osqp_settings_file);
+  // OSQP 1.x rejects time_limit <= 0, which older settings files use to mean
+  // "no limit"; drop it so OSQP keeps its default, as FastOsqpSolver does.
+  const auto time_limit = qp_settings.double_options.find("time_limit");
+  if (time_limit != qp_settings.double_options.end() &&
+      time_limit->second <= 0) {
+    qp_settings.double_options.erase(time_limit);
+  }
   solver_options_ =
-      drake::yaml::LoadYamlFile<c3::SolverOptionsFromYaml>(
-          controller_params_.osqp_settings_file)
-          .GetAsSolverOptions(drake::solvers::OsqpSolver::id());
+      qp_settings.GetAsSolverOptions(drake::solvers::OsqpSolver::id());
 
   // Build C3Options from SamplingC3Options.
   C3Options c3_options =
@@ -742,7 +756,9 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
                                              c3_options);
   }
   if (acceleration_cost_ > 0)
-    c3_curr_plan_->AddAccelerationCost(n_q_, n_v_, acceleration_cost_);
+    c3_curr_plan_->AddAccelerationCost(
+        n_q_, acceleration_cost_num_v_ > 0 ? acceleration_cost_num_v_ : n_v_,
+        acceleration_cost_);
 
   if (!joint_space_ && !sampling_c3_options_.include_walls &&
       position_constraints_enabled_) {
@@ -1277,6 +1293,54 @@ void LLMC3Controller::UpdateCostMatrices(
   }
 }
 
+vector<SortedPair<GeometryId>> LLMC3Controller::GetClosestPairsOnePerObjectGeometry(
+    const MultibodyPlant<double>& plant, const Context<double>& context,
+    const vector<SortedPair<GeometryId>>& pairs, int num_to_select) {
+  if (num_to_select == 0) return {};
+  DRAKE_DEMAND(num_to_select <= static_cast<int>(pairs.size()));
+  const auto& inspector =
+      plant.get_geometry_query_input_port()
+          .Eval<drake::geometry::QueryObject<double>>(context)
+          .inspector();
+  const auto on_free_body = [&](GeometryId id) {
+    return !plant.IsAnchored(
+        *plant.GetBodyFromFrameId(inspector.GetFrameId(id)));
+  };
+  vector<std::pair<double, int>> order;
+  for (int k = 0; k < static_cast<int>(pairs.size()); ++k) {
+    c3::multibody::GeomGeomCollider collider(plant, pairs[k]);
+    order.emplace_back(collider.GetGeometryQueryResult(context).distance, k);
+  }
+  std::sort(order.begin(), order.end());
+  // The object geometry is the pair's geometry on an unanchored body; pairs
+  // with zero or two such geometries are never treated as duplicates.
+  vector<SortedPair<GeometryId>> selected;
+  vector<GeometryId> used;
+  vector<int> skipped;
+  for (const auto& [distance, k] : order) {
+    if (static_cast<int>(selected.size()) == num_to_select) break;
+    const bool free_first = on_free_body(pairs[k].first());
+    const bool free_second = on_free_body(pairs[k].second());
+    if (free_first != free_second) {
+      const GeometryId object = free_first ? pairs[k].first()
+                                           : pairs[k].second();
+      if (std::find(used.begin(), used.end(), object) != used.end()) {
+        skipped.push_back(k);
+        continue;
+      }
+      used.push_back(object);
+    }
+    selected.push_back(pairs[k]);
+  }
+  // Fewer distinct object geometries than contacts: fill with the closest
+  // remaining pairs so the LCS keeps its size.
+  for (int k : skipped) {
+    if (static_cast<int>(selected.size()) == num_to_select) break;
+    selected.push_back(pairs[k]);
+  }
+  return selected;
+}
+
 vector<SortedPair<GeometryId>> LLMC3Controller::GetResolvedContactPairs(
     const MultibodyPlant<double>& plant, const Context<double>& context,
     const vector<vector<SortedPair<GeometryId>>>& contact_geoms,
@@ -1291,8 +1355,18 @@ vector<SortedPair<GeometryId>> LLMC3Controller::GetResolvedContactPairs(
     DRAKE_DEMAND(contact_geoms[i].size() >= resolve_contacts_to_list[i]);
 
     const int num_to_select = resolve_contacts_to_list[i];
-    auto active_contacts = LCSFactory::GetNClosestContactPairs(
-        plant, context, contact_geoms[i], num_to_select);
+    const bool one_per_object_geometry =
+        std::find(one_contact_per_object_geometry_groups_.begin(),
+                  one_contact_per_object_geometry_groups_.end(),
+                  i) != one_contact_per_object_geometry_groups_.end();
+    auto active_contacts =
+        one_per_object_geometry
+            ? GetClosestPairsOnePerObjectGeometry(plant, context,
+                                                  contact_geoms[i],
+                                                  num_to_select)
+            : LCSFactory::GetNClosestContactPairs(plant, context,
+                                                  contact_geoms[i],
+                                                  num_to_select);
     if (!active_contacts.empty()) {
       resolved_contacts.insert(resolved_contacts.end(), active_contacts.begin(),
                                active_contacts.end());
@@ -1626,6 +1700,28 @@ void LLMC3Controller::IncludeEEOrientationTargetIfEnabled(
   if (adaptive_ee_tilt_) {
     int num_knots = timestamps.size();
     MatrixXd ee_orientations = MatrixXd::Zero(4, num_knots);
+
+    if (controller_params_.tilt_ee_away_from_object.value_or(false)) {
+      // Fixed tilt with the flange pointing away from the (first) object, so
+      // only the ball can touch it.
+      const Vector3d object = x_from_last_control_loop_.segment<3>(n_ee_ + 4);
+      Quaterniond q = TiltEndEffectorToward(
+          ee_position - object,
+          reposition_params_.max_tilt_angle * M_PI / 180.0);
+      if (!TiltAllowedAtRadius(ee_position,
+                               controller_params_.tilt_ee_radius_limits)) {
+        q = Quaterniond::Identity();  // Near the reach limits: stay vertical.
+      }
+      ee_orientations.colwise() = Vector4d(q.w(), q.x(), q.y(), q.z());
+      LcmTrajectory::Trajectory ee_orientation_traj;
+      ee_orientation_traj.traj_name = "end_effector_orientation_target";
+      ee_orientation_traj.datatypes = vector<std::string>(4, "double");
+      ee_orientation_traj.datapoints = ee_orientations;
+      ee_orientation_traj.time_vector = timestamps.cast<double>();
+      lcm_trajectory->AddTrajectory(ee_orientation_traj.traj_name,
+                                    ee_orientation_traj);
+      return;
+    }
 
     Vector3d direction = ee_position - workspace_center_;
     Matrix3d rot;

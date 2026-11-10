@@ -210,30 +210,33 @@ BuildBlockRampContactPairs(const MultibodyPlant<double>& plant_lcs,
       plant_lcs.GetCollisionGeometriesForBody(
           plant_lcs.GetBodyByName(base_names[0]));
 
-  // cube_controller.sdf contains the box followed by its eight corner
-  // spheres, which select the cube's ground contacts.
+  // cube_controller.sdf contains the filleted cube (one convex mesh) followed
+  // by its eight corner fillet spheres, which select the cube's ground
+  // contacts.
   DRAKE_DEMAND(cube_geoms.size() == 9);
   DRAKE_DEMAND(!ramp_geoms.empty());
 
+  // Contact groups: EE-environment (table and every ramp piece), EE-cube,
+  // cube-ground, cube-ramp. Cube-ramp pairs each of the eight corner (fillet)
+  // spheres with every exact convex ramp piece, so no convex-hull
+  // approximation of the ramp is used. Resolve it with one contact per sphere
+  // (LLMC3Controller::set_one_contact_per_object_geometry_groups) so a sphere
+  // on a seam between two pieces is not resolved twice.
   std::vector<SortedPair<GeometryId>> ee_environment{
       SortedPair(ee_geom, ground_geom)};
   for (const GeometryId& ramp_geom : ramp_geoms) {
     ee_environment.emplace_back(ee_geom, ramp_geom);
   }
-
   std::vector<SortedPair<GeometryId>> ee_cube{
       SortedPair(ee_geom, cube_geoms[0])};
   std::vector<SortedPair<GeometryId>> cube_ground;
   for (auto it = cube_geoms.begin() + 1; it != cube_geoms.end(); ++it) {
     cube_ground.emplace_back(*it, ground_geom);
   }
-
-  // The box and its corners both meet the ramp: corners on an incline or
-  // landing, and the box face on a ridge between them.
   std::vector<SortedPair<GeometryId>> cube_ramp;
-  for (const GeometryId& ramp_geom : ramp_geoms) {
-    for (const GeometryId& cube_geom : cube_geoms) {
-      cube_ramp.emplace_back(ramp_geom, cube_geom);
+  for (auto it = cube_geoms.begin() + 1; it != cube_geoms.end(); ++it) {
+    for (const GeometryId& ramp_geom : ramp_geoms) {
+      cube_ramp.emplace_back(*it, ramp_geom);
     }
   }
 
@@ -287,27 +290,33 @@ Build3DPrinterConeContactPairs(const MultibodyPlant<double>& plant_lcs,
           plant_lcs.GetBodyByName(base_names[0]));
 
   // The controller cone model contains one full-cone collision mesh followed
-  // by seven corner spheres used for ground and ramp contact selection.
+  // by seven corner spheres used for ground contact selection.
   DRAKE_DEMAND(cone_geoms.size() == 8);
   DRAKE_DEMAND(!ramp_geoms.empty());
 
+  // Contact groups: EE-environment (table and every ramp piece), EE-cone,
+  // cone-ground, cone-ramp. The cone collision mesh is a convex hexagonal
+  // pyramid; its seven corner spheres (six base corners and the apex) meet
+  // the table and every exact convex ramp piece (see urdf/three_d_printer/
+  // ramp/decompose_ramp.py), so no convex-hull approximation of the ramp is
+  // used. Resolve cone-ramp with one contact per sphere
+  // (LLMC3Controller::set_one_contact_per_object_geometry_groups) so a sphere
+  // on a seam between two pieces is not resolved twice.
   std::vector<SortedPair<GeometryId>> ee_environment{
       SortedPair(ee_geom, ground_geom)};
   for (const GeometryId& ramp_geom : ramp_geoms) {
     ee_environment.emplace_back(ee_geom, ramp_geom);
   }
-
   std::vector<SortedPair<GeometryId>> ee_cone{
       SortedPair(ee_geom, cone_geoms[0])};
   std::vector<SortedPair<GeometryId>> cone_ground;
   for (auto it = cone_geoms.begin() + 1; it != cone_geoms.end(); ++it) {
     cone_ground.emplace_back(*it, ground_geom);
   }
-
   std::vector<SortedPair<GeometryId>> cone_ramp;
-  for (const GeometryId& ramp_geom : ramp_geoms) {
-    for (const GeometryId& cone_geom : cone_geoms) {
-      cone_ramp.emplace_back(ramp_geom, cone_geom);
+  for (auto it = cone_geoms.begin() + 1; it != cone_geoms.end(); ++it) {
+    for (const GeometryId& ramp_geom : ramp_geoms) {
+      cone_ramp.emplace_back(*it, ramp_geom);
     }
   }
 

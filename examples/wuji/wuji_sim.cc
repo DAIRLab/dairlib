@@ -201,6 +201,10 @@ DEFINE_double(friction, 0.4,
 DEFINE_double(cube_hydroelastic_modulus, 1e6, "Cube hydroelastic modulus (Pa)");
 DEFINE_double(cube_yaw_degrees, 0.,
               "Turn the cube's initial pose by this about the world z axis");
+DEFINE_string(grasp, "designed",
+              "Starting grasp: designed (the yaw grasp, with --tip_standoff) or "
+              "shelf (calibration/<hand>_shelf_grasp.json: the cube on the "
+              "middle/ring first links, the thumb behind it; fit_shelf_grasp.py)");
 DEFINE_string(initial_q, "",
               "Initial hand posture: 20 comma-separated joint angles (empty: "
               "the standoff/grasp posture)");
@@ -241,6 +245,8 @@ int DoMain(int argc, char** argv) {
     settings.initial_q =
         StandoffPosture(settings, spheres, FLAGS_tip_standoff);
   }
+  // The shelf grasp's posture and cube position replace the standoff's.
+  UseGrasp(FLAGS_grasp, &settings);
   if (!FLAGS_initial_q.empty()) {
     // A given hand posture (e.g. fingers placed on a turned cube).
     std::vector<double> values;

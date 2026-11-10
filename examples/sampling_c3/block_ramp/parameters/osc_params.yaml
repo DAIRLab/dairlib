@@ -34,7 +34,7 @@ y_scale: 0.0002
 z_scale: 0.0002
 
 end_effector_acceleration: 10
-track_end_effector_orientation: false
+track_end_effector_orientation: true  # flange tilted away from the cube
 cancel_gravity_compensation: false
 enforce_acceleration_constraints: false
 publish_debug_info: true
@@ -45,9 +45,9 @@ elbow_kd: 10
 
 # This is the weight matrix for the end effector position tracking.
 EndEffectorW:
-  [1, 0, 0,
-   0, 1, 0,
-   0, 0, 1]
+  [10, 0, 0,
+   0, 10, 0,
+   0, 0, 10]
 EndEffectorKp:
   [ 200, 0, 0,
     0, 200, 0,
@@ -57,13 +57,13 @@ EndEffectorKd:
     0, 20, 0,
     0, 0, 20 ]
 EndEffectorRotW:
-  [ 10, 0, 0,
-    0, 10, 0,
-    0, 0, 10 ]
+  [ 0.1, 0, 0,
+    0, 0.1, 0,
+    0, 0, 0.1 ]
 EndEffectorRotKp:
-  [ 800, 0, 0,
-    0, 800, 0,
-    0, 0,  800]
+  [ 100, 0, 0,
+    0, 100, 0,
+    0, 0,  100]
 EndEffectorRotKd:
   [ 40, 0, 0,
     0, 40, 0,

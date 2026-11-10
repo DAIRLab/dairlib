@@ -483,12 +483,12 @@ object 0 goal position: [0.4791, -0.1028, 0.071]
         self.assertEqual(parsed["objects_pos"], [[0.4791, -0.1028, 0.071]])
 
     def test_extract_clearance_from_prompt(self):
-        # 1. Shipped 3d_printer prompts specify 0.035
+        # 1. Shipped 3d_printer prompts specify 0.03 (1 cm ball clearance)
         for prompt_name in ("model_prompt_base.txt", "model_prompt_update.txt"):
             prompt_path = op.join(SCRIPT_DIR, "3d_printer", prompt_name)
             with open(prompt_path, "r") as f:
                 clearance = base.extract_clearance_from_prompt(f.read())
-            self.assertEqual(clearance, 0.035)
+            self.assertEqual(clearance, 0.03)
 
         # 2. Text variations
         self.assertEqual(
@@ -522,9 +522,9 @@ object 0 goal position: [0.4791, -0.1028, 0.071]
         )
         self.assertEqual(c_prompt.load_sample_clearance(), 0.035)
 
-        # 3d_printer without prompt clearance defaults to 0.035
+        # 3d_printer without prompt clearance defaults to 0.03 like every demo
         c_3d = DummyController(prompt_text="", prompt_type="3d_printer")
-        self.assertEqual(c_3d.load_sample_clearance(), 0.035)
+        self.assertEqual(c_3d.load_sample_clearance(), 0.03)
 
         # Non-3d_printer without prompt clearance defaults to 0.03
         c_other = DummyController(prompt_text="", prompt_type="anything")
@@ -640,11 +640,12 @@ object 0 goal position: [0.4791, -0.1028, 0.071]
         ramp_env = env_contexts[0]
         self.assertEqual(ramp_env["env_name"], "ramp")
         self.assertIn("ramp_link", ramp_env["urdf_content"])
-        self.assertEqual(len(ramp_env["objs"]), 14)
-        self.assertEqual(
-            [obj["name"] for obj in ramp_env["objs"]],
-            [f"ramp{i}.obj" for i in range(1, 15)],
-        )
+        # The 14 visual meshes, plus ramp9's two exact convex collision pieces
+        # (decompose_ramp.py), in URDF order.
+        expected = [f"ramp{i}.obj" for i in range(1, 10)]
+        expected += ["ramp9_convex_0.obj", "ramp9_convex_1.obj"]
+        expected += [f"ramp{i}.obj" for i in range(10, 15)]
+        self.assertEqual([obj["name"] for obj in ramp_env["objs"]], expected)
         for obj in ramp_env["objs"]:
             self.assertIn("v ", obj["content"])
             self.assertIn("f ", obj["content"])

@@ -1,6 +1,9 @@
-# Fixed goal: the doubled cone is upside down in the doubled conical hole at
+# Fixed goal: the cone is upside down, seated in the hexagonal conical hole at
 # the ramp's high end. The goal is in the Franka world frame; the body +x axis
-# points down into the hole.
+# points down into the hole. Position: the lowest pose at which the C3 cone
+# model does not penetrate the exact ramp pieces; it touches all six pocket
+# walls (within 0.25 mm). In the simulation, drops from 5-10 mm above or 5 mm
+# off-center settle there (0.3 mm lower from hydroelastic compliance).
 goal_mode: 2
 
 position_success_threshold: 0.02
@@ -15,7 +18,7 @@ lookahead_angle: 2.0
 angle_hysteresis: 0.4
 angle_err_to_vel_factor: 0
 
-fixed_target_positions: [[0.4791, -0.1028, 0.0710]]
+fixed_target_positions: [[0.4778, -0.1088, 0.0781]]
 fixed_target_orientations: [[0.5, -0.5, 0.5, 0.5]]
 
 random_goal_x_limits: [0.35, 0.65]

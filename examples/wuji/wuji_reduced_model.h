@@ -14,6 +14,22 @@ void AddPlanningContactIllustrations(Plant*, Index hand,
 Settings YawGraspSettings(const std::string& side);
 Settings RollGraspSettings(const std::string& side);
 Settings ReducedSettings(const std::string& side);
+// The "shelf" yaw grasp (calibration/<side>_shelf_grasp.json, from
+// calibration/fit_shelf_grasp.py): the cube carried on the middle and ring
+// fingers' first links (variant "fingers": wholly on them, the thumb on its
+// back face; "edge": half on the palm), the other fingertips just off its
+// faces. Replaces the starting hand posture and cube position (keeping the
+// cube's orientation). "designed" (the default grasp) leaves them.
+void UseGrasp(const std::string& grasp, Settings* settings);
+struct ShelfGrasp {
+  VectorXd joint_positions;
+  Eigen::Vector3d cube_center;
+  template <class A>
+  void Serialize(A* a) {
+    a->Visit(DRAKE_NVP(joint_positions));
+    a->Visit(DRAKE_NVP(cube_center));
+  }
+};
 struct ReducedGrasp {
   VectorXd joint_positions;
   template <class A>

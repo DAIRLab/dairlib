@@ -201,10 +201,21 @@
         <color rgba="0.7 0.7 0.7 1.0"/>
       </material>
     </visual>
-    <collision name="ramp_part_9">
+    <collision name="ramp_part_9_convex_0">
       <origin xyz="0 0 0" rpy="1.5708 0 0"/>
       <geometry>
-        <mesh filename="ramp9.obj" scale="0.001 0.001 0.001">
+        <mesh filename="ramp9_convex_0.obj" scale="0.001 0.001 0.001">
+          <drake:declare_convex/>
+        </mesh>
+      </geometry>
+      <drake:proximity_properties>
+        <drake:point_contact_stiffness value="1e7"/>
+      </drake:proximity_properties>
+    </collision>
+    <collision name="ramp_part_9_convex_1">
+      <origin xyz="0 0 0" rpy="1.5708 0 0"/>
+      <geometry>
+        <mesh filename="ramp9_convex_1.obj" scale="0.001 0.001 0.001">
           <drake:declare_convex/>
         </mesh>
       </geometry>

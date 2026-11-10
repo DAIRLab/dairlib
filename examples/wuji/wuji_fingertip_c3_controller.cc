@@ -35,6 +35,14 @@
 #include "drake/lcm/drake_lcm_interface.h"
 
 DEFINE_string(hand, "right", "left or right hand");
+DEFINE_string(grasp, "designed",
+              "Starting grasp (as wuji_sim --grasp): designed (with "
+              "--tip_standoff) or shelf (the cube on the middle/ring first "
+              "links, the thumb behind it; regrasps keep those two fingers' "
+              "MCPs at the grasp's); also the regrasps' target");
+DEFINE_string(joint_contacts, "meshes",
+              "Joint model: the finger contact geometry, meshes (URDF "
+              "collision meshes) or spheres (the fitted contact spheres)");
 DEFINE_string(model, "fingertip",
               "C3 model: fingertip (XYZ spheres) or joint (articulated hand, "
               "URDF collision meshes, joint torques)");
@@ -317,14 +325,16 @@ MatrixXd JointPath(FingertipKinematics* kin, const VectorXd& q_now,
 // The articulated hand with its URDF collision meshes, the cube and the LCS
 // palm: the joint-space C3 model.
 struct JointLcsModel {
-  explicit JointLcsModel(const Settings& settings) {
+  JointLcsModel(const Settings& settings, bool contact_spheres) {
     drake::systems::DiagramBuilder<double> builder;
     auto [p, scene_graph] =
         drake::multibody::AddMultibodyPlantSceneGraph(&builder, 0.0);
     plant = &p;
-    // The URDF collision meshes (convex hulls), not fitted spheres: C3
-    // resolves the closest link/cube contacts on the true geometry.
-    const auto hand = AddHand(plant, &scene_graph, settings.hand, "", false);
+    // The URDF collision meshes (convex hulls), or the fitted contact
+    // spheres inside them (calibration/<hand>_contact_spheres.json): C3
+    // resolves the closest link/cube contacts per finger.
+    const auto hand =
+        AddHand(plant, &scene_graph, settings.hand, "", contact_spheres);
     const auto cube = drake::multibody::Parser(plant)
                           .AddModels(settings.controller.object_models.at(0))
                           .at(0);
@@ -384,6 +394,10 @@ int DoMain(int argc, char** argv) {
   }
   DRAKE_THROW_UNLESS(!joint || !FLAGS_probe);
   const auto spheres = FingertipSpheres(settings);
+  // The tip spheres come from the designed grasp; the shelf grasp then
+  // replaces the posture (the regrasps' target) and the cube position.
+  const bool shelf = FLAGS_grasp == "shelf";
+  UseGrasp(FLAGS_grasp, &settings);
   const VectorXd grasp_q = settings.initial_q;
   const VectorXd grasp_tips =
       FingertipKinematics(settings, spheres).Positions(grasp_q);
@@ -393,7 +407,9 @@ int DoMain(int argc, char** argv) {
   else DRAKE_THROW_UNLESS(FLAGS_object == "cube");
   const ObjectShape shape = LoadObjectShape(settings);
   DRAKE_THROW_UNLESS(!FLAGS_probe || !shape.sphere);
-  settings.initial_q = StandoffPosture(settings, spheres, FLAGS_tip_standoff);
+  // (The shelf grasp is already fitted with its fingertips just off the faces.)
+  if (!shelf)
+    settings.initial_q = StandoffPosture(settings, spheres, FLAGS_tip_standoff);
   // A sphere is caged by the standoff posture itself (the cube grasp's spots
   // do not lie on it): the grasp reposition closes that standoff radially.
   const VectorXd grasp_seed = shape.sphere ? settings.initial_q : grasp_q;
@@ -604,7 +620,10 @@ int DoMain(int argc, char** argv) {
   std::unique_ptr<JointLcsModel> joint_model;
   std::unique_ptr<systems::LLMC3Controller> c3;
   if (joint) {
-    joint_model = std::make_unique<JointLcsModel>(settings);
+    DRAKE_THROW_UNLESS(FLAGS_joint_contacts == "meshes" ||
+                       FLAGS_joint_contacts == "spheres");
+    joint_model = std::make_unique<JointLcsModel>(
+        settings, FLAGS_joint_contacts == "spheres");
     c3 = std::make_unique<systems::LLMC3Controller>(
         *joint_model->plant, joint_model->context, *joint_model->autodiff,
         joint_model->ad_context.get(), joint_model->pairs, params,
@@ -701,6 +720,9 @@ int DoMain(int argc, char** argv) {
                       FLAGS_stall_regress);
   int regrasps = 0;
   bool done = false;
+  // The joint model's posture held after success (fixed at success, so the
+  // hold does not follow a sagging hand).
+  VectorXd done_q;
   bool fresh_stage = true, reported_workspace_time = false;
   // C3's goal: the fingertip-layout goal as is (fingertip model), or the
   // joint posture goal with the goal's cube pose (joint model).
@@ -1066,10 +1088,18 @@ int DoMain(int argc, char** argv) {
         std::printf("SUCCESS at t=%.2f, error %.2f deg, %d regrasps\n", time,
                     error, regrasps);
       done = true;
-      // Hold the tips where they are.
+      // Hold the tips where they are (joint model: the posture at success;
+      // shelf grasp: with the carrying fingers' MCPs at the grasp's).
+      if (joint && !done_q.size()) {
+        done_q = q;
+        if (shelf)
+          for (int f : {2, 3})
+            done_q.segment<2>(4 * f) = settings.initial_q.segment<2>(4 * f);
+      }
       VectorXd times(2);
       times << time, time + 1;
-      publish_path(times, x.head(15).replicate(1, 2), q, time, hold_joints);
+      publish_path(times, x.head(15).replicate(1, 2), q, time,
+                   joint ? MatrixXd(done_q.replicate(1, 2)) : hold_joints);
       last = time;
       continue;
     }
@@ -1101,8 +1131,13 @@ int DoMain(int argc, char** argv) {
         path.col(0) = x.head(15);
         for (int f = 0; f < kFingers; ++f) {
           const Vector3d tip = x.segment<3>(3 * f);
+          // Shelf grasp: the middle and ring fingers carry the cube on their
+          // first links; backing their tips off moves those links and drops it.
+          const bool carries = shelf && (f == 2 || f == 3);
           path.block<3, 1>(3 * f, 1) =
-              tip + FLAGS_regrasp_clearance * (tip - x.segment<3>(19)).normalized();
+              carries ? tip
+                      : Vector3d(tip + FLAGS_regrasp_clearance *
+                                           (tip - x.segment<3>(19)).normalized());
         }
         path.col(2) = path.col(1);
         VectorXd times(3);
@@ -1159,7 +1194,7 @@ int DoMain(int argc, char** argv) {
                              pinky_face, ratchet_spots ? &*ratchet_spots : nullptr,
                              std::copysign(FLAGS_flat_curl_torque_offset,
                                            FLAGS_yaw_degrees),
-                             FLAGS_curled_boxes ? &curled_boxes : nullptr,
+                             curled_boxes.empty() ? nullptr : &curled_boxes,
                              FLAGS_box_joint_margin)
           : initial && FLAGS_initial_reposition == "grasp"
               ? PlanGraspReturn(&kinematics, grasp_seed, grasp_spots,
@@ -1197,6 +1232,21 @@ int DoMain(int argc, char** argv) {
         times[k] = now + k * FLAGS_regrasp_segment;
       MatrixXd flat_curl_tips;
       if (flat_curl) {
+        // Shelf grasp: the middle and ring fingers carry the cube on their
+        // first links. Flattening them at the MCP drops it; instead their MCP
+        // flexion and abduction return to the grasp's (re-leveling a sagged
+        // shelf, and the next stage's posture goal with it). Their PIP/DIP
+        // straighten (the flat knot's) and stay straight: a long flat shelf
+        // (to y ~ 190 mm). Kept curled, their second links stand by the
+        // cube's +y face and snap it back to every 90 deg of yaw.
+        if (shelf)
+          for (int k = 1; k < flat_curl_joints.cols(); ++k)
+            for (int f : {2, 3}) {
+              flat_curl_joints.block<2, 1>(4 * f, k) = settings.initial_q.segment<2>(4 * f);
+              flat_curl_joints.block<2, 1>(4 * f + 2, k) =
+                  k == 1 ? VectorXd(q.segment<2>(4 * f + 2))
+                         : VectorXd(flat_curl_joints.block<2, 1>(4 * f + 2, 2));
+            }
         // Six knots per leg: the fingertip OSC tracks the tips (straight
         // between knots) along the joint-space legs, with the postures.
         constexpr int kSub = 6;

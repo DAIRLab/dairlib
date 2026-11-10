@@ -54,7 +54,7 @@ End-effector radius: 0.02 m. Its center must remain within:
 0.28 <= sqrt(x*x+y*y) <= 0.75
 0.015 <= z <= 0.50
 
-At the selected pre-contact sample, the center must be outside and at least 0.035 m from every cone and ramp collision solid in the current observed configuration. Subsequent intentional contact is allowed. Avoid penetration throughout approach and pushing.
+At the selected pre-contact sample, the center must be outside and at least 0.03 m from every cone and ramp collision solid in the current observed configuration. Subsequent intentional contact is allowed. Avoid penetration throughout approach and pushing.
 
 Check bounds along the whole interpolated spline, not just at the knots, including the inner radial exclusion. Enforce the supplied velocity and other applicable motion limits. Preserve support and accessibility for the next required push.
 

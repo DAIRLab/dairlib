@@ -65,6 +65,9 @@ DEFINE_string(lcm_url, "udpm://239.255.76.67:7667?ttl=0",
               "LCM URL with IP, port, and TTL settings");
 DEFINE_string(demo_name, "jacktoy",
               "Demo within sampling_c3; used to find controller params file");
+DEFINE_string(controller_params_file, "",
+              "Override for <demo>/parameters/sampling_c3_controller_params.yaml "
+              "(test harnesses point it at per-trial copies).");
 
 /// Receives the output of an LcmSubscriberSystem that subscribes to an LCM
 /// channel with type lcmt_c3_state, and outputs the state as a BasicVector.
@@ -112,8 +115,10 @@ int DoMain(int argc, char* argv[]) {
 
   // Load parameters.
   std::string controller_params_path =
-      "examples/sampling_c3/" + FLAGS_demo_name +
-      "/parameters/sampling_c3_controller_params.yaml";
+      FLAGS_controller_params_file.empty()
+          ? "examples/sampling_c3/" + FLAGS_demo_name +
+                "/parameters/sampling_c3_controller_params.yaml"
+          : FLAGS_controller_params_file;
   SamplingC3ControllerParams controller_params =
       drake::yaml::LoadYamlFile<SamplingC3ControllerParams>(
           controller_params_path);
@@ -566,6 +571,16 @@ int DoMain(int argc, char* argv[]) {
   // The OSC (sim) or Franka driver (hardware) compensates the arm's gravity;
   // do not also send the LCS end effector's weight as a force target.
   controller->set_remove_actor_gravity_from_force_target(true);
+  if (sampling_c3_options.ee_acceleration_cost.value_or(0) > 0) {
+    // The LCS velocity block starts with the end effector's 3 velocities.
+    controller->set_acceleration_cost(
+        sampling_c3_options.ee_acceleration_cost.value(), 3);
+  }
+  if (is_3d_printer_demo || is_block_ramp_demo) {
+    // Object-ramp (group 3) pairs every corner sphere with every convex ramp
+    // piece; resolve each sphere at most once.
+    controller->set_one_contact_per_object_geometry_groups({3});
+  }
 
   // Systems for publishing the current planned trajectories.
   auto actor_trajectory_sender_curr_plan = builder.AddSystem(

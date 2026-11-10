@@ -1,0 +1,16 @@
+a i11_wQ100/a_0                err   0.2cm min   0.2 t_succ  1.9 hold 1.00 rot   2.4 tilt   0.4 yaw    2.4 cont 0.98 eez 0.011 lam ee/g/r   0.3/  1.0/  0.0 u  0.8 final (0.354,0.368,0.011) n 520
+a i11_wQ100/a_1                err   0.2cm min   0.2 t_succ  1.8 hold 1.00 rot   2.3 tilt   0.3 yaw    2.3 cont 0.98 eez 0.011 lam ee/g/r   0.3/  1.0/  0.0 u  0.8 final (0.354,0.368,0.011) n 518
+a i11_wQ100/a_2                err   0.2cm min   0.2 t_succ  1.9 hold 1.00 rot   3.2 tilt   0.4 yaw    3.2 cont 0.98 eez 0.011 lam ee/g/r   0.3/  1.0/  0.0 u  0.8 final (0.354,0.368,0.011) n 512
+a i11_wQ100/a_3                err   0.2cm min   0.2 t_succ  1.9 hold 1.00 rot   3.2 tilt   0.3 yaw    3.2 cont 0.98 eez 0.011 lam ee/g/r   0.3/  1.0/  0.0 u  0.8 final (0.354,0.368,0.011) n 521
+a i11_wQ100/a_4                err   0.2cm min   0.2 t_succ  1.9 hold 1.00 rot   2.6 tilt   0.4 yaw    2.6 cont 0.98 eez 0.011 lam ee/g/r   0.3/  1.0/  0.0 u  0.8 final (0.354,0.368,0.011) n 510
+a i11_wQ100/a_5                err   0.2cm min   0.2 t_succ  1.9 hold 1.00 rot   2.4 tilt   0.4 yaw    2.4 cont 0.98 eez 0.011 lam ee/g/r   0.3/  1.0/  0.0 u  0.8 final (0.354,0.368,0.011) n 526
+a i11_wQ100/a_6                err   0.2cm min   0.2 t_succ  1.8 hold 1.00 rot   3.5 tilt   0.2 yaw    3.5 cont 0.98 eez 0.011 lam ee/g/r   0.3/  1.0/  0.0 u  0.8 final (0.353,0.368,0.011) n 526
+a i11_wQ100/a_7                err   0.2cm min   0.2 t_succ  1.9 hold 1.00 rot   3.5 tilt   0.4 yaw    3.5 cont 0.98 eez 0.011 lam ee/g/r   0.3/  1.0/  0.0 u  0.8 final (0.353,0.368,0.011) n 522
+b i11_wQ100/b_0                err   0.4cm min   0.4 t_succ  2.5 hold 1.00 rot   0.3 tilt  15.3 yaw    0.3 cont 0.98 eez 0.010 lam ee/g/r   0.4/  1.0/  0.1 u  1.0 final (0.482,0.163,0.067) n 506
+b i11_wQ100/b_1                err   0.3cm min   0.3 t_succ  2.6 hold 1.00 rot   1.2 tilt  18.5 yaw    1.2 cont 0.98 eez 0.010 lam ee/g/r   0.4/  1.0/  0.1 u  1.0 final (0.477,0.161,0.067) n 515
+b i11_wQ100/b_2                err   0.5cm min   0.5 t_succ  2.4 hold 1.00 rot   0.8 tilt  13.2 yaw    0.8 cont 0.98 eez 0.010 lam ee/g/r   0.4/  1.0/  0.1 u  1.0 final (0.485,0.163,0.067) n 521
+b i11_wQ100/b_3                err   0.9cm min   0.9 t_succ  2.5 hold 1.00 rot   3.0 tilt  12.2 yaw    3.0 cont 0.98 eez 0.010 lam ee/g/r   0.4/  1.0/  0.1 u  1.0 final (0.484,0.168,0.067) n 513
+b i11_wQ100/b_4                err   0.9cm min   0.9 t_succ  2.6 hold 1.00 rot   2.9 tilt  17.1 yaw   -2.9 cont 0.98 eez 0.010 lam ee/g/r   0.4/  1.0/  0.1 u  1.0 final (0.472,0.164,0.067) n 527
+b i11_wQ100/b_5                err   1.4cm min   1.4 t_succ    - hold 0.00 rot   9.5 tilt  16.7 yaw    9.5 cont 0.98 eez 0.011 lam ee/g/r   0.3/  1.0/  0.1 u  0.9 final (0.491,0.168,0.067) n 531
+b i11_wQ100/b_6                err   0.6cm min   0.6 t_succ  2.8 hold 1.00 rot   1.4 tilt  16.0 yaw   -1.4 cont 0.98 eez 0.010 lam ee/g/r   0.4/  1.0/  0.1 u  1.0 final (0.475,0.161,0.067) n 517
+b i11_wQ100/b_7                err   0.9cm min   0.9 t_succ  2.6 hold 0.00 rot   6.0 tilt  18.4 yaw   -6.0 cont 0.98 eez 0.010 lam ee/g/r   0.4/  1.0/  0.1 u  1.0 final (0.473,0.165,0.067) n 535

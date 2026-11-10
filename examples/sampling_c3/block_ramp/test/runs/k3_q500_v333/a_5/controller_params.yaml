@@ -1,0 +1,27 @@
+sampling_c3_options_file: /home/ericcui/dairlib/examples/sampling_c3/block_ramp/test/runs/k3_q500_v333/a_5/c3_options.yaml
+reposition_params_file: examples/sampling_c3/block_ramp/parameters/reposition_params.yaml
+progress_params_file: examples/sampling_c3/block_ramp/parameters/progress_params_c3plus.yaml
+sampling_params_file: examples/sampling_c3/block_ramp/parameters/sampling_params.yaml
+goal_params_file: /home/ericcui/dairlib/examples/sampling_c3/block_ramp/test/stages/a/goal_params.yaml
+
+sim_params_file: /home/ericcui/dairlib/examples/sampling_c3/block_ramp/test/stages/a/sim_params.yaml
+vis_params_file: examples/sampling_c3/block_ramp/parameters/vis_params.yaml
+osc_params_file: examples/sampling_c3/block_ramp/parameters/osc_params.yaml
+osqp_settings_file: solvers/osqp_options_default.yaml
+osc_qp_settings_file: examples/sampling_c3/shared_parameters/osc_qp_settings.yaml
+franka_driver_channels_file: common/parameters/franka_drake_lcm_driver_channels.yaml
+lcm_channels_hardware_file: examples/sampling_c3/block_ramp/parameters/lcm_channels_hardware.yaml
+lcm_channels_simulation_file: examples/sampling_c3/block_ramp/parameters/lcm_channels_simulation.yaml
+
+object_models: [examples/sampling_c3/block_ramp/urdf/cube/cube_controller.sdf]
+base_names: [cube]
+
+include_end_effector_orientation: false
+# Tilt the end effector by reposition_params.max_tilt_angle so its flange
+# points away from the cube: only the ball should touch it. This adds an
+# orientation target only; the LCS state is unchanged.
+tilt_ee_away_from_object: true
+# Tilt only while the commanded end effector is 0.35-0.65 m (horizontally) from
+# the robot base; nearer or farther it stays vertical.
+tilt_ee_radius_limits: [0.35, 0.65]
+control_loop_delay_ms: 0

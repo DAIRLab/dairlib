@@ -33,7 +33,7 @@ End-effector radius: 0.02 m. Its center must remain within:
 0.28 <= sqrt(x*x+y*y) <= 0.75
 0.015 <= z <= 0.50
 
-At the sample, the center must be outside and at least 0.035 m from every cone and ramp collision solid. This clearance applies to the initial sample; subsequent intended contact is allowed. Avoid penetration of the table, ramp, and object throughout repositioning and pushing. Geometry and mechanical feasibility take priority over goal proximity.
+At the sample, the center must be outside and at least 0.03 m from every cone and ramp collision solid. This clearance applies to the initial sample; subsequent intended contact is allowed. Avoid penetration of the table, ramp, and object throughout repositioning and pushing. Geometry and mechanical feasibility take priority over goal proximity.
 
 OUTPUT
 Plan the complete route qualitatively; compute coordinates only for the selected first stage. Return exactly three lines with finite numbers and a normalized quaternion:

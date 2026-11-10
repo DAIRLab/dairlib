@@ -71,6 +71,59 @@ using drake::systems::DiagramBuilder;
 DEFINE_bool(is_simulation, true, "True for simulation, false for hardware");
 DEFINE_string(demo_name, "jacktoy",
               "Name for the demo, used when building filepaths for output.");
+DEFINE_string(lcm_url, "udpm://239.255.76.67:7667?ttl=0",
+              "LCM URL with IP, port, and TTL settings");
+
+namespace {
+
+// Draws the LLM-selected sample (lcmt_c3_state with 3 entries per end
+// effector, published by the LLM query scripts) as a translucent
+// end-effector-sized sphere. An all-zero sample is the scripts' "cleared"
+// message, so it and an absent message hide the marker.
+class LlmSampleDrawer : public drake::systems::LeafSystem<double> {
+ public:
+  LlmSampleDrawer(std::shared_ptr<drake::geometry::Meshcat> meshcat,
+                  double radius, const drake::geometry::Rgba& color,
+                  double period)
+      : meshcat_(std::move(meshcat)), radius_(radius), color_(color) {
+    this->DeclareAbstractInputPort("lcmt_c3_state",
+                                   drake::Value<dairlib::lcmt_c3_state>{});
+    this->DeclarePeriodicPublishEvent(period, 0, &LlmSampleDrawer::Draw);
+  }
+
+ private:
+  drake::systems::EventStatus Draw(
+      const drake::systems::Context<double>& context) const {
+    const auto& msg =
+        this->get_input_port(0).Eval<dairlib::lcmt_c3_state>(context);
+    const int count =
+        msg.utime > 0 ? std::min<int>(msg.num_states, msg.state.size()) / 3
+                      : 0;
+    for (int i = 0; i < std::max(count, drawn_); ++i) {
+      const std::string path = "llm_sample/" + std::to_string(i);
+      Vector3d position = Vector3d::Zero();
+      if (i < count)
+        position << msg.state[3 * i], msg.state[3 * i + 1],
+            msg.state[3 * i + 2];
+      const bool show = i < count && position.allFinite() &&
+                        !position.isZero(1e-12);
+      if (i >= drawn_) {
+        meshcat_->SetObject(path, Sphere(radius_), color_);
+        drawn_ = i + 1;
+      }
+      if (show) meshcat_->SetTransform(path, RigidTransformd(position));
+      meshcat_->SetProperty(path, "visible", show);
+    }
+    return drake::systems::EventStatus::Succeeded();
+  }
+
+  std::shared_ptr<drake::geometry::Meshcat> meshcat_;
+  const double radius_;
+  const drake::geometry::Rgba color_;
+  mutable int drawn_ = 0;
+};
+
+}  // namespace
 
 int do_main(int argc, char* argv[]) {
   gflags::ParseCommandLineFlags(&argc, &argv, true);
@@ -147,7 +200,8 @@ int do_main(int argc, char* argv[]) {
 
   // std::this_thread::sleep_for(std::chrono::seconds(15));
 
-  auto lcm = builder.AddSystem<drake::systems::lcm::LcmInterfaceSystem>();
+  auto lcm =
+      builder.AddSystem<drake::systems::lcm::LcmInterfaceSystem>(FLAGS_lcm_url);
   auto franka_state_receiver =
       builder.AddSystem<RobotOutputReceiver>(plant, franka_index);
 
@@ -556,6 +610,20 @@ int do_main(int argc, char* argv[]) {
         c3_mode_visualizer->get_output_port_c3_mode_visualization_traj(),
         is_c3_mode_drawer->get_input_port_trajectory());
   }
+
+  // The LLM-selected sample (LLM examples only; other demos never publish it).
+  auto llm_sample_sub =
+      builder.AddSystem(LcmSubscriberSystem::Make<dairlib::lcmt_c3_state>(
+          lcm_channel_params.LLM_sample, lcm));
+  DRAKE_THROW_UNLESS(vis_params.sample_color.size() == 3);
+  auto llm_sample_drawer = builder.AddSystem<LlmSampleDrawer>(
+      meshcat, 0.0198,
+      drake::geometry::Rgba(vis_params.sample_color[0],
+                            vis_params.sample_color[1],
+                            vis_params.sample_color[2], 0.6),
+      1.0 / vis_params.visualizer_publish_rate);
+  builder.Connect(llm_sample_sub->get_output_port(),
+                  llm_sample_drawer->get_input_port(0));
 
   builder.Connect(franka_passthrough->get_output_port(),
                   mux->get_input_port(0));

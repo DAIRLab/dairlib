@@ -6,7 +6,7 @@ diff --git a/core/c3.h b/core/c3.h
    void UpdateTarget(const std::vector<Eigen::VectorXd>& x_des);
  
 +  // Adds weight * sum_i |v[i+1] - v[i]|^2 over the state's velocity block
-+  // (the n_v entries after the first n_q) to the QP: a cost on the plan's
++  // (the n_v entries after the first n_q; may be a leading sub-block) to the QP: a cost on the plan's
 +  // accelerations (from DAIRLab/c3 eric/stuff_for_ic3_tracking).
 +  void AddAccelerationCost(int n_q, int n_v, double weight);
 +
@@ -21,7 +21,7 @@ diff --git a/core/c3.cc b/core/c3.cc
  }
  
 +void C3::AddAccelerationCost(int n_q, int n_v, double weight) {
-+  DRAKE_DEMAND(n_q + n_v == n_x_);
++  DRAKE_DEMAND(n_q >= 0 && n_v > 0 && n_q + n_v <= n_x_);
 +  // (v[i] - v[i+1])' (v[i] - v[i+1]) as a quadratic in [v[i]; v[i+1]].
 +  MatrixXd cost_matrix = MatrixXd::Zero(2 * n_v, 2 * n_v);
 +  cost_matrix.block(0, 0, n_v, n_v) = MatrixXd::Identity(n_v, n_v);

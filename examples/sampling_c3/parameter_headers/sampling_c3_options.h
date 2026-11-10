@@ -30,6 +30,9 @@ struct SamplingC3Options : C3Options, LCSFactoryOptions {
   /// Whether this is a planar demo, which ensures C3 mode is restricted to a
   /// plane.
   bool planar_demo;
+  // Optional C3 cost weight * sum_i |v_ee[i+1] - v_ee[i]|^2 on the planned
+  // end-effector velocities (an EE acceleration cost); unset or 0: off.
+  std::optional<double> ee_acceleration_cost;
 
   /// Contact pair parameters.
   std::vector<double> mu_per_pair_type;
@@ -159,6 +162,7 @@ struct SamplingC3Options : C3Options, LCSFactoryOptions {
     a->Visit(DRAKE_NVP(use_predicted_x0_repos));
     a->Visit(DRAKE_NVP(use_predicted_x0_reset_mechanism));
     a->Visit(DRAKE_NVP(planar_demo));
+    a->Visit(DRAKE_NVP(ee_acceleration_cost));
 
     a->Visit(DRAKE_NVP(mu_per_pair_type));
     a->Visit(DRAKE_NVP(resolve_contacts_to_lists));

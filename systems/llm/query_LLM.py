@@ -1142,7 +1142,7 @@ def extract_limits_from_prompt(prompt_text):
 
 
 def extract_clearance_from_prompt(prompt_text):
-    """Extracts required minimum sample clearance from prompt text if specified, e.g. 0.035."""
+    """Extracts required minimum sample clearance from prompt text if specified, e.g. 0.03."""
     if not prompt_text:
         return None
     m = re.search(r"at\s+least\s+([0-9]*\.?[0-9]+)\s*(?:away|m|\b)", prompt_text, re.IGNORECASE)
@@ -1534,7 +1534,7 @@ def point_mesh_distance(P, v0, v1, v2):
     return float(np.min(dist))
 
 
-def validate_sample_clearance(sample_xyz, object_poses, object_meshes, env_meshes=None, min_clearance=0.035):
+def validate_sample_clearance(sample_xyz, object_poses, object_meshes, env_meshes=None, min_clearance=0.03):
     """Validates that sample_xyz is at least min_clearance away from any object face or environment geometry.
     
     Args:
@@ -1542,7 +1542,7 @@ def validate_sample_clearance(sample_xyz, object_poses, object_meshes, env_meshe
         object_poses: list of dicts with 'object_index', 'position_xyz', 'quaternion_wxyz'
         object_meshes: dict mapping object_index -> {'name': str, 'v0': array, 'v1': array, 'v2': array}
         env_meshes: optional dict mapping env_name -> {'name': str, 'v0': array, 'v1': array, 'v2': array}
-        min_clearance: float, minimum distance in meters (default 0.035 = 35mm)
+        min_clearance: float, minimum distance in meters (default 0.03 = 30mm)
         
     Returns:
         (is_valid: bool, violation_reason: str, min_observed_dist: float)
@@ -2035,7 +2035,7 @@ def query_openai_with_reprompt(
     object_poses=None,
     object_meshes=None,
     env_meshes=None,
-    min_sample_clearance=0.035,
+    min_sample_clearance=0.03,
     prompt_type="anything",
     state_from_images_only=False,
     request_timeout=600,
@@ -2481,7 +2481,7 @@ def query_ollama_with_reprompt(
     object_poses=None,
     object_meshes=None,
     env_meshes=None,
-    min_sample_clearance=0.035,
+    min_sample_clearance=0.03,
     prompt_type="anything",
     state_from_images_only=False,
     response_parser=None,
@@ -3105,7 +3105,7 @@ class LLMQueryController:
         if self.robot_radius_limits:
             print(f"  robot_radius_limits: {self.robot_radius_limits}")
 
-        # Load Clearance Check Threshold (prioritizing prompt template e.g. 0.035 for 3d_printer)
+        # Load Clearance Check Threshold (prioritizing the prompt template, e.g. 0.03)
         self.min_sample_clearance = self.load_sample_clearance()
         prompt_has_clearance = extract_clearance_from_prompt(self.prompt_base_template) is not None
         clearance_source = "prompt template" if prompt_has_clearance else "default/configured"
@@ -3132,7 +3132,7 @@ class LLMQueryController:
                 getattr(args, "api_key", None), getattr(args, "api_key_file", None)
             )
             self.api_base = getattr(args, "api_base", "https://api.openai.com/v1")
-            raw_model = args.model if args.model else "gpt-6-luna"
+            raw_model = args.model if args.model else "gpt-6.1-sol"
             self.model = normalize_model_name(raw_model)
             print(f"[Config] LLM Provider: OpenAI (model: {self.model}, service_tier: {self.service_tier}, reasoning_effort: {self.reasoning_effort}, API base: {self.api_base})")
             if self.api_key:
@@ -3229,9 +3229,9 @@ class LLMQueryController:
         return workspace_limits, robot_radius_limits
 
     def load_sample_clearance(self, prompt_text=None):
-        """Loads minimum sample clearance from prompt text if specified (e.g. 0.035 for 3d_printer),
+        """Loads minimum sample clearance from prompt text if specified (e.g. 0.03),
         or from --min-sample-clearance CLI arg if explicitly provided,
-        or defaults based on prompt_type (0.035 for 3d_printer, 0.03 for others)."""
+        or defaults to 0.03 (1 cm clearance for the 0.0195 m end-effector ball)."""
         text = prompt_text
         if not text and hasattr(self, "prompt_base_template"):
             text = self.prompt_base_template
@@ -3245,8 +3245,6 @@ class LLMQueryController:
         if arg_val is not None:
             return float(arg_val)
 
-        if getattr(self, "prompt_type", None) in ("3d_printer", "block_ramp"):
-            return 0.035
         return 0.03
 
     def parse_response(self, text, num_objects=None, prompt_type=None):
@@ -3377,12 +3375,12 @@ class LLMQueryController:
                 default_q_act = [0.5, 0.5, -0.5, 0.5]
                 default_p_act = [0.3551, 0.1829, 0.0210]
                 default_q_goal = [0.5, -0.5, 0.5, 0.5]
-                default_p_goal = [0.4791, -0.1028, 0.0710]
+                default_p_goal = [0.4778, -0.1088, 0.0781]
             elif getattr(self, "prompt_type", None) == "block_ramp":
                 default_q_act = [1.0, 0.0, 0.0, 0.0]
                 default_p_act = [0.355, 0.20, 0.011]
                 default_q_goal = [0.0, 0.0, 0.0, 1.0]
-                default_p_goal = [0.48, -0.22, 0.0753]
+                default_p_goal = [0.48, -0.28, 0.1789]
             else:
                 default_q_act = [1.0, 0.0, 0.0, 0.0]
                 default_p_act = [0.5, 0.0, 0.0]
@@ -3484,7 +3482,7 @@ class LLMQueryController:
             q_cone_goal = self.fallback_goals["orientations"][0] if len(self.fallback_goals.get("orientations", [])) > 0 else [0.5, -0.5, 0.5, 0.5]
         else:
             q_cone_goal = [0.5, -0.5, 0.5, 0.5]
-            p_cone_goal = [0.4791, -0.1028, 0.0710]
+            p_cone_goal = [0.4778, -0.1088, 0.0781]
 
         prompt = prompt.replace(
             "{cone orientation}",
@@ -3987,7 +3985,7 @@ def main(controller_cls=LLMQueryController, configure_parser=None):
         "--min-sample-clearance", "--min_sample_clearance",
         type=float,
         default=None,
-        help="Minimum clearance in meters between end-effector sample and any object or ramp surface (default: inferred from prompt e.g. 0.035, or 0.03)",
+        help="Minimum clearance in meters between end-effector sample and any object or ramp surface (default: inferred from the prompt, otherwise 0.03)",
     )
     parser.add_argument(
         "--hardware",

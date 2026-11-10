@@ -1,0 +1,7 @@
+c j3_gee100/c_0                err  33.6cm min  31.0 t_succ    - hold 0.00 rot 132.0 tilt  96.7 yaw  109.7 cont 0.16 eez 0.067 lam ee/g/r   0.8/  3.4/ -0.1 u  1.8 final (0.607,-0.019,0.011) jit x/z 48.6/38.9 xdev 129.8mm
+c j3_gee100/c_1                err  33.8cm min  25.2 t_succ    - hold 0.00 rot 180.0 tilt 180.0 yaw -157.9 cont 0.22 eez 0.067 lam ee/g/r   0.8/  4.4/ -0.1 u  1.7 final (0.312,-0.039,0.011) jit x/z 45.5/50.0 xdev 185.3mm
+/home/ericcui/dairlib/examples/sampling_c3/block_ramp/test/run_trial.sh: line 32: 705541 Aborted                 (core dumped) $B/franka_LLM_c3_controller $FLAGS --controller_params_file="$OUT/controller_params.yaml" > "$OUT/c3.log" 2>&1
+c j3_gee500/c_0                err   1.4cm min   1.4 t_succ    - hold 0.00 rot  11.8 tilt  10.4 yaw  -11.8 cont 0.84 eez 0.067 lam ee/g/r   0.5/  1.1/  0.1 u  1.0 final (0.472,-0.269,0.179) jit x/z 14.3/18.3 xdev  8.5mm
+c j3_gee500/c_1                err  26.8cm min  10.7 t_succ    - hold 0.00 rot 142.4 tilt 133.9 yaw -171.8 cont 0.52 eez 0.067 lam ee/g/r   0.9/  4.0/ -0.0 u  1.3 final (0.687,-0.250,0.011) jit x/z 39.5/38.1 xdev 207.6mm
+c j3_wQ300/c_0                 err  15.7cm min  10.0 t_succ    - hold 0.00 rot  48.1 tilt  19.9 yaw  -38.9 cont 0.65 eez 0.067 lam ee/g/r   1.2/  1.5/  0.1 u  2.1 final (0.444,-0.133,0.138) jit x/z 11.6/12.0 xdev 36.0mm
+c j3_wQ300/c_1                 err   2.0cm min   2.0 t_succ    - hold 0.00 rot  21.9 tilt   7.2 yaw  -21.9 cont 0.98 eez 0.067 lam ee/g/r   1.5/  1.3/  0.1 u  2.0 final (0.467,-0.265,0.179) jit x/z 12.6/14.0 xdev 13.2mm

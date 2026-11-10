@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <drake/common/yaml/yaml_io.h>
 
 #include "examples/sampling_c3/parameter_headers/goal_params.h"
@@ -31,6 +33,18 @@ struct SamplingC3ControllerParams {
 
   double workspace_margin;
   bool include_end_effector_orientation;
+  // Publish an end-effector orientation target that tilts the end effector by
+  // reposition_params.max_tilt_angle so its flange points away from the
+  // object (only the ball touches it). Unlike
+  // include_end_effector_orientation (default tilt away from the workspace
+  // walls), the LCS state keeps no end-effector orientation. The OSC must
+  // have track_end_effector_orientation: true.
+  std::optional<bool> tilt_ee_away_from_object;
+  // [r_min, r_max]: apply that tilt only while the commanded end-effector
+  // position's horizontal distance from the robot base is inside this range
+  // (a rough guard against self-collision and joint limits near the arm's
+  // inner and outer reach). Unset: always tilt.
+  std::optional<std::vector<double>> tilt_ee_radius_limits;
   int control_loop_delay_ms;
 
   int num_objects;
@@ -58,6 +72,8 @@ struct SamplingC3ControllerParams {
     a->Visit(DRAKE_NVP(lcm_channels_hardware_file));
     a->Visit(DRAKE_NVP(lcm_channels_simulation_file));
     a->Visit(DRAKE_NVP(include_end_effector_orientation));
+    a->Visit(DRAKE_NVP(tilt_ee_away_from_object));
+    a->Visit(DRAKE_NVP(tilt_ee_radius_limits));
     a->Visit(DRAKE_NVP(control_loop_delay_ms));
 
     a->Visit(DRAKE_NVP(base_names));

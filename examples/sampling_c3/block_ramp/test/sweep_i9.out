@@ -1,0 +1,8 @@
+a i9_qx1000/a_0                err   0.2cm min   0.2 t_succ  2.3 hold 1.00 rot   2.9 tilt   0.1 yaw    2.9 cont 0.96 eez 0.011 lam ee/g/r   0.5/  1.1/ -0.0 u  0.9 final (0.355,0.368,0.011) n 495
+b i9_qx1000/b_0                err   2.8cm min   2.8 t_succ    - hold 0.00 rot  24.1 tilt   8.6 yaw   24.1 cont 0.96 eez 0.010 lam ee/g/r   1.1/  0.0/  1.5 u  1.5 final (0.500,0.179,0.067) n 498
+a i9_rl_qx1000_qv1/a_0         err   0.2cm min   0.2 t_succ  2.0 hold 1.00 rot   4.6 tilt   0.3 yaw    4.6 cont 0.98 eez 0.011 lam ee/g/r   0.3/  1.0/  0.0 u  0.8 final (0.355,0.368,0.011) n 512
+b i9_rl_qx1000_qv1/b_0         err   0.1cm min   0.1 t_succ  3.7 hold 1.00 rot   0.4 tilt  22.3 yaw   -0.4 cont 0.98 eez 0.010 lam ee/g/r   0.4/  1.0/  0.1 u  0.9 final (0.479,0.160,0.067) n 509
+a i9_rl_qx1000/a_0             err   0.2cm min   0.2 t_succ  2.2 hold 1.00 rot   5.1 tilt   0.3 yaw    5.1 cont 0.97 eez 0.011 lam ee/g/r   0.5/  1.1/  0.0 u  0.9 final (0.355,0.368,0.011) n 499
+b i9_rl_qx1000/b_0             err   3.1cm min   3.1 t_succ    - hold 0.00 rot  14.7 tilt  13.6 yaw   14.7 cont 0.97 eez 0.010 lam ee/g/r   0.5/  1.1/  0.1 u  1.0 final (0.501,0.183,0.067) n 498
+a i9_rl_qx5000/a_0             err   0.2cm min   0.2 t_succ  2.8 hold 1.00 rot   3.3 tilt   0.3 yaw    3.3 cont 0.94 eez 0.011 lam ee/g/r   0.5/  1.1/  0.0 u  1.0 final (0.355,0.368,0.011) n 466
+b i9_rl_qx5000/b_0             err  17.0cm min  10.2 t_succ    - hold 0.00 rot  69.6 tilt  26.3 yaw   64.4 cont 0.23 eez 0.010 lam ee/g/r  -0.1/  2.5/ -0.0 u  1.5 final (0.521,0.319,0.022) n 507

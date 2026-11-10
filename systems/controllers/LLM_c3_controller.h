@@ -142,13 +142,35 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
   // actor's generalized gravity (B^T tau_g) to remove it, as iC3's
   // C3TrajectoryGenerator does. Cartesian actors only; repositioning force
   // targets stay zero.
+  // Contact-pair groups (indices into contact_pairs) that resolve at most one
+  // contact per object geometry: each geometry on an unanchored body takes its
+  // closest pair, and the group keeps the closest N of those. Use it when an
+  // object's contact spheres meet an environment split into convex pieces, so
+  // a sphere on a seam between two pieces is not resolved twice. Other groups
+  // keep the N closest pairs.
+  // The num_to_select closest pairs, at most one per geometry on an
+  // unanchored body (each such geometry contributes its closest pair). Pairs
+  // with zero or two such geometries are never duplicates. If too few distinct
+  // geometries exist, the closest skipped pairs fill the remaining slots.
+  static std::vector<SortedPair<GeometryId>> GetClosestPairsOnePerObjectGeometry(
+      const drake::multibody::MultibodyPlant<double>& plant,
+      const drake::systems::Context<double>& context,
+      const std::vector<SortedPair<GeometryId>>& pairs, int num_to_select);
+  void set_one_contact_per_object_geometry_groups(std::vector<int> groups) {
+    one_contact_per_object_geometry_groups_ = std::move(groups);
+  }
   void set_remove_actor_gravity_from_force_target(bool on) {
     DRAKE_THROW_UNLESS(!on || !joint_space_);
     remove_actor_gravity_ = on;
   }
-  void set_acceleration_cost(double weight) {
+  // num_velocities > 0 penalizes only the first num_velocities entries of the
+  // velocity block (e.g. the end effector's in a Franka LCS); -1: all n_v.
+  void set_acceleration_cost(double weight, int num_velocities = -1) {
     DRAKE_THROW_UNLESS(weight >= 0);
+    DRAKE_THROW_UNLESS(num_velocities == -1 ||
+                       (num_velocities > 0 && num_velocities <= n_v_));
     acceleration_cost_ = weight;
+    acceleration_cost_num_v_ = num_velocities;
   }
   void set_extra_state_constraints(std::vector<StateConstraint> constraints) {
     for (const auto& c : constraints)
@@ -380,8 +402,10 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
   const int n_ee_;  // Actor coordinates: Cartesian XYZ blocks or joints.
   const bool joint_space_;
   double acceleration_cost_ = 0;
+  int acceleration_cost_num_v_ = -1;  // -1: the whole velocity block
   bool measurement_clock_ = false;
   bool remove_actor_gravity_ = false;
+  std::vector<int> one_contact_per_object_geometry_groups_;
   bool workspace_checks_enabled_{true};
   bool position_constraints_enabled_{true};
   bool velocity_constraints_enabled_{true};

@@ -8,16 +8,16 @@ Final orientation [w,x,y,z]: {object 0 final orientation goal}
 Final model-origin position: {object 0 final position goal}
 Current end-effector position: {current ee position}
 
-Environment: table at z=-0.029 m and fixed ramp.sdf with ramp.obj and collision parts ramp_convex_0.obj–ramp_convex_5.obj.
+Environment: table at z=-0.029 m and fixed ramp.sdf with ramp.obj and collision parts ramp_convex_0.obj–ramp_convex_5.obj (deck) and ramp_rail_0.obj–ramp_rail_11.obj (thin side rails along both deck edges).
 Ramp-link world orientation [w,x,y,z]: {ramp link world orientation}
 Ramp-link world position: {ramp link world position}
 
 The destination is the cube resting on the ramp’s top platform, yawed 180 degrees about world z from its initial orientation. The cube’s collision geometry is symmetric; use its model frame to distinguish the goal orientation. Use supplied velocities and execution history when available.
 
 LOCAL EXECUTION
-Choose the sample and subgoal together so that C3’s immediate pursuit produces the first required motion. Do not give it a target beyond an obstacle or contact change and expect it to discover the detour. End the stage at a meaningful, supported configuration before a different pushing contact is required. Preserve access for that next contact.
+Choose the sample and subgoal together so that C3’s immediate pursuit produces the first required motion. Do not give it a target beyond an obstacle or contact change and expect it to discover the detour. End the stage at a meaningful, supported configuration before a different pushing contact is required. Preserve access for that next contact. Ensure that the subgoal is a stable configuration. DO NOT return a subgoal unless you have EXPLICITLY checked it is stable. 
 
-The sample is a pre-contact sphere-center position. Its unobstructed approach must reach the intended object surface, and the resulting compressive force must produce the desired motion under the available support and friction. Use observed failures to revise the mechanism, not merely perturb its coordinates.
+The sample is a pre-contact sphere-center position. Its unobstructed approach must reach the intended object surface, and the resulting compressive force must produce the desired motion under the available support and friction. Use observed failures to revise the mechanism, not merely perturb its coordinates. C3 will always attempt to contact the nearest face to the chosen sample, so ensure that the chosen end-effector position is sufficiently close to the face of desired contact. Pick a sample that will be robust to bad C3 solutions, model error, or other minor disturbances. 
 
 ROUTE FIRST, THEN COMPRESS
 Before choosing coordinates, identify a physically connected sequence of support regions and accessible transitions from the current state to the goal. Locate each transition in the actual geometry: where can the whole object enter the next region under available pushing contacts?
@@ -26,24 +26,24 @@ Select the first transition on that route whose prerequisites are not yet satisf
 
 Choose a subgoal that establishes this approach configuration or completes the transition if it can be executed directly. Any motion away from the selected approach must resolve a concrete obstruction or contact-access problem; identify that prerequisite before accepting the motion. Otherwise reject it.
 
-Only then merge redundant waypoints: if consecutive portions of the route can be pursued as one continuous push without an intervening repositioning or necessary change of motion direction, return their endpoint as one subgoal. Compression must preserve the route and its prerequisites.
+Only then merge redundant waypoints: if consecutive portions of the route can be pursued as one continuous push without an intervening repositioning or necessary change of motion direction, return their endpoint as one subgoal. Compression must preserve the route and its prerequisites. Do not merge waypoints if doing so will require risky maneuvers to navigate to the next subgoal.
 
 Finally choose the end-effector sample so its compressive push advances the selected maneuver. Check the expected initial object motion against the intended approach direction. Keep this maneuver active across MPC updates until completion or evidence that it needs revision.
 
 Keep track of progress made across attempts within this context window. If the previous attempt did not make progress, consider why this was the case and replan. Do not keep trying the same thing over and over again if it makes no progress. 
 
 GEOMETRY AND HARD CONSTRAINTS
-Use the complete collision bodies, including the cube’s box and corner sphere colliders. Positions refer to model origins. Apply mesh scales, collision-local transforms, then world transforms. Ramp meshes are in meters with no collision-local transform. The 6 convex parts together form three 15-degree inclines, each followed by a landing.
+Use the complete collision bodies, including the cube’s filleted convex mesh and corner sphere colliders. Positions refer to model origins. Apply mesh scales, collision-local transforms, then world transforms. Ramp meshes are in meters with no collision-local transform. The 6 convex parts together form three 25-degree inclines, each followed by a landing.
 
 Check the whole object and end-effector sphere throughout the proposed motion, not just their origins or endpoint poses. Choose object position and orientation jointly from support geometry. Use supplied physical parameters; do not invent decisive missing values or treat an unresolved check as passed.
 
 End-effector radius: 0.02 m. Its center must remain within:
 0.23 <= x <= 0.75
--0.40 <= y <= 0.40
+-0.5 <= y <= 0.5
 0.28 <= sqrt(x*x+y*y) <= 0.75
 0.015 <= z <= 0.50
 
-At the sample, the center must be outside and at least 0.035 m from every cube and ramp collision solid. This clearance applies to the initial sample; subsequent intended contact is allowed. Avoid penetration of the table, ramp, and object throughout repositioning and pushing. Geometry and mechanical feasibility take priority over goal proximity.
+At the sample, the center must be outside and at least 0.03 m from every cube and ramp collision solid. This clearance applies to the initial sample; subsequent intended contact is allowed. Avoid penetration of the table, ramp, and object throughout repositioning and pushing. Geometry and mechanical feasibility take priority over goal proximity.
 
 OUTPUT
 Plan the complete route qualitatively; compute coordinates only for the selected first stage. Return exactly three lines with finite numbers and a normalized quaternion:

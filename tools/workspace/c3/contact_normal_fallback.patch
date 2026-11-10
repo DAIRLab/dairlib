@@ -1,0 +1,27 @@
+--- a/multibody/geom_geom_collider.cc	2026-11-06 13:56:47.254804567 -0500
++++ b/multibody/geom_geom_collider.cc	2026-11-06 13:56:55.092890241 -0500
+@@ -1,5 +1,6 @@
+ #include "multibody/geom_geom_collider.h"
+ 
++#include <cmath>
+ #include <iostream>
+ 
+ #include "drake/math/rotation_matrix.h"
+@@ -148,6 +149,17 @@
+     ComputeGeneralGeometryDistance(context, p_ACa, p_BCb, distance, nhat_BA_W);
+   }
+ 
++  // Drake can return a NaN, zero or tiny normal at degenerate configurations
++  // (e.g. exactly touching parallel faces, or a sphere center on a mesh
++  // surface), which makes RotationMatrix::MakeFromOneVector throw. Normalize
++  // the normal, and fall back to the world vertical when it cannot be.
++  const double nhat_norm = nhat_BA_W.norm();
++  if (std::isfinite(nhat_norm) && nhat_norm > 1e-8) {
++    nhat_BA_W /= nhat_norm;
++  } else {
++    nhat_BA_W = Vector3d::UnitZ();
++  }
++
+   return GeometryQueryResult{distance, nhat_BA_W, frame_A_id, frame_B_id,
+                              frameA,   frameB,    p_ACa,      p_BCb};
+ }

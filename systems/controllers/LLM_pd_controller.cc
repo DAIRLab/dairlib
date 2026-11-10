@@ -9,6 +9,7 @@
 #include "examples/sampling_c3/reposition.h"
 
 #include "drake/common/trajectories/piecewise_polynomial.h"
+#include "systems/controllers/end_effector_tilt.h"
 
 namespace dairlib {
 namespace systems {
@@ -210,6 +211,7 @@ drake::systems::EventStatus LLMPDController::ComputePlan(
       get_input_port_lcs_state().Eval<TimestampedVector<double>>(context);
   const VectorXd x = state.get_data();
   ee_position_curr_ = x.head(n_ee_);
+  if (x.size() >= n_ee_ + 7) object_position_curr_ = x.segment<3>(n_ee_ + 4);
   const double time = context.get_time();
   discrete_state->get_mutable_value(plan_time_index_)[0] = time;
 
@@ -353,15 +355,29 @@ void LLMPDController::UpdateRepositioningExecutionTrajectory(
 void LLMPDController::IncludeEEOrientationTargetIfEnabled(
     LcmTrajectory* trajectory, const Vector3d& position,
     const VectorXd& times) const {
-  if (!controller_params_.include_end_effector_orientation) return;
-  Vector3d axis(position.y(), -position.x(), 0);
-  const double angle = axis.norm() / 0.5 *
-                       controller_params_.reposition_params.max_tilt_angle *
-                       M_PI / 180.0;
+  if (!controller_params_.include_end_effector_orientation &&
+      !controller_params_.tilt_ee_away_from_object.value_or(false))
+    return;
   Eigen::Quaterniond orientation = Eigen::Quaterniond::Identity();
-  if (axis.norm() > 1e-12) {
-    orientation =
-        Eigen::Quaterniond(Eigen::AngleAxisd(angle, axis.normalized()));
+  if (controller_params_.tilt_ee_away_from_object.value_or(false)) {
+    // Fixed tilt with the flange pointing away from the (first) object, so
+    // only the ball can touch it.
+    orientation = TiltEndEffectorToward(
+        position - object_position_curr_,
+        controller_params_.reposition_params.max_tilt_angle * M_PI / 180.0);
+    if (!TiltAllowedAtRadius(position,
+                             controller_params_.tilt_ee_radius_limits)) {
+      orientation = Eigen::Quaterniond::Identity();  // Near reach limits.
+    }
+  } else {
+    Vector3d axis(position.y(), -position.x(), 0);
+    const double angle = axis.norm() / 0.5 *
+                         controller_params_.reposition_params.max_tilt_angle *
+                         M_PI / 180.0;
+    if (axis.norm() > 1e-12) {
+      orientation =
+          Eigen::Quaterniond(Eigen::AngleAxisd(angle, axis.normalized()));
+    }
   }
   LcmTrajectory::Trajectory block;
   block.traj_name = "end_effector_orientation_target";

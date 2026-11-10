@@ -1,0 +1,8 @@
+c j1_qx1000_vx20/c_0           err   0.7cm min   0.7 t_succ  7.3 hold 1.00 rot   0.6 tilt   9.9 yaw    0.6 cont 0.98 eez 0.067 lam ee/g/r   1.6/  1.3/  0.1 u  2.1 final (0.483,-0.273,0.179) jit x/z 27.7/22.7 xdev  9.3mm
+c j1_qx1000_vx20/c_1           err  21.9cm min  11.4 t_succ    - hold 0.00 rot 158.9 tilt 119.3 yaw  150.0 cont 0.40 eez 0.067 lam ee/g/r   0.6/  2.6/  0.0 u  2.9 final (0.594,-0.197,0.011) jit x/z 27.6/19.5 xdev 132.9mm
+c j1_qx2000/c_0                err   1.9cm min   1.9 t_succ    - hold 0.00 rot   8.3 tilt  14.8 yaw    8.3 cont 0.98 eez 0.067 lam ee/g/r   1.6/  1.3/  0.1 u  2.1 final (0.496,-0.270,0.179) jit x/z 25.5/21.3 xdev 15.7mm
+c j1_qx2000/c_1                err  22.2cm min   9.9 t_succ    - hold 0.00 rot 164.5 tilt 107.9 yaw -158.0 cont 0.41 eez 0.067 lam ee/g/r   0.6/  2.5/  0.0 u  3.0 final (0.360,-0.197,0.011) jit x/z 30.3/18.8 xdev 133.0mm
+c j1_vx50/c_0                  err   2.7cm min   2.7 t_succ    - hold 0.00 rot  16.1 tilt   9.2 yaw  -16.1 cont 0.98 eez 0.067 lam ee/g/r   1.5/  1.3/  0.1 u  2.0 final (0.463,-0.259,0.179) jit x/z 25.1/19.7 xdev 17.5mm
+c j1_vx50/c_1                  err  21.8cm min  20.4 t_succ    - hold 0.00 rot  14.9 tilt  10.7 yaw  -14.9 cont 0.42 eez 0.067 lam ee/g/r   0.7/  1.6/  0.1 u  2.4 final (0.452,-0.071,0.123) jit x/z 34.3/22.3 xdev 33.5mm
+c j1_wG003/c_0                 err  19.0cm min  18.5 t_succ    - hold 0.00 rot  36.0 tilt  14.5 yaw  -32.9 cont 0.29 eez 0.067 lam ee/g/r   0.3/  1.0/  0.1 u  1.7 final (0.453,-0.098,0.130) jit x/z 37.3/20.6 xdev 28.2mm
+c j1_wG003/c_1                 err  15.7cm min  10.3 t_succ    - hold 0.00 rot  40.4 tilt  24.6 yaw  -29.6 cont 0.74 eez 0.067 lam ee/g/r   0.8/  1.0/  0.1 u  1.5 final (0.449,-0.132,0.137) jit x/z 26.9/21.0 xdev 31.0mm

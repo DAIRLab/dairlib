@@ -18,7 +18,7 @@ Additional actuator limits and relevant tracking-controller behavior: {details o
 Available physical parameters: {parameters}
 Execution history and observed object velocities, if available: {history and velocities or none}
 
-Environment: table surface at z=-0.029 m and fixed ramp.sdf with ramp.obj and collision parts ramp_convex_0.obj–ramp_convex_5.obj.
+Environment: table surface at z=-0.029 m and fixed ramp.sdf with ramp.obj and collision parts ramp_convex_0.obj–ramp_convex_5.obj (deck) and ramp_rail_0.obj–ramp_rail_11.obj (thin side rails along both deck edges).
 Ramp-link world orientation [w,x,y,z]: {ramp link world orientation}
 Ramp-link world position: {ramp link world position}
 
@@ -26,21 +26,21 @@ The destination is the cube resting on the ramp’s top platform, yawed 180 degr
 
 EXECUTION CONTRACT
 
-Return exactly 20 position knots with knot_dt=0.25 s:
-- t_k = k × 0.25 for k=0,...,19.
+Return exactly 32 position knots with knot_dt=0.25 s:
+- t_k = k × 0.25 for k=0,...,31.
 - The first position equals the selected pre-contact sample.
 - Knots contain no velocity. The controller interpolates them with a cubic Hermite spline (MuJoCo MPC style) that passes through every knot.
-- The velocity is zero at the first and last knot; for 0<k<19 it is (position[k+1] − position[k−1])/0.5.
+- The velocity is zero at the first and last knot; for 0<k<31 it is (position[k+1] − position[k−1])/0.5.
 - The spline is smooth between knots but can bulge slightly past a knot where the direction changes; keep a margin from bounds and obstacles.
 - Between knots, speed can reach 1.5×|position[k+1] − position[k]|/0.25 per component; keep that within the velocity limits.
 - The motion comes to rest only at the final knot. Repeat a position on several consecutive knots to slow down or wait.
-- Hold the final knot from t=4.75 through t=5.00 s.
+- Hold the final knot from t=7.75 through t=8.00 s.
 
 The selected sample is the first knot: knots[0].position.
 
-The controller handles repositioning from the current position to the sample in a separate phase. Playback starts once it is within 5 mm of the sample. Repositioning is outside the five-second execution budget; your trajectory starts at the sample and includes approach and pushing.
+The controller handles repositioning from the current position to the sample in a separate phase. Playback starts once it is within 5 mm of the sample. Repositioning is outside the eight-second execution budget; your trajectory starts at the sample and includes approach and pushing.
 
-The object subgoal is the estimated object pose at the end of this trajectory. It is a planning output, not a target that the low-level controller independently pursues.
+The object subgoal is the estimated object pose at the end of this trajectory. It is a planning output, not a target that the low-level controller independently pursues. Ensure that the subgoal is a stable configuration. DO NOT return a subgoal unless you have EXPLICITLY checked it is stable. 
 
 ROUTE FIRST, THEN CONSTRUCT THE MOTION
 
@@ -66,7 +66,7 @@ EXTEND USEFUL MOTION BEFORE CHOOSING THE SUBGOAL
 
 Choose the contact mechanism and construct its useful motion before assigning the object subgoal. Do not choose a tiny nearby object goal and then fill the remaining trajectory with stationary knots.
 
-Merge consecutive portions of the maneuver that can be executed continuously without an unplanned repositioning or an unsupported contact change. A change in direction is allowed when the corresponding end-effector motion and contact evolution are explicitly included and plausible.
+Merge consecutive portions of the maneuver that can be executed continuously without an unplanned repositioning or an unsupported contact change. A change in direction is allowed when the corresponding end-effector motion and contact evolution are explicitly included and plausible. Do not merge waypoints if doing so will require risky maneuvers to navigate to the next subgoal.
 
 Continue until:
 - A meaningful approach or final configuration is reached.
@@ -78,29 +78,29 @@ Before accepting an early endpoint, check whether continuing the same contact se
 
 Do not use arbitrary small displacements, unnecessary retreats, low velocities, or stationary padding to shorten a useful push. Choose productive speeds consistent with the supplied limits and anticipated contact behavior. Do not maximize travel at the expense of the route, support, or subsequent contact access.
 
-If the next meaningful arrangement cannot be reached within five seconds, advance toward it using the available time. Report the estimated endpoint of this execution chunk. A chunk boundary does not require abandoning the active maneuver at the next update.
+If the next meaningful arrangement cannot be reached within eight seconds, advance toward it using the available time. Report the estimated endpoint of this execution chunk. A chunk boundary does not require abandoning the active maneuver at the next update.
 
 Prefer a supported endpoint with an accessible continuation. When a maneuver depends on maintained end-effector contact, retain that support during the final hold instead of withdrawing unnecessarily.
 
 GEOMETRY AND HARD CONSTRAINTS
 
-Use the complete collision bodies, including the cube’s box and corner sphere colliders. Positions refer to model origins.
+Use the complete collision bodies, including the cube’s filleted convex mesh and corner sphere colliders. Positions refer to model origins.
 
-Apply mesh scales, collision-local transforms, then world transforms. Ramp meshes are in meters with no collision-local transform. The 6 convex parts together form three 15-degree inclines, each followed by a landing.
+Apply mesh scales, collision-local transforms, then world transforms. Ramp meshes are in meters with no collision-local transform. The 6 convex parts together form three 25-degree inclines, each followed by a landing.
 
 Choose object position and orientation jointly from support geometry. Check the whole cube and end-effector sphere throughout the anticipated motion, not just their origins or endpoint poses.
 
 End-effector radius: 0.02 m. Its center must remain within:
 0.23 <= x <= 0.75
--0.40 <= y <= 0.40
+-0.5 <= y <= 0.5
 0.28 <= sqrt(x*x+y*y) <= 0.75
 0.015 <= z <= 0.50
 
 At the selected sample:
 - The center must be outside every cube and ramp collision solid.
-- Its distance to every such solid must be at least 0.035 m.
+- Its distance to every such solid must be at least 0.03 m.
 - Evaluate clearance against the current observed object pose; the separate repositioning phase should leave the object stationary.
-- This is center-to-solid distance, giving at least 0.015 m sphere-surface clearance.
+- This is center-to-solid distance, giving at least 0.01 m sphere-surface clearance.
 
 The sample clearance does not apply during intended pushing contact. If the current end effector is in contact, select a pre-contact sample that permits disengagement during the separate repositioning phase.
 
@@ -120,7 +120,7 @@ Use current observations as the starting state. Previous predicted endpoints are
 
 VALIDATION AND BEST EFFORT
 
-Plan a small number of motion phases, then place them on all 20 explicit knots. Do not supply velocities; the controller derives them from the spline. Do not return ellipses or generators.
+Plan a small number of motion phases, then place them on all 32 explicit knots. Do not supply velocities; the controller derives them from the spline. Do not return ellipses or generators.
 
 Check:
 - Knot count, timestamps, and between-knot spline speeds.
@@ -143,7 +143,7 @@ OUTPUT
 
 Return a JSON file named `first_stage_trajectory.json` containing:
 - `knot_dt`: 0.25.
-- `knots`: exactly 20 records, each containing:
+- `knots`: exactly 32 records, each containing:
   - `t`
   - `position`: [x,y,z]
 

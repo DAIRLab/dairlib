@@ -11,6 +11,8 @@ Current orientation [w,x,y,z]: {object 0 orientation}
 Current model-origin position: {object 0 position}
 Final orientation [w,x,y,z]: {object 0 final orientation goal}
 Final model-origin position: {object 0 final position goal}
+Completion: the cube is done once its position error is at most 0.02 m AND its angular error is at most 0.1 rad, with angular error 2 acos(clamp(abs(dot(q_current,q_goal)),0,1)). The experiment ends, with no further queries, as soon as the cube first meets this tolerance.
+Budget: the whole task has a budget of 15 repositions. Each proposal that is executed (the end effector repositions to your sample and then your trajectory plays back) uses one; proposals that are rejected or whose repositioning times out do not count. The experiment ends after the 15th, so make each one count.
 Current end-effector position: {current ee position}
 Current end-effector velocity, if available: {current ee velocity}
 Componentwise end-effector velocity limits [vx_max,vy_max,vz_max]: {velocity limits}
@@ -22,7 +24,7 @@ Environment: table surface at z=-0.029 m and fixed ramp.sdf with ramp.obj and co
 Ramp-link world orientation [w,x,y,z]: {ramp link world orientation}
 Ramp-link world position: {ramp link world position}
 
-The destination is the cube resting on the ramp’s top platform, yawed 180 degrees about world z from its initial orientation. The cube’s collision geometry is symmetric; use its model frame to distinguish the goal orientation. Preserve the supplied final pose and model-origin convention.
+The destination is the cube resting on the ramp’s top platform, with the same orientation as its initial pose (no rotation is required). Keep the cube's yaw unchanged while moving it. Preserve the supplied final pose and model-origin convention.
 
 EXECUTION CONTRACT
 
@@ -156,3 +158,5 @@ object 0 goal position: [x, y, z]
 The sample must equal knots[0].position. The object subgoal must describe the estimated endpoint of this trajectory. Use finite numbers and a normalized quaternion.
 
 Do not include the qualitative route or planning narrative. If file creation is unavailable, provide one JSON code block followed by the three lines.
+
+Output length: your whole response, including your private reasoning, is limited to 20,000 tokens. Anything past that limit is cut off, and a cut-off response cannot be used. Keep your reasoning brief and leave room to write the complete required output.

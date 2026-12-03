@@ -22,6 +22,50 @@ using Eigen::VectorXd;
 namespace dairlib {
 namespace systems {
 
+namespace {
+// Whether a candidate's end effector keeps the sample rejection distance
+// (sampling_params.sample_projection_clearance, from the EE center to the
+// surface, as for the objects) from the fixed environment other than the
+// ground: the non-ground geometries of contact group 0, which holds the
+// EE-environment pairs (e.g. block_ramp's ramp pieces; other demos have only
+// EE-ground there, so this is always true).
+bool SampleClearsEnvironment(
+    const int& n_q, const int& n_v, const int& n_u,
+    const Eigen::VectorXd& candidate_state, const double& clearance,
+    drake::multibody::MultibodyPlant<double>& plant,
+    drake::systems::Context<double>* context,
+    drake::multibody::MultibodyPlant<drake::AutoDiffXd>& plant_ad,
+    drake::systems::Context<drake::AutoDiffXd>* context_ad,
+    const std::vector<std::vector<SortedPair<GeometryId>>>& contact_geoms) {
+  const auto& group = contact_geoms.at(0);
+  if (group.size() < 2) return true;
+  // The EE is the geometry every pair in the group shares.
+  const GeometryId ee = (group[0].first() == group[1].first() ||
+                         group[0].first() == group[1].second())
+                            ? group[0].first()
+                            : group[0].second();
+  UpdateContext(n_q, n_v, n_u, plant, context, plant_ad, context_ad,
+                candidate_state);
+  const auto& query_object =
+      plant.get_geometry_query_input_port()
+          .template Eval<drake::geometry::QueryObject<double>>(*context);
+  const auto& inspector = query_object.inspector();
+  const auto* sphere = dynamic_cast<const Sphere*>(&inspector.GetShape(ee));
+  const double ee_radius = sphere ? sphere->radius() : 0.0;
+  for (const auto& pair : group) {
+    const GeometryId other = pair.first() == ee ? pair.second() : pair.first();
+    if (plant.GetBodyFromFrameId(inspector.GetFrameId(other))->name() ==
+        "ground") {
+      continue;
+    }
+    const double distance =
+        query_object.ComputeSignedDistancePairClosestPoints(ee, other).distance;
+    if (distance + ee_radius <= clearance) return false;
+  }
+  return true;
+}
+}  // namespace
+
 // Public call for generating samples.
 std::vector<Eigen::VectorXd> GenerateSampleStates(
     const int& n_q, const int& n_v, const int& n_u,
@@ -61,6 +105,35 @@ std::vector<Eigen::VectorXd> GenerateSampleStates(
   const auto& query_object =
       query_port.template Eval<drake::geometry::QueryObject<double>>(*context);
 
+  // Samples must also keep the rejection distance from the fixed environment
+  // (e.g. the block_ramp ramp). If a sample keeps landing too close, it falls
+  // back to the current state (the current EE location is always a candidate
+  // anyway) rather than looping forever.
+  int env_index = -1;
+  int env_rejections = 0;
+  bool env_fallback_warned = false;
+  const auto clears_environment = [&](int i) {
+    if (i != env_index) {
+      env_index = i;
+      env_rejections = 0;
+    }
+    if (SampleClearsEnvironment(n_q, n_v, n_u, candidate_states[i],
+                                sampling_params.sample_projection_clearance,
+                                plant, context, plant_ad, context_ad,
+                                contact_geoms)) {
+      return true;
+    }
+    if (++env_rejections < sampling_params.max_attempts) return false;
+    candidate_states[i] = x_lcs;
+    if (!env_fallback_warned) {
+      std::cout << "Sampling: no sample clear of the environment after "
+                << sampling_params.max_attempts
+                << " attempts; using the current location." << std::endl;
+      env_fallback_warned = true;
+    }
+    return true;
+  };
+
   // Split function calls based on sampling strategy.
   SamplingStrategy strategy = sampling_params.sampling_strategy;
   if (strategy == SamplingStrategy::kRadiallySymmetric) {
@@ -83,7 +156,8 @@ std::vector<Eigen::VectorXd> GenerateSampleStates(
             sampling_params.sampling_height);
       } while (!SampleIsAcceptable(candidate_states[i], sampling_params,
                                    sampling_c3_options,
-                                   unsuccessful_sample_buffer));
+                                   unsuccessful_sample_buffer) ||
+               !clears_environment(i));
     }
   } else if (strategy == SamplingStrategy::kRandomOnSphere) {
     for (int i = 0; i < num_samples; i++) {
@@ -94,7 +168,8 @@ std::vector<Eigen::VectorXd> GenerateSampleStates(
             sampling_params.max_angle_from_vertical);
       } while (!SampleIsAcceptable(candidate_states[i], sampling_params,
                                    sampling_c3_options,
-                                   unsuccessful_sample_buffer));
+                                   unsuccessful_sample_buffer) ||
+               !clears_environment(i));
     }
   } else if (strategy == SamplingStrategy::kFixed) {
     if (num_samples > sampling_params.fixed_sample_locations.size()) {
@@ -122,7 +197,8 @@ std::vector<Eigen::VectorXd> GenerateSampleStates(
             contact_geoms, sampling_params, sampling_c3_options);
       } while (!SampleIsAcceptable(candidate_states[i], sampling_params,
                                    sampling_c3_options,
-                                   unsuccessful_sample_buffer));
+                                   unsuccessful_sample_buffer) ||
+               !clears_environment(i));
     }
   } else if (strategy == SamplingStrategy::kRandomOnShell) {
     for (int i = 0; i < num_samples; i++) {
@@ -132,7 +208,8 @@ std::vector<Eigen::VectorXd> GenerateSampleStates(
             contact_geoms, sampling_params, sampling_c3_options);
       } while (!SampleIsAcceptable(candidate_states[i], sampling_params,
                                    sampling_c3_options,
-                                   unsuccessful_sample_buffer));
+                                   unsuccessful_sample_buffer) ||
+               !clears_environment(i));
     }
   } else if (strategy == SamplingStrategy::kMeshNormal) {
     for (int i = 0; i < num_samples; i++) {
@@ -142,7 +219,8 @@ std::vector<Eigen::VectorXd> GenerateSampleStates(
             sampling_params, query_object, faces, face_bins);
       } while (!SampleIsAcceptable(candidate_states[i], sampling_params,
                                    sampling_c3_options,
-                                   unsuccessful_sample_buffer));
+                                   unsuccessful_sample_buffer) ||
+               !clears_environment(i));
     }
   } else if (strategy == SamplingStrategy::kMeshNormalMultiObject) {
     for (int i = 0; i < num_samples; i++) {
@@ -154,7 +232,8 @@ std::vector<Eigen::VectorXd> GenerateSampleStates(
             object_on_target);
       } while (!SampleIsAcceptable(candidate_states[i], sampling_params,
                                    sampling_c3_options,
-                                   unsuccessful_sample_buffer));
+                                   unsuccessful_sample_buffer) ||
+               !clears_environment(i));
     }
   }
 

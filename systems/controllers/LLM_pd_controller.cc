@@ -171,6 +171,8 @@ bool LLMPDController::AcceptTrajectory(const lcmt_saved_traj& message) const {
                                           : std::move(trajectory);
   last_message_ = std::move(encoded);
   llm_sample_is_valid_ = true;
+  reposition_timed_out_ = false;
+  descent_timer_.Reset();
   if (verbose_) std::cout << "LLMPDController: accepted new trajectory\n";
   return true;
 }
@@ -232,16 +234,26 @@ drake::systems::EventStatus LLMPDController::ComputePlan(
     }
   }
 
+  const bool descending = !joint_space_ && num_end_effectors_ == 1 &&
+      !is_doing_c3_ && llm_sample_is_valid_ &&
+      IsRepositionDescent(ee_position_curr_.head<3>(), reposition_target_.head<3>(),
+                          controller_params_.reposition_params);
+  if (descent_timer_.Expired(descending, reposition_target_, time, 6.0)) {
+    AbortReposition();
+    std::cout << "Reposition aborted: downward phase exceeded 6 seconds\n";
+  }
   if (is_doing_c3_ && time >= playback_end_time_) {
     is_doing_c3_ = false;
     llm_sample_is_valid_ = false;
     if (verbose_) std::cout << "LLMPDController: trajectory finished\n";
   }
   bool reached =
-      joint_space_
-          ? (ee_position_curr_ - reposition_target_).cwiseAbs().maxCoeff() <=
-                .005
-          : true;
+      (reposition_ready_decides_ &&
+       get_input_port_reposition_ready().HasValue(context)) ||
+      (joint_space_
+           ? (ee_position_curr_ - reposition_target_).cwiseAbs().maxCoeff() <=
+                 .005
+           : true);
   for (int ee = 0; !joint_space_ && ee < num_end_effectors_; ++ee)
     reached =
         reached &&
@@ -326,7 +338,10 @@ void LLMPDController::UpdateRepositioningExecutionTrajectory(
       }
     }
   } else {
-    for (int i = 0; i < N_; ++i) knots.col(i) = x;
+    for (int i = 0; i < N_; ++i) {
+      knots.col(i) = x;
+      if (reposition_timed_out_) knots.col(i).head(n_ee_) = timeout_hold_;
+    }
   }
   const VectorXd times = VectorXd::LinSpaced(N_, time, time + (N_ - 1) * dt_);
   repos_execution_lcm_traj_.ClearTrajectories();
@@ -363,7 +378,7 @@ void LLMPDController::IncludeEEOrientationTargetIfEnabled(
     // Fixed tilt with the flange pointing away from the (first) object, so
     // only the ball can touch it.
     orientation = TiltEndEffectorToward(
-        position - object_position_curr_,
+        TiltLeanAway(position, object_position_curr_, tilt_footprint_),
         controller_params_.reposition_params.max_tilt_angle * M_PI / 180.0);
     if (!TiltAllowedAtRadius(position,
                              controller_params_.tilt_ee_radius_limits)) {
@@ -427,6 +442,7 @@ void LLMPDController::OutputDebug(const Context<double>& context,
   output->utime = context.get_time() * 1e6;
   output->is_c3_mode = is_doing_c3_;
   output->llm_sample_is_valid = llm_sample_is_valid_;
+  output->mode_switch_reason = reposition_timed_out_ && !is_doing_c3_ ? 6 : 0;
   if (get_input_port_radio().HasValue(context)) {
     const auto& radio = get_input_port_radio().Eval<lcmt_radio_out>(context);
     output->is_teleop = radio.channel[14];

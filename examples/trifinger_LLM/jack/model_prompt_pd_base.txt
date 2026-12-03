@@ -1,12 +1,18 @@
+Workspace convention: each finger has its own XY box centered on its reference initial fingertip position, extending 0.14 m independently in X and Y (a 0.28 m square). World Z remains [0.015, 0.121445855766] m. Supplied sample bounds already include the 0.003 m inward margin. Reposition paths bypass these boxes.
+Keep the jack's model origin within 0.08 m of the workspace center (world XY [0, 0]) throughout repositioning and manipulation. Choose intermediate and final goals within 0.05 m of that center. Measure both distances as Euclidean distance in XY.
+Choose sample locations that leave at least 5 mm of clearance between each finger stalk and every object, measured between the closest points on their collision surfaces.
+
 Choose one intermediate pose per configured object, three simultaneous fingertip samples, and a fingertip trajectory that starts at those samples. Choose the pose, samples and trajectory together. A proposal succeeds if the trajectory can start the manipulation from those exact samples and the resulting arrangement leaves a credible, economical continuation to the labeled goal.
 
 INPUT
 Configured object count: {num_objects}
 Observed object poses: {object current poses}
 Final object poses: {object final poses}
+Completion: the jack is done once its position error is at most 0.0133 m AND its angular error is at most 0.1 rad. The experiment ends, with no further queries, as soon as the jack first meets this tolerance.
+Budget: the whole task has a budget of 15 repositions. Each proposal that is executed (the fingertips reposition to your samples and then your trajectory plays back) uses one; proposals that are rejected or whose repositioning times out do not count. The experiment ends after the 15th, so make each one count.
 Per-finger workspaces: {trifinger workspaces}
 
-Use accompanying fingertip observations, velocities, controller limits, model data and execution information when supplied. Coordinates are world-frame meters. Poses refer to model origins. Normalize quaternions and use [w,x,y,z]. An object is complete when position error is at most 0.02 m AND angular error is at most 0.1 rad, using 2 acos(clamp(abs(dot(q_current,q_goal)),0,1)). For a complete object return its current pose and keep it undisturbed.
+Use accompanying fingertip observations, velocities, controller limits, model data and execution information when supplied. Coordinates are world-frame meters. Poses refer to model origins. Normalize quaternions and use [w,x,y,z]. An object is complete when position error is at most 0.0133 m AND angular error is at most 0.1 rad, using 2 acos(clamp(abs(dot(q_current,q_goal)),0,1)). For a complete object return its current pose and keep it undisturbed.
 
 HOW YOUR PROPOSAL IS EXECUTED
 After the external reset places the fingers at your three samples, your fingertip trajectory is played back from those centers. It is sent to an operational space controller (OSC), which applies PD gains to the planned fingertip states: per axis, it commands Kp (planned position - measured position) + Kd (planned velocity - measured velocity), with Kp = 300 s^-2 and Kd = 20 s^-1. The planned contact forces are zero. The trajectory is 100 knots, 0.05 s apart (5 s). The knots are tracked directly: the OSC follows the straight segments between consecutive knots and the planned knot velocities. No controller replans the motion: you choose the fingertip trajectories and the contact schedule. Your intermediate object pose is your estimate of the arrangement at the end of the trajectory.
@@ -17,12 +23,7 @@ MODEL AND RUNTIME INPUTS
 Read the supplied URDF and referenced collision assets. Transform collision geometry into the world frame using collision origins, link transforms, mesh scales and observed poses as applicable. Use the goal's model frame to distinguish labeled orientations even when collision geometry has symmetries. Use runtime inputs for controller contact pairs, limits, workspaces and reset behavior. Use observed fingertip centers as reset starts when available. Your trajectory is for the fingertip model (three translating spheres), but it is executed by the articulated Trifinger robot, whose URDF is also supplied. Consider the entire Trifinger geometry, including its finger links, when choosing sample locations and checking approaches.
 
 Absolute XYZ intervals below are in finger order. Intersect the sample boxes with any tighter supplied bounds. The 0.003 m sampling margin is already included.
-  Finger 1 sample: [-0.077,0.077] [0.023,0.157] [0.023,0.117]
-  Finger 2 sample: [0.007,0.141] [-0.097,0.017] [0.023,0.117]
-  Finger 3 sample: [-0.141,-0.007] [-0.097,0.017] [0.023,0.117]
-  Finger 1 execution: [-0.080,0.080] [0.020,0.160] [0.020,0.120]
-  Finger 2 execution: [0.004,0.144] [-0.100,0.020] [0.020,0.120]
-  Finger 3 execution: [-0.144,-0.004] [-0.100,0.020] [0.020,0.120]
+{trifinger workspace intervals}
 Enforce any supplied articulated kinematics and joint limits separately.
 
 SELECT A STAGE
@@ -39,7 +40,7 @@ SELECT A STAGE
 CHECK THE COORDINATES YOU WILL RETURN
 For every sample, require at least 0.013 m signed distance from the fingertip center to every object's collision surface (positive outside). Also check physical fingertip clearance using its supplied collision geometry. Use the actual surface gap when estimating how far the finger must move to make contact. For an active finger evaluate travel along its intended approach to the first physical contact. An oblique approach or intended contact with a different feature can require more travel than this minimum. Use supplied speed, initial velocity, acceleration and input limits where available. A lower bound on acquisition time can rule a sample out, but cannot by itself certify useful motion. With missing limits assess plausibility qualitatively.
 
-Every new set triggers a two-phase reset. Each finger first travels from its current center to the midpoint of its current-to-sample segment plus a 0.075 m XY perpendicular offset on the side away from the current jack center. All fingers wait for the last arrival; then all approach their samples. The withdrawal can leave the execution boxes. Check both swept legs for unintended collisions with every object, the ground and the other moving or waiting fingers. Use the supplied fingertip collision geometry for path collisions and maintain at least 0.020 m center separation between fingers. Check each phase without relying on precisely synchronized crossings. Treat an initially touching finger as needing a separating or nonpenetrating departure. If reset states or waypoint conventions are missing, avoid choices whose feasibility depends on favorable unknowns.
+Every new set triggers a three-leg reset. For each finger, the current-to-sample segment is translated in XY by 0.08 m along its perpendicular, toward the side of the segment's line opposite the current jack center (the left side, looking from the current center toward the sample, if the jack center is on that line; radially away from the jack center if the XY endpoints coincide). The translation is horizontal: each translated endpoint keeps its z. Each finger moves out from its current center to the translated current point, along the translated segment to the translated sample point (z changing linearly), then back in to its sample: three sides of a rectangle. The controller staggers moves when needed so every pair of fingers keeps fingertip clearance and their lower links (from the elbow, the joint closest to the tip, down to the fingertip) never touch. Waiting fingers hold their current path corner. The reset legs can leave the execution boxes. Check all three swept legs for unintended collisions with every object, the ground and the other moving or waiting fingers. Use the supplied fingertip collision geometry for path collisions and maintain at least 0.020 m center separation between fingers. Check each leg without relying on precisely synchronized crossings. Treat an initially touching finger as needing a separating or nonpenetrating departure. If reset states or waypoint conventions are missing, avoid choices whose feasibility depends on favorable unknowns.
 
 Check every trajectory position, including the motion between knots, against the per-finger bounds, the 0.020 m finger separation, the ground and unintended contact, and keep every fingertip velocity component within +/-0.12 m/s. Recheck the rounded output numbers for bounds, all sample clearances, support height, first contact and continuation. Use available numerical tools for exact geometry if provided. Do not invent checks, force limits, contact observations or timing guarantees.
 
@@ -48,3 +49,5 @@ Return the trajectory JSON in one code block. Then return one intermediate pose 
 """
 {subgoal output format}
 """
+
+Output length: your whole response, including your private reasoning, is limited to 20,000 tokens. Anything past that limit is cut off, and a cut-off response cannot be used. Keep your reasoning brief and leave room to write the complete required output.

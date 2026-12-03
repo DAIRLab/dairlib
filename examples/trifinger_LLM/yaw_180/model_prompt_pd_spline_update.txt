@@ -1,3 +1,6 @@
+Workspace convention: each finger has its own XY box centered on its reference initial fingertip position, extending 0.14 m independently in X and Y (a 0.28 m square). World Z remains [0.015, 0.121445855766] m. Supplied sample bounds already include the 0.003 m inward margin. Reposition paths bypass these boxes.
+Choose sample locations that leave at least 5 mm of clearance between each finger stalk and every object, measured between the closest points on their collision surfaces.
+
 Plan the next substantial executable stage using the geometry, end-effector limits, planning rules, and output contract established at the start of this context.
 
 The poses below are the CURRENT observed poses. They supersede previous observations and predicted endpoints. Previously returned subgoals are not evidence that those poses were reached.
@@ -71,7 +74,7 @@ Do not claim dynamic validation unless performed. Lack of rollout tools or uncer
 
 ## Output
 
-Every selected sample, including an unused finger's sample, MUST satisfy that finger's supplied lower/upper XYZ bounds. These sample bounds include the 0.003 m inward sample margin: at most 0.057 m in x/y and 0.007 m in z from its reference initial position. Check all nine coordinates, all knot positions, and the interpolated spline between knots before returning.
+Every selected sample, including an unused finger's sample, MUST satisfy that finger's supplied lower/upper XYZ bounds. These sample bounds already include the 0.003 m inward sample margin; do not apply it twice. Check all nine coordinates, all knot positions, and the interpolated spline between knots before returning.
 
 Return one intermediate subgoal for EVERY configured object, including objects to leave untouched.
 
@@ -87,3 +90,4 @@ The flattened three samples must match all nine coordinates of the first knot po
 
 No planning narrative. If file creation is unavailable, return one JSON code block followed by the {response line count} lines.
 
+Output length: your whole response, including your private reasoning, is limited to 10,000 tokens. Anything past that limit is cut off, and a cut-off response cannot be used. Keep your reasoning brief and leave room to write the complete required output.

@@ -5,10 +5,12 @@
 #include <string>
 #include <vector>
 
+#include "systems/controllers/end_effector_tilt.h"
 #include "dairlib/lcmt_sampling_c3_debug.hpp"
 #include "dairlib/lcmt_saved_traj.hpp"
 #include "dairlib/lcmt_timestamped_saved_traj.hpp"
 #include "examples/sampling_c3/parameter_headers/sampling_c3_controller_params.h"
+#include "examples/sampling_c3/reposition.h"
 #include "lcm/lcm_trajectory.h"
 #include "systems/framework/timestamped_vector.h"
 
@@ -31,6 +33,23 @@ class LLMPDController : public drake::systems::LeafSystem<double> {
           std::vector<drake::SortedPair<drake::geometry::GeometryId>>>&
           contact_geoms,
       SamplingC3ControllerParams controller_params, bool verbose = false);
+
+  // As LLMC3Controller::set_reposition_ready_decides: with a connected
+  // reposition_ready input, it alone decides that repositioning is complete.
+  // Flange also leans away from this environment footprint (e.g. the
+  // block_ramp ramp) when near it; with tilt_ee_away_from_object only.
+  void set_tilt_footprint(const TiltFootprint& footprint) {
+    tilt_footprint_ = footprint;
+  }
+  void set_reposition_ready_decides(bool enabled) {
+    reposition_ready_decides_ = enabled;
+  }
+  void AbortReposition() const {
+    llm_sample_is_valid_ = false;
+    timeout_hold_ = ee_position_curr_;
+    reposition_timed_out_ = true;
+    descent_timer_.Reset();
+  }
 
   // Playback needs state dimensions, not a contact/dynamics model. XYZ blocks
   // are ordered by end-effector, followed by object poses and velocities.
@@ -182,9 +201,14 @@ class LLMPDController : public drake::systems::LeafSystem<double> {
   mutable Eigen::VectorXd reposition_target_;
   mutable Eigen::VectorXd ee_position_curr_;
   mutable Eigen::Vector3d object_position_curr_ = Eigen::Vector3d::Zero();
+  std::optional<TiltFootprint> tilt_footprint_;
   mutable bool llm_sample_is_valid_ = false;
+  mutable RepositionTimer descent_timer_;
+  mutable bool reposition_timed_out_ = false;
+  mutable Eigen::VectorXd timeout_hold_;
   mutable bool is_doing_c3_ = false;
   mutable double playback_end_time_ = 0.0;
+  bool reposition_ready_decides_{false};
 };
 
 }  // namespace systems

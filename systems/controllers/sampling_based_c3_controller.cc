@@ -1,6 +1,7 @@
 #include "sampling_based_c3_controller.h"
 
 #include <ctime>
+#include <fstream>
 #include <iostream>
 #include <thread>
 #include <utility>
@@ -11,6 +12,8 @@
 #include "c3/core/c3_miqp.h"
 #include "c3/core/c3_plus.h"
 #include "c3/core/c3_qp.h"
+#include "systems/controllers/contact_pair_selection.h"
+#include "systems/controllers/end_effector_tilt.h"
 #include "c3/core/lcs.h"
 #include "c3/core/traj_eval.h"
 #include "c3/multibody/lcs_factory.h"
@@ -78,7 +81,11 @@ SamplingC3Controller::SamplingC3Controller(
       reposition_params_(controller_params_.reposition_params),
       progress_params_(controller_params_.progress_params),
       goal_params_(controller_params_.goal_params),
-      adaptive_ee_tilt_(controller_params_.include_end_effector_orientation),
+      // tilt_ee_away_from_object adds only the orientation target (as in
+      // LLMC3Controller); the LCS state keeps no end-effector orientation.
+      adaptive_ee_tilt_(controller_params_.include_end_effector_orientation ||
+                        controller_params_.tilt_ee_away_from_object.value_or(
+                            false)),
       G_(vector<MatrixXd>(sampling_c3_options_.N, sampling_c3_options_.G)),
       U_(vector<MatrixXd>(sampling_c3_options_.N, sampling_c3_options_.U)),
       N_(sampling_c3_options_.N),
@@ -359,6 +366,11 @@ SamplingC3Controller::SamplingC3Controller(
                                       dairlib::lcmt_sampling_c3_debug(),
                                       &SamplingC3Controller::OutputDebug)
           .get_index();
+  reposition_target_port_ =
+      this->DeclareAbstractOutputPort(
+              "reposition_target", dairlib::lcmt_c3_state(),
+              &SamplingC3Controller::OutputRepositionTarget)
+          .get_index();
 
   // Sample buffers.
   ResetSampleBuffers();
@@ -428,9 +440,18 @@ SamplingC3Controller::SamplingC3Controller(
       sampling_params_.sampling_strategy ==
           SamplingStrategy::kMeshNormalMultiObject) {
     vector<std::string> mesh_paths;
-    for (std::string base_name : controller_params_.base_names) {
+    for (size_t i = 0; i < controller_params_.base_names.size(); ++i) {
+      const std::string& base_name = controller_params_.base_names[i];
+      // <model folder>/<base name>.obj next to the object model (e.g.
+      // block_ramp/urdf/cube/cube.obj), else the shared urdf/ convention.
       std::string path =
           "examples/sampling_c3/urdf/" + base_name + "/" + base_name + ".obj";
+      if (i < controller_params_.object_models.size()) {
+        const std::string& model = controller_params_.object_models[i];
+        const std::string candidate =
+            model.substr(0, model.find_last_of('/') + 1) + base_name + ".obj";
+        if (std::ifstream(candidate).good()) path = candidate;
+      }
       mesh_paths.push_back(path);
     }
     if (mesh_paths.empty()) {
@@ -805,6 +826,8 @@ drake::systems::EventStatus SamplingC3Controller::ComputePlan(
 
     // Reset the sample buffers now that the costs have changed.
     ResetSampleBuffers();
+    rejected_reposition_target_.reset();
+    descent_timer_.Reset();
   }
 
   // If the object is close to desired XY location, track its full pose.
@@ -888,25 +911,12 @@ drake::systems::EventStatus SamplingC3Controller::ComputePlan(
         unsuccessful_sample_buffer_);
   }
 
-  // Ensure prev_repositing_target_ is not inside the object
-  const auto& query_port = plant_.get_geometry_query_input_port();
-  const auto& query_object =
-      query_port.template Eval<drake::geometry::QueryObject<double>>(*context_);
-
-  const auto& results = query_object.ComputeSignedDistanceToPoint(
-      prev_repositioning_target_.segment(0, 3));
-  bool in_collision = false;
-  // Index 0 is the robot; index 1 is the ground, indices 2+ are the object(s)
-  // and walls (if any).  It's ok to detect collision with the walls; if wanted
-  // to only check collision with the objects, would iterate up to
-  // results.size() - 0 or 3 or 4, depending on if 0, 3, or 4 walls are included
-  // in the plant.
-  for (int i = 2; i < results.size(); i++) {
-    if (results[i].distance <= sampling_params_.sample_projection_clearance) {
-      in_collision = true;
-      break;
-    }
-  }
+  // A repositioning target is not re-checked against the object while
+  // repositioning: it passed the sample clearance check when it was accepted,
+  // and with pose noise a fresh measurement would reject it retroactively and
+  // switch targets every few updates. It stays a candidate (index 1) until C3
+  // starts; only the repos_to_repos cost hysteresis can replace it.
+  const bool in_collision = false;
 
   // Add the previous best repositioning target to the candidate states at index
   // 1 if in C3 mode and if the previous target is not in collision. (Index 0
@@ -973,6 +983,11 @@ drake::systems::EventStatus SamplingC3Controller::ComputePlan(
       test_c3_object = std::make_shared<C3Plus>(test_system, c3_costmat,
                                                 x_desired, c3_options);
     }  // Unknown projection types are rejected in the initialization.
+    if (acceleration_cost_ > 0) {
+      test_c3_object->AddAccelerationCost(
+          n_q_, acceleration_cost_num_v_ > 0 ? acceleration_cost_num_v_ : n_v_,
+          acceleration_cost_);
+    }
 
     if (!sampling_c3_options_.include_walls) {
       // Set actor bounds.
@@ -1071,6 +1086,25 @@ drake::systems::EventStatus SamplingC3Controller::ComputePlan(
 
   // Augment the considered samples with the best from the buffer, if eligible.
   AugmentSamplesWithBuffer(c3_objects);
+
+  reposition_timed_out_this_step_ = descent_timer_.Expired(
+      !is_doing_c3_ && prev_repositioning_target_.norm() > 1e-4,
+      IsRepositionDescent(x_lcs_curr.head<3>(), prev_repositioning_target_,
+                          reposition_params_),
+      prev_repositioning_target_, context.get_time(), kDescentTimeout);
+  if (reposition_timed_out_this_step_) {
+    rejected_reposition_target_ = prev_repositioning_target_;
+    finished_reposition_flag_ = false;
+    descent_timer_.Reset();
+    std::cout << "Reposition aborted: downward phase exceeded " << kDescentTimeout
+              << " seconds; selecting another sample\n";
+  }
+  if (rejected_reposition_target_) {
+    for (int i = 1; i < all_sample_locations_.size(); ++i) {
+      if ((all_sample_locations_[i] - *rejected_reposition_target_).norm() < .005)
+        all_sample_costs_[i] = 1e20;
+    }
+  }
 
   // Set up hysteresis values based on if the cost switching threshold has been
   // crossed.
@@ -1300,6 +1334,16 @@ drake::systems::EventStatus SamplingC3Controller::ComputePlan(
 
   // TODO If doing warmstarting, will need to save z, delta, and w vectors.
 
+  // If all candidates were the rejected point, keep holding until sampling
+  // produces a different location rather than retrying the failed descent.
+  if (!is_doing_c3_ && rejected_reposition_target_ &&
+      (all_sample_locations_[best_sample_index_] - *rejected_reposition_target_).norm() < .005)
+    reposition_timed_out_this_step_ = true;
+  if (reposition_timed_out_this_step_) {
+    is_doing_c3_ = false;
+    finished_reposition_flag_ = false;
+    mode_switch_reason_ = kRepositionTimeout;
+  }
   // Update the execution trajectories.
   double t = context.get_discrete_state(plan_start_time_index_)[0];
   UpdateC3ExecutionTrajectory(x_lcs_curr, t);
@@ -1564,8 +1608,17 @@ vector<SortedPair<GeometryId>> SamplingC3Controller::GetResolvedContactPairs(
     const auto& candidates = contact_geoms[i];
     const int num_to_select = resolve_contacts_to_list[i];
 
-    auto active_contacts = LCSFactory::GetNClosestContactPairs(
-        plant, context, contact_geoms[i], num_to_select);
+    const bool one_per_object_geometry =
+        std::find(one_contact_per_object_geometry_groups_.begin(),
+                  one_contact_per_object_geometry_groups_.end(),
+                  i) != one_contact_per_object_geometry_groups_.end();
+    auto active_contacts =
+        one_per_object_geometry
+            ? ClosestContactPairsOnePerObjectGeometry(
+                  plant, context, contact_geoms[i], num_to_select)
+            : LCSFactory::GetNClosestContactPairs(plant, context,
+                                                  contact_geoms[i],
+                                                  num_to_select);
     if (!active_contacts.empty()) {
       resolved_contacts.insert(resolved_contacts.end(), active_contacts.begin(),
                                active_contacts.end());
@@ -1769,6 +1822,10 @@ void SamplingC3Controller::UpdateRepositioningExecutionTrajectory(
   MatrixXd knots = Reposition(n_q_, n_x_, N_, x_lcs, best_sample_location, dt_,
                               is_doing_c3_, finished_reposition_flag_,
                               reposition_params_, sampling_c3_options_);
+  if (reposition_timed_out_this_step_) {
+    knots = x_lcs.replicate(1, N_);
+    knots.bottomRows(n_v_).setZero();
+  }
 
   // Update predicted next state if in this mode.
   if (!is_doing_c3_) {
@@ -2204,6 +2261,28 @@ void SamplingC3Controller::IncludeEEOrientationTargetIfEnabled(
   // provided relative to the world center.
   if (adaptive_ee_tilt_) {
     MatrixXd ee_orientations = MatrixXd::Zero(4, N_);
+
+    if (controller_params_.tilt_ee_away_from_object.value_or(false)) {
+      // Fixed tilt with the flange pointing away from the (first) object, so
+      // only the ball can touch it (as in LLMC3Controller).
+      const Vector3d object = x_from_last_control_loop_.segment<3>(3 + 4);
+      Quaterniond q = TiltEndEffectorToward(
+          TiltLeanAway(ee_position, object, tilt_footprint_),
+          reposition_params_.max_tilt_angle * M_PI / 180.0);
+      if (!TiltAllowedAtRadius(ee_position,
+                               controller_params_.tilt_ee_radius_limits)) {
+        q = Quaterniond::Identity();  // Near the reach limits: stay vertical.
+      }
+      ee_orientations.colwise() = Vector4d(q.w(), q.x(), q.y(), q.z());
+      LcmTrajectory::Trajectory ee_orientation_traj;
+      ee_orientation_traj.traj_name = "end_effector_orientation_target";
+      ee_orientation_traj.datatypes = vector<std::string>(4, "double");
+      ee_orientation_traj.datapoints = ee_orientations;
+      ee_orientation_traj.time_vector = timestamps.cast<double>();
+      lcm_trajectory->AddTrajectory(ee_orientation_traj.traj_name,
+                                    ee_orientation_traj);
+      return;
+    }
 
     Vector3d direction = ee_position - workspace_center_;
     Matrix3d rot;
@@ -2917,6 +2996,18 @@ void SamplingC3Controller::OutputDynamicallyFeasibleBestPlanObject(
 }
 
 // Output port handlers for sample-related ports
+void SamplingC3Controller::OutputRepositionTarget(
+    const drake::systems::Context<double>& context,
+    dairlib::lcmt_c3_state* output) const {
+  const Eigen::Vector3d target =
+      is_doing_c3_ ? Eigen::Vector3d::Zero() : prev_repositioning_target_;
+  output->utime = context.get_time() * 1e6;
+  output->num_states = 3;
+  output->state = {static_cast<float>(target[0]), static_cast<float>(target[1]),
+                   static_cast<float>(target[2])};
+  output->state_names = {"sample_x", "sample_y", "sample_z"};
+}
+
 void SamplingC3Controller::OutputAllSampleLocations(
     const drake::systems::Context<double>& context,
     dairlib::lcmt_timestamped_saved_traj* output_all_sample_locations) const {

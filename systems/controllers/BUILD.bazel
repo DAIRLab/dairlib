@@ -56,6 +56,8 @@ cc_library(
     srcs = ["sampling_based_c3_controller.cc"],
     hdrs = ["sampling_based_c3_controller.h"],
     deps = [
+        ":contact_pair_selection",
+        ":end_effector_tilt",
         "//lcm:lcm_trajectory_saver",
         "//lcmtypes:lcmt_robot",
         "//multibody:utils",
@@ -84,6 +86,15 @@ cc_library(
 )
 
 cc_library(
+    name = "contact_pair_selection",
+    hdrs = ["contact_pair_selection.h"],
+    deps = [
+        "@c3//:libc3",
+        "@drake//:drake_shared_library",
+    ],
+)
+
+cc_library(
     name = "end_effector_tilt",
     hdrs = ["end_effector_tilt.h"],
     deps = ["@drake//:drake_shared_library"],
@@ -94,6 +105,7 @@ cc_library(
     srcs = ["LLM_c3_controller.cc"],
     hdrs = ["LLM_c3_controller.h"],
     deps = [
+        ":contact_pair_selection",
         ":end_effector_tilt",
         "//common:quaternion_error_hessian",
         "//common:update_context",

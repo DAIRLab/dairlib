@@ -103,6 +103,43 @@ script "start_experiment_text_llm"{
     restart cmd "query_LLM";
 }
 
+# Logged runs: the logger starts before the simulator, so the log covers the
+# whole run from sim time 0. Extract metrics with
+#   python3 examples/sampling_c3/extract_llm_metrics.py <log folder>
+script "start_experiment_logs"{
+    stop cmd "query_LLM";
+    stop cmd "query_LLM_vision";
+    stop cmd "LLM_c3";
+    stop cmd "franka_osc";
+    stop cmd "franka_sim";
+    stop cmd "start_logging";
+    wait ms 1000;
+    start cmd "start_logging";
+    wait ms 1000;
+    start cmd "franka_sim";
+    start cmd "franka_osc";
+    wait ms 50;
+    start cmd "LLM_c3";
+    start cmd "query_LLM_vision";
+}
+
+script "start_experiment_text_llm_logs"{
+    stop cmd "query_LLM";
+    stop cmd "query_LLM_vision";
+    stop cmd "LLM_c3";
+    stop cmd "franka_osc";
+    stop cmd "franka_sim";
+    stop cmd "start_logging";
+    wait ms 1000;
+    start cmd "start_logging";
+    wait ms 1000;
+    start cmd "franka_sim";
+    start cmd "franka_osc";
+    wait ms 50;
+    start cmd "LLM_c3";
+    start cmd "query_LLM";
+}
+
 script "end_experiment"{
     stop cmd "LLM_c3";
     stop cmd "franka_osc";

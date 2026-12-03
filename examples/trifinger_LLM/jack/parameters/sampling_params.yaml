@@ -54,7 +54,7 @@ min_sampling_radius: 0.07
 max_sampling_radius: 0.1
 
 # kMeshNormal parameters
-buffer_distance: 0.035
+buffer_distance: 0.015
 max_attempts: 100
 barycentric_bias: 1 # Values from 0 to infinity, <1 biases towards the vertices,
 # >1 biases towards centroid or edges, =1 is uniform.

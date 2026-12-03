@@ -1,3 +1,6 @@
+Workspace convention: each finger has its own XY box centered on its reference initial fingertip position, extending 0.14 m independently in X and Y (a 0.28 m square). World Z remains [0.015, 0.121445855766] m. Supplied sample bounds already include the 0.003 m inward margin. Reposition paths bypass these boxes.
+Choose sample locations that leave at least 5 mm of clearance between each finger stalk and every object, measured between the closest points on their collision surfaces.
+
 Choose one intermediate pose per configured object, three simultaneous fingertip samples, and a fingertip trajectory that starts at those samples. Choose the pose, samples and trajectory together. A proposal succeeds if the trajectory can start the manipulation from those exact samples and the resulting arrangement leaves a credible, economical continuation to the labeled goal.
 
 INPUT
@@ -17,12 +20,7 @@ MODEL AND RUNTIME INPUTS
 Read the supplied URDF and referenced collision assets. Transform collision geometry into the world frame using collision origins, link transforms, mesh scales and observed poses as applicable. Use the goal's model frame to distinguish labeled orientations even when collision geometry has symmetries. Use runtime inputs for controller contact pairs, limits, workspaces and reset behavior. Use observed fingertip centers as reset starts when available. Your trajectory is for the fingertip model (three translating spheres), but it is executed by the articulated Trifinger robot, whose URDF is also supplied. Consider the entire Trifinger geometry, including its finger links, when choosing sample locations and checking approaches.
 
 Absolute XYZ intervals below are in finger order. Intersect the sample boxes with any tighter supplied bounds. The 0.003 m sampling margin is already included.
-  Finger 1 sample: [-0.077,0.077] [0.023,0.157] [0.023,0.117]
-  Finger 2 sample: [0.007,0.141] [-0.097,0.017] [0.023,0.117]
-  Finger 3 sample: [-0.141,-0.007] [-0.097,0.017] [0.023,0.117]
-  Finger 1 execution: [-0.080,0.080] [0.020,0.160] [0.020,0.120]
-  Finger 2 execution: [0.004,0.144] [-0.100,0.020] [0.020,0.120]
-  Finger 3 execution: [-0.144,-0.004] [-0.100,0.020] [0.020,0.120]
+{trifinger workspace intervals}
 Enforce any supplied articulated kinematics and joint limits separately.
 
 SELECT A STAGE
@@ -39,7 +37,7 @@ SELECT A STAGE
 CHECK THE COORDINATES YOU WILL RETURN
 For every sample, require at least 0.013 m signed distance from the fingertip center to every object's collision surface (positive outside). Also check physical fingertip clearance using its supplied collision geometry. Use the actual surface gap when estimating how far the finger must move to make contact. For an active finger evaluate travel along its intended approach to the first physical contact. An oblique approach or intended contact with a different feature can require more travel than this minimum. Use supplied speed, initial velocity, acceleration and input limits where available. A lower bound on acquisition time can rule a sample out, but cannot by itself certify useful motion. With missing limits assess plausibility qualitatively.
 
-Every new set triggers a two-phase reset. Each finger first travels from its current center to the midpoint of its current-to-sample segment plus a 0.075 m XY perpendicular offset on the side away from the current object center. All fingers wait for the last arrival; then all approach their samples. The withdrawal can leave the execution boxes. Check both swept legs for unintended collisions with every object, the ground and the other moving or waiting fingers. Use the supplied fingertip collision geometry for path collisions and maintain at least 0.020 m center separation between fingers. Check each phase without relying on precisely synchronized crossings. Treat an initially touching finger as needing a separating or nonpenetrating departure. If reset states or waypoint conventions are missing, avoid choices whose feasibility depends on favorable unknowns.
+Every new set triggers a three-leg reset. For each finger, the current-to-sample segment is translated in XY by 0.075 m along its perpendicular, toward the side of the segment's line opposite the current object center (the left side, looking from the current center toward the sample, if the object center is on that line; radially away from the object center if the XY endpoints coincide). The translation is horizontal: each translated endpoint keeps its z. Each finger moves out from its current center to the translated current point, along the translated segment to the translated sample point (z changing linearly), then back in to its sample: three sides of a rectangle. The controller staggers moves when needed so every pair of fingers keeps fingertip clearance and their lower links (from the elbow, the joint closest to the tip, down to the fingertip) never touch. Waiting fingers hold their current path corner. The reset legs can leave the execution boxes. Check all three swept legs for unintended collisions with every object, the ground and the other moving or waiting fingers. Use the supplied fingertip collision geometry for path collisions and maintain at least 0.020 m center separation between fingers. Check each leg without relying on precisely synchronized crossings. Treat an initially touching finger as needing a separating or nonpenetrating departure. If reset states or waypoint conventions are missing, avoid choices whose feasibility depends on favorable unknowns.
 
 Check every trajectory position, including the motion between knots, against the per-finger bounds, the 0.020 m finger separation, the ground and unintended contact, and keep every fingertip velocity component within +/-0.12 m/s. Recheck the rounded output numbers for bounds, all sample clearances, support height, first contact and continuation. Use available numerical tools for exact geometry if provided. Do not invent checks, force limits, contact observations or timing guarantees.
 
@@ -48,3 +46,5 @@ Return the trajectory JSON in one code block. Then return one intermediate pose 
 """
 {subgoal output format}
 """
+
+Output length: your whole response, including your private reasoning, is limited to 20,000 tokens. Anything past that limit is cut off, and a cut-off response cannot be used. Keep your reasoning brief and leave room to write the complete required output.

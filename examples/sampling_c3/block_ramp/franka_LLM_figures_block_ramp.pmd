@@ -1,0 +1,147 @@
+# Figures of the block ramp task. Run an experiment, freeze it at any moment,
+# take grid-free camera shots, resume, repeat.
+#
+#  1. Start "figure_visualizer": it opens the figure window (a Chrome window
+#     on its Meshcat page). Work in that window: its Scene checkboxes stay as
+#     you set them, and captures show its view. Other browser tabs on the same
+#     page work, but the visualizer may re-show what you hide there.
+#  2. Run "start_c3_experiment" (vision LLM), "start_c3_experiment_text_llm"
+#     or "start_pd_experiment".
+#  3. Freeze with the Meshcat GUI's "freeze / resume experiment" button (or
+#     key F, or the "freeze" script below).
+#  4. Uncheck what you don't want in the Scene panel, set "object alpha"
+#     (and "goal alpha"), aim the camera, then "capture figure" (key C). PNGs
+#     go to ~/figures/block_ramp/ (--figure_dir), without the grid or axes, at
+#     --figure_width x --figure_height ("white background" for a white one).
+#  5. Resume (same button) and repeat.
+
+group "simulations" {
+    cmd "franka_sim" {
+        exec = "bazel-bin/examples/sampling_c3/franka_sim --demo_name=block_ramp";
+        host = "localhost";
+    }
+}
+
+group "operator" {
+    cmd "figure_visualizer" {
+        exec = "bazel-bin/examples/sampling_c3/franka_visualizer --is_simulation=true --demo_name=block_ramp --figure_mode --figure_width=1920 --figure_height=1080 --figure_freeze_procs=sampling_c3/franka_sim,sampling_c3/franka_osc_controller,sampling_c3/franka_LLM_c3_controller,sampling_c3/franka_LLM_pd_controller,systems/llm/query_LLM.py,sampling_c3/query_LLM_vision.py,systems/llm/query_LLM_pd.py";
+        host = "localhost";
+    }
+    cmd "query_LLM" {
+        exec = "python3 systems/llm/query_LLM.py --demo-name=block_ramp --prompt-type=block_ramp";
+        host = "localhost";
+    }
+    cmd "query_LLM_vision" {
+        exec = "python3 examples/sampling_c3/query_LLM_vision.py --demo-name=block_ramp --prompt-type=block_ramp";
+        host = "localhost";
+    }
+    cmd "query_LLM_pd" {
+        exec = "python3 systems/llm/query_LLM_pd.py --demo-name=block_ramp --prompt-type=block_ramp";
+        host = "localhost";
+    }
+    cmd "freeze_experiment" {
+        exec = "python3 systems/visualization/freeze_experiment.py freeze sampling_c3/franka_sim sampling_c3/franka_osc_controller sampling_c3/franka_LLM_c3_controller sampling_c3/franka_LLM_pd_controller systems/llm/query_LLM.py sampling_c3/query_LLM_vision.py systems/llm/query_LLM_pd.py";
+        host = "localhost";
+    }
+    cmd "resume_experiment" {
+        exec = "python3 systems/visualization/freeze_experiment.py resume sampling_c3/franka_sim sampling_c3/franka_osc_controller sampling_c3/franka_LLM_c3_controller sampling_c3/franka_LLM_pd_controller systems/llm/query_LLM.py sampling_c3/query_LLM_vision.py systems/llm/query_LLM_pd.py";
+        host = "localhost";
+    }
+}
+
+group "controllers" {
+    cmd "franka_osc" {
+        exec = "bazel-bin/examples/sampling_c3/franka_osc_controller --is_simulation=true --demo_name=block_ramp";
+        host = "localhost";
+    }
+    cmd "franka_osc_pd" {
+        exec = "bazel-bin/examples/sampling_c3/franka_osc_controller --is_simulation=true --demo_name=block_ramp --force_tracking=false";
+        host = "localhost";
+    }
+    cmd "LLM_c3" {
+        exec = "bazel-bin/examples/sampling_c3/franka_LLM_c3_controller --is_simulation=true --demo_name=block_ramp";
+        host = "localhost";
+    }
+    cmd "LLM_pd" {
+        exec = "bazel-bin/examples/sampling_c3/franka_LLM_pd_controller --is_simulation=true --demo_name=block_ramp";
+        host = "localhost";
+    }
+}
+
+group "debug" {
+    cmd "lcm-spy" {
+        exec = "bazel-bin/lcmtypes/dair-lcm-spy";
+        host = "localhost";
+    }
+}
+
+script "freeze" {
+    restart cmd "freeze_experiment";
+}
+
+script "resume" {
+    restart cmd "resume_experiment";
+}
+
+# Each start/end script resumes first: a frozen process cannot act on
+# procman's stop signal until it is continued.
+script "start_c3_experiment" {
+    restart cmd "resume_experiment";
+    wait ms 200;
+    stop cmd "query_LLM";
+    stop cmd "query_LLM_vision";
+    stop cmd "query_LLM_pd";
+    stop cmd "LLM_pd";
+    stop cmd "franka_osc_pd";
+    wait ms 1000;
+    restart cmd "franka_sim";
+    restart cmd "franka_osc";
+    wait ms 50;
+    restart cmd "LLM_c3";
+    restart cmd "query_LLM_vision";
+}
+
+script "start_c3_experiment_text_llm" {
+    restart cmd "resume_experiment";
+    wait ms 200;
+    stop cmd "query_LLM";
+    stop cmd "query_LLM_vision";
+    stop cmd "query_LLM_pd";
+    stop cmd "LLM_pd";
+    stop cmd "franka_osc_pd";
+    wait ms 1000;
+    restart cmd "franka_sim";
+    restart cmd "franka_osc";
+    wait ms 50;
+    restart cmd "LLM_c3";
+    restart cmd "query_LLM";
+}
+
+script "start_pd_experiment" {
+    restart cmd "resume_experiment";
+    wait ms 200;
+    stop cmd "query_LLM";
+    stop cmd "query_LLM_vision";
+    stop cmd "query_LLM_pd";
+    stop cmd "LLM_c3";
+    stop cmd "franka_osc";
+    wait ms 1000;
+    restart cmd "franka_sim";
+    restart cmd "franka_osc_pd";
+    wait ms 50;
+    restart cmd "LLM_pd";
+    restart cmd "query_LLM_pd";
+}
+
+script "end_experiment" {
+    restart cmd "resume_experiment";
+    wait ms 200;
+    stop cmd "query_LLM";
+    stop cmd "query_LLM_vision";
+    stop cmd "query_LLM_pd";
+    stop cmd "LLM_c3";
+    stop cmd "LLM_pd";
+    stop cmd "franka_osc";
+    stop cmd "franka_osc_pd";
+    stop cmd "franka_sim";
+}

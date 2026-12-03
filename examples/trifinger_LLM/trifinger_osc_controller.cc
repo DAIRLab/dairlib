@@ -157,14 +157,22 @@ VectorXd Control::Compute(const VectorXd& q, const VectorXd& v, double time) {
           context_.get(), -force.segment<3>(3 * i), Vector3d::Zero(), time);
   const double h = g.workspace_horizon;
   // Keep articulated joint stops and velocities in the OSC's feasible set.
+  // The knee (middle-to-lower joint, closest to the tip) also stays at or
+  // below kElbowOutKneeLimit, so a fingertip target beyond reach cannot
+  // straighten the finger and flip its elbow toward the workspace center.
+  VectorXd upper = model.plant.GetPositionUpperLimits();
+  for (const auto* suffix : {"0", "120", "240"}) {
+    const int knee =
+        model.plant.GetJointByName(std::string("finger_middle_to_lower_joint_") + suffix)
+            .position_start();
+    upper[knee] = std::min(upper[knee], kElbowOutKneeLimit);
+  }
   VectorXd lb = VectorXd::Constant(9, -100), ub = -lb;
   for (int j = 0; j < 9; ++j) {
     lb[j] = std::max(
         lb[j], 2 * (model.plant.GetPositionLowerLimits()[j] - q[j] - h * v[j]) /
                    (h * h));
-    ub[j] = std::min(
-        ub[j], 2 * (model.plant.GetPositionUpperLimits()[j] - q[j] - h * v[j]) /
-                   (h * h));
+    ub[j] = std::min(ub[j], 2 * (upper[j] - q[j] - h * v[j]) / (h * h));
     if (lb[j] > ub[j]) lb[j] = ub[j] = std::clamp(-10 * v[j], -100., 100.);
   }
   acceleration_->UpdateLowerBound(lb);

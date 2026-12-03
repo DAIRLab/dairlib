@@ -4,7 +4,7 @@ package(default_visibility = ["//visibility:public"])
 
 filegroup(
     name = "assets",
-    srcs = glob(["urdf/**", "parameters/**", "yaw_180/parameters/**", "pivot/parameters/**",
+    srcs = glob(["**/*.pmd", "urdf/**", "parameters/**", "yaw_180/parameters/**", "pivot/parameters/**",
                  "jack/parameters/**", "anything/parameters/**", "anything/urdf/**",
                  "yaw_180/model_prompt*.txt", "pivot/model_prompt*.txt",
                  "jack/model_prompt*.txt", "anything/model_prompt*.txt"]),
@@ -13,8 +13,8 @@ filegroup(
 
 cc_library(
     name = "trifinger_utils",
-    srcs = ["trifinger_utils.cc"],
-    hdrs = ["trifinger_utils.h"],
+    srcs = ["trifinger_utils.cc", "trifinger_sampling.cc"],
+    hdrs = ["trifinger_utils.h", "trifinger_sampling.h"],
     data = [":assets"],
     deps = [
         "//examples/sampling_c3/parameter_headers:sampling_c3_controller_params",
@@ -30,6 +30,7 @@ cc_library(
         "@drake//:drake_shared_library",
         "//examples/sampling_c3/parameter_headers:franka_sim_params",
         "//examples/sampling_c3:goal_generator",
+        "@c3//core:traj_eval",
     ],
 )
 
@@ -38,6 +39,7 @@ cc_library(
     srcs = ["trifinger_LLM_c3_controller.cc"],
     local_defines = ["DAIRLIB_TRIFINGER_NO_MAIN"],
     deps = [
+        "//systems/primitives:object_pose_noise",
         ":trifinger_utils",
         "//systems:robot_lcm_systems",
         "//systems/framework:lcm_driven_loop",
@@ -73,6 +75,7 @@ cc_binary(
     name = "trifinger_LLM_c3_controller",
     srcs = ["trifinger_LLM_c3_controller.cc"],
     deps = [
+        "//systems/primitives:object_pose_noise",
         ":trifinger_utils",
         "//systems:robot_lcm_systems",
         "//systems/framework:lcm_driven_loop",
@@ -118,6 +121,11 @@ cc_binary(
     name = "trifinger_visualizer",
     srcs = ["trifinger_visualizer.cc"],
     deps = [
+        "//systems/visualization:goal_object_ghost",
+        "//systems/visualization:meshcat_figure_controls",
+        "//systems/primitives:object_pose_noise",
+        "//systems/visualization:noisy_object_state_visualizer",
+        "//systems/visualization:object_state_triad",
         ":trifinger_utils",
         "//systems:robot_lcm_systems",
         "//systems/framework:lcm_driven_loop",
@@ -171,6 +179,7 @@ cc_test(
     srcs = ["test/trifinger_test.cc"],
     deps = [
         ":trifinger_utils",
+        "//examples/sampling_c3:goal_generator",
         "//systems:robot_lcm_systems",
         "//systems/framework:lcm_driven_loop",
         "//systems/primitives",
@@ -188,7 +197,7 @@ cc_test(
 
 py_library(
     name = "query_support",
-    srcs = ["model.py", "query_LLM.py", "query_LLM_pd.py"],
+    srcs = ["model.py", "prompt_geometry.py", "query_LLM.py", "query_LLM_pd.py"],
     data = [
         ":assets",
         "//systems/llm:query_LLM.py",
@@ -274,4 +283,42 @@ cc_binary(
         "@drake//:drake_shared_library",
         "@gflags",
     ],
+)
+
+# Offline OSC + simulator push test for the jack (manual; no LCM).
+cc_binary(
+    name = "push_diagnosis",
+    srcs = ["test/push_diagnosis.cc"],
+    tags = ["manual"],
+    deps = [
+        ":osc_controller_support",
+        ":c3_controller_support",
+        ":trifinger_utils",
+        "//lcm:lcm_trajectory_saver",
+        "@drake//:drake_shared_library",
+        "@gflags",
+    ],
+)
+
+# Offline closed-loop C3 + OSC + simulator jack run (manual; no network LCM).
+cc_binary(
+    name = "c3_push_loop",
+    srcs = ["test/c3_push_loop.cc"],
+    tags = ["manual"],
+    deps = [
+        "//systems/primitives:object_pose_noise",
+        ":osc_controller_support",
+        ":c3_controller_support",
+        ":trifinger_utils",
+        "//lcm:lcm_trajectory_saver",
+        "@drake//:drake_shared_library",
+        "@gflags",
+    ],
+)
+
+py_test(
+    name = "prompt_geometry_test",
+    srcs = ["test/prompt_geometry_test.py"],
+    main = "test/prompt_geometry_test.py",
+    deps = [":query_support"],
 )

@@ -1,10 +1,13 @@
 #include "examples/trifinger_LLM/trifinger_utils.h"
 
 #include <algorithm>
+#include <cmath>
 #include <iostream>
 #include <limits>
+#include <queue>
 #include <random>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 
 #include "examples/sampling_c3/goal_generator.h"
@@ -223,6 +226,39 @@ Settings::Settings(const std::string& path, const std::string& task_name)
           std::vector<int>({task.tip_contacts, task.tip_contacts,
                             task.tip_contacts, task.ground_contacts}));
 }
+void OverrideFinalGoal(Settings* settings, double height, bool initial_orientation) {
+  DRAKE_THROW_UNLESS(std::isfinite(height));
+  if (height >= 0) {
+    DRAKE_THROW_UNLESS(settings->task_name == "jack");
+    settings->final[15] = height;
+    // An airborne goal must not be declared reached by XY alone.
+    settings->controller.goal_params.only_use_xy_position = false;
+  }
+  if (initial_orientation) {
+    DRAKE_THROW_UNLESS(settings->task_name == "jack");
+    settings->final.segment<4>(9) = settings->sim.q_init_objects.at(0).head<4>().normalized();
+    settings->final_orientation_index = 0;
+  }
+  if (height >= 0 || initial_orientation)
+    std::cout << "Overridden final goal: WXYZ [" << settings->final.segment<4>(9).transpose()
+              << "], XYZ [" << settings->final.segment<3>(13).transpose() << "]" << std::endl;
+}
+
+void OverrideFinalGoalXY(Settings* settings, const std::string& xy) {
+  if (xy.empty()) return;
+  double x, y;
+  char comma;
+  std::istringstream stream(xy);
+  if (!(stream >> x >> comma >> y) || comma != ',' || !std::isfinite(x) ||
+      !std::isfinite(y))
+    throw std::runtime_error("--goal_xy: expected \"x,y\" in meters, got \"" +
+                             xy + "\"");
+  settings->final[13] = x;
+  settings->final[14] = y;
+  std::cout << "Overridden final goal XY: [" << x << ", " << y << "]"
+            << std::endl;
+}
+
 void RandomizeFinalGoal(Settings* settings, unsigned seed) {
   const auto& goal = settings->controller.goal_params;
   if (goal.goal_mode != GoalMode::kRandom) return;
@@ -232,6 +268,7 @@ void RandomizeFinalGoal(Settings* settings, unsigned seed) {
   };
   std::vector<Eigen::Quaterniond> nominals = kNominalOrientationsJack;
   std::vector<double> heights(nominals.size(), goal.resting_object_heights.at(0));
+  std::vector<int> goal_indices;
   if (settings->task_name == "anything") {
     const auto poses = Load<StablePoses>(TaskRoot(settings->task_name) +
                                          "parameters/stable_poses.yaml");
@@ -241,13 +278,35 @@ void RandomizeFinalGoal(Settings* settings, unsigned seed) {
     for (const auto& q : poses.orientations)
       nominals.push_back(Eigen::Quaterniond(q[0], q[1], q[2], q[3]).normalized());
     heights = poses.heights;
+    goal_indices = poses.goal_pose_indices.value_or(std::vector<int>{});
+    DRAKE_THROW_UNLESS(!poses.goal_pose_indices || !goal_indices.empty());
   }
-  settings->final_orientation_index =
-      std::uniform_int_distribution<int>(0, nominals.size() - 1)(rng);
-  Eigen::Quaterniond nominal = nominals.at(settings->final_orientation_index);
+  if (goal_indices.empty())
+    for (int i = 0; i < nominals.size(); ++i) goal_indices.push_back(i);
+  for (int index : goal_indices)
+    DRAKE_THROW_UNLESS(index >= 0 && index < nominals.size());
   const VectorXd& start = settings->sim.q_init_objects.at(0);
   const Eigen::Quaterniond initial =
       Eigen::Quaterniond(start[0], start[1], start[2], start[3]).normalized();
+  const auto& object = settings->controller.base_names.at(0);
+  if (settings->task_name == "jack" ||
+      (settings->task_name == "anything" &&
+       (object == "rubber_duck" || object == "bunny" || object == "binoculars"))) {
+    // World yaw leaves row 2 of the body rotation unchanged. Exclude the
+    // initial support, allowing the same 0.1-rad tilt tolerance as drop tests.
+    const auto initial_up = initial.toRotationMatrix().row(2).eval();
+    goal_indices.erase(std::remove_if(goal_indices.begin(), goal_indices.end(),
+        [&](int i) {
+          const auto up = nominals.at(i).toRotationMatrix().row(2).eval();
+          const bool side_only = object == "rubber_duck" || object == "bunny";
+          return (up - initial_up).norm() < 2 * std::sin(.1 / 2) ||
+                 (side_only && std::abs(up[1]) <= .8);
+        }), goal_indices.end());
+    DRAKE_THROW_UNLESS(!goal_indices.empty());
+  }
+  settings->final_orientation_index = goal_indices.at(
+      std::uniform_int_distribution<int>(0, goal_indices.size() - 1)(rng));
+  Eigen::Quaterniond nominal = nominals.at(settings->final_orientation_index);
   // As the goal generator does for a repeated nominal orientation, a goal on
   // the initial support arms is yawed at least 90 degrees from the start.
   double min_yaw = 0, max_yaw = 2 * M_PI;
@@ -270,6 +329,299 @@ void RandomizeFinalGoal(Settings* settings, unsigned seed) {
   std::cout << "Random final goal (seed " << seed << "): WXYZ ["
             << settings->final.segment<4>(9).transpose() << "], XYZ ["
             << settings->final.segment<3>(13).transpose() << "]" << std::endl;
+}
+Vector3d FingerShoulder(int finger) {
+  DRAKE_THROW_UNLESS(finger >= 0 && finger < 3);
+  // Finger 0's shoulder is 0.04 m from the center along +y; fingers 1 and 2
+  // are rotated by -120 and -240 degrees about z.
+  const double angle = M_PI / 2 - finger * 2 * M_PI / 3;
+  return Vector3d(.04 * std::cos(angle), .04 * std::sin(angle), .29);
+}
+double ElbowOutReach() { return .32 * std::cos(kElbowOutKneeLimit / 2); }
+Vector3d ElbowOutKnee(int finger, const Vector3d& tip) {
+  const Vector3d shoulder = FingerShoulder(finger);
+  // The base joint rotates about the shoulder's radial direction.
+  const double angle = M_PI / 2 - finger * 2 * M_PI / 3;
+  const Vector3d radial(std::cos(angle), std::sin(angle), 0);
+  const Vector3d reach = tip - shoulder;
+  const double length = reach.norm();
+  DRAKE_THROW_UNLESS(length > 1e-9);
+  const Vector3d along = reach / length;
+  Vector3d outward = radial - radial.dot(along) * along;
+  // Degenerate only for a tip straight out at shoulder height.
+  if (outward.norm() < 1e-9) outward = Vector3d::UnitZ();
+  const double height = std::sqrt(std::max(0., .16 * .16 - length * length / 4));
+  return shoulder + reach / 2 + height * outward.normalized();
+}
+namespace {
+// urdf/trifinger.urdf's lower link mesh, as Drake's convex hull, about the
+// knee-to-tip axis (s = 0 at the knee, 1 at the tip): 18.4 mm from 13 mm above
+// the knee, tapering linearly to 10.5 mm at the tip. Capsule i spans
+// [kStalkBreaks[i], kStalkBreaks[i + 1]] with the largest hull radius on it.
+constexpr std::array<double, 5> kStalkBreaks{-.013 / .16, .4, .7, .88, 1};
+constexpr std::array<double, 4> kStalkRadii{.0184, .015, .0123, .0107};
+constexpr double kStalkStep = .002;  // m of tip travel between stalk checks
+
+double SegmentDistance(const Vector3d& p1, const Vector3d& q1,
+                       const Vector3d& p2, const Vector3d& q2) {
+  const Vector3d d1 = q1 - p1, d2 = q2 - p2, r = p1 - p2;
+  const double a = d1.squaredNorm(), e = d2.squaredNorm(), f = d2.dot(r);
+  constexpr double kEpsilon = 1e-14;
+  double s = 0, t = 0;
+  if (a <= kEpsilon && e <= kEpsilon) return r.norm();
+  if (a <= kEpsilon) {
+    t = std::clamp(f / e, 0., 1.);
+  } else {
+    const double c = d1.dot(r);
+    if (e <= kEpsilon) {
+      s = std::clamp(-c / a, 0., 1.);
+    } else {
+      const double b = d1.dot(d2), denominator = a * e - b * b;
+      s = denominator > 0 ? std::clamp((b * f - c * e) / denominator, 0., 1.)
+                          : 0.;
+      t = (b * s + f) / e;
+      if (t < 0) {
+        t = 0;
+        s = std::clamp(-c / a, 0., 1.);
+      } else if (t > 1) {
+        t = 1;
+        s = std::clamp((b - c) / a, 0., 1.);
+      }
+    }
+  }
+  return (p1 + s * d1 - p2 - t * d2).norm();
+}
+
+struct StalkPose {
+  std::array<Vector3d, 5> points;  // at kStalkBreaks
+  Vector3d lower, upper;           // bounding box
+};
+StalkPose MakeStalk(int finger, const Vector3d& tip) {
+  const Vector3d knee = ElbowOutKnee(finger, tip);
+  StalkPose stalk;
+  for (int k = 0; k < 5; ++k)
+    stalk.points[k] = knee + kStalkBreaks[k] * (tip - knee);
+  stalk.lower = stalk.points[0].cwiseMin(stalk.points[4]).array() - kStalkRadii[0];
+  stalk.upper = stalk.points[0].cwiseMax(stalk.points[4]).array() + kStalkRadii[0];
+  return stalk;
+}
+bool BoxesOverlap(const Vector3d& lower_a, const Vector3d& upper_a,
+                  const Vector3d& lower_b, const Vector3d& upper_b) {
+  return (lower_a.array() <= upper_b.array()).all() &&
+         (lower_b.array() <= upper_a.array()).all();
+}
+// Exact for the capsule model when `floor` is -infinity; otherwise any value
+// at or above `floor` means at least that much clearance.
+double Clearance(const StalkPose& a, const StalkPose& b,
+                 double floor = -std::numeric_limits<double>::infinity()) {
+  const double axis =
+      SegmentDistance(a.points[0], a.points[4], b.points[0], b.points[4]) -
+      2 * kStalkRadii[0];
+  if (axis >= floor && floor > -std::numeric_limits<double>::infinity())
+    return axis;
+  double clearance = std::numeric_limits<double>::infinity();
+  for (int u = 0; u < 4; ++u)
+    for (int v = 0; v < 4; ++v)
+      clearance = std::min(
+          clearance, SegmentDistance(a.points[u], a.points[u + 1], b.points[v],
+                                     b.points[v + 1]) -
+                         kStalkRadii[u] - kStalkRadii[v]);
+  return clearance;
+}
+}  // namespace
+double StalkClearance(int finger_a, const Vector3d& tip_a, int finger_b,
+                      const Vector3d& tip_b) {
+  return Clearance(MakeStalk(finger_a, tip_a), MakeStalk(finger_b, tip_b));
+}
+namespace {
+// Largest s >= 0 with |point + s * direction - shoulder| <= reach (unit XY
+// direction); 0 when the point itself is out of reach.
+double OffsetWithinReach(const Vector3d& point, const Eigen::Vector2d& direction,
+                         const Vector3d& shoulder, double reach) {
+  const Vector3d r = point - shoulder;
+  const double b = direction.dot(r.head<2>());
+  const double c = r.squaredNorm() - reach * reach;
+  if (c > 0) return 0;
+  return -b + std::sqrt(b * b - c);
+}
+}  // namespace
+RepositionPath MakeRepositionPath(const Settings& settings, const VectorXd& x,
+                                  const VectorXd& sample) {
+  RepositionPath path{x.head(9), x.head(9), sample, sample};
+  const Eigen::Vector2d object = x.segment<2>(13);
+  for (int finger = 0; finger < 3; ++finger) {
+    const int i = 3 * finger;
+    const Eigen::Vector2d start = x.segment<2>(i);
+    const Eigen::Vector2d segment = sample.segment<2>(i) - start;
+    Eigen::Vector2d direction;
+    if (segment.norm() > 1e-9) {
+      // Translate the segment away from the object. Use the left side when
+      // the object lies exactly on the segment's line.
+      direction = Eigen::Vector2d(-segment.y(), segment.x()).normalized();
+      if (direction.dot(object - start) > 0) direction = -direction;
+    } else {
+      direction = start - object;
+      if (direction.norm() < 1e-9)
+        direction = settings.initial_tips.segment<2>(i);
+      direction.normalize();
+    }
+    // Keep both corners where the finger can reach with its elbow out.
+    const Vector3d shoulder = FingerShoulder(finger);
+    const double distance = std::min(
+        {settings.reposition.outward_distance,
+         OffsetWithinReach(x.segment<3>(i), direction, shoulder, ElbowOutReach()),
+         OffsetWithinReach(sample.segment<3>(i), direction, shoulder,
+                           ElbowOutReach())});
+    const Eigen::Vector2d offset = distance * direction;
+    path[1].segment<2>(i) += offset;
+    path[2].segment<2>(i) += offset;
+  }
+  return path;
+}
+
+namespace {
+// Closest distance over independent progress along the two segments. A
+// waiting finger is represented by a zero-length segment.
+bool SweepsClear(const Vector3d& a, const Vector3d& b,
+                 const Vector3d& c, const Vector3d& d) {
+  constexpr double kSeparationSquared = .02 * .02;
+  const auto distance_squared = [](const Vector3d& p, const Vector3d& start,
+                                   const Vector3d& end) {
+    const Vector3d delta = end - start;
+    const double t = delta.squaredNorm() > 0
+        ? std::clamp((p - start).dot(delta) / delta.squaredNorm(), 0., 1.)
+        : 0.;
+    return (p - start - t * delta).squaredNorm();
+  };
+  if (std::min({distance_squared(a, c, d), distance_squared(b, c, d),
+                distance_squared(c, a, b), distance_squared(d, a, b)}) <
+      kSeparationSquared)
+    return false;
+  const Vector3d u = b - a, v = d - c;
+  const Vector3d normal = u.cross(v);
+  const double denominator = normal.squaredNorm();
+  if (denominator == 0) return true;
+  const double t = (c - a).cross(v).dot(normal) / denominator;
+  const double w = (c - a).cross(u).dot(normal) / denominator;
+  return t < 0 || t > 1 || w < 0 || w > 1 ||
+         (a + t * u - c - w * v).squaredNorm() >= kSeparationSquared;
+}
+
+// A finger's stalks within one batch: waiting at corner c (0..3) or sweeping
+// leg l (from corner l to l + 1), sampled at most kStalkStep of tip travel apart.
+struct StalkSweep {
+  std::vector<StalkPose> stalks;
+  Vector3d lower, upper;
+};
+StalkSweep MakeStalkSweep(int finger, const Vector3d& from, const Vector3d& to) {
+  StalkSweep sweep;
+  const int steps = static_cast<int>(std::ceil((to - from).norm() / kStalkStep));
+  for (int step = 0; step <= steps; ++step)
+    sweep.stalks.push_back(MakeStalk(
+        finger, steps ? from + (static_cast<double>(step) / steps) * (to - from)
+                      : from));
+  sweep.lower = sweep.stalks[0].lower;
+  sweep.upper = sweep.stalks[0].upper;
+  for (const auto& stalk : sweep.stalks) {
+    sweep.lower = sweep.lower.cwiseMin(stalk.lower);
+    sweep.upper = sweep.upper.cwiseMax(stalk.upper);
+  }
+  return sweep;
+}
+// Whether every pair of stalks across two sweeps keeps at least `floor`.
+bool StalkSweepsClear(const StalkSweep& a, const StalkSweep& b, double floor) {
+  if (!BoxesOverlap(a.lower, a.upper, b.lower, b.upper)) return true;
+  for (const auto& p : a.stalks) {
+    if (!BoxesOverlap(p.lower, p.upper, b.lower, b.upper)) continue;
+    for (const auto& q : b.stalks)
+      if (BoxesOverlap(p.lower, p.upper, q.lower, q.upper) &&
+          Clearance(p, q, floor) < floor)
+        return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+// Each base-four digit is a finger's progress: start, two corners, sample.
+// Find the fewest batches of safe moves, trying larger batches first.
+std::vector<std::array<int, 3>> ScheduleReposition(
+    const RepositionPath& path) {
+  // Sweep k < 4 waits at corner k; sweep 4 + l moves along leg l.
+  std::array<std::array<StalkSweep, 7>, 3> sweeps;
+  for (int i = 0; i < 3; ++i)
+    for (int k = 0; k < 7; ++k)
+      sweeps[i][k] = k < 4
+          ? MakeStalkSweep(i, path[k].segment<3>(3 * i),
+                           path[k].segment<3>(3 * i))
+          : MakeStalkSweep(i, path[k - 4].segment<3>(3 * i),
+                           path[k - 3].segment<3>(3 * i));
+  // A pair already overlapping at the start may separate but not overlap more.
+  std::array<std::array<double, 3>, 3> floor{};
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < i; ++j)
+      floor[i][j] = std::min(
+          0., Clearance(sweeps[i][0].stalks[0], sweeps[j][0].stalks[0]) - 1e-9);
+  // Memoized per finger pair and sweep pair: -1 unknown, 0 blocked, 1 clear.
+  std::array<std::array<std::array<int, 49>, 3>, 3> stalks_clear;
+  for (auto& row : stalks_clear)
+    for (auto& entry : row) entry.fill(-1);
+  const auto sweep_index = [](int from, int to) {
+    return from == to ? from : 4 + from;
+  };
+  constexpr int kDone = 63;
+  constexpr std::array<int, 3> stride{1, 4, 16};
+  const auto decode = [](int id) {
+    return std::array<int, 3>{id % 4, (id / 4) % 4, id / 16};
+  };
+  std::array<int, 64> parent;
+  parent.fill(-1);
+  parent[0] = 0;
+  std::queue<int> pending;
+  pending.push(0);
+  while (!pending.empty() && parent[kDone] == -1) {
+    const int id = pending.front();
+    pending.pop();
+    const auto from = decode(id);
+    for (int mask : {7, 3, 5, 6, 1, 2, 4}) {
+      auto to = from;
+      int next = id;
+      for (int i = 0; i < 3; ++i) {
+        if (mask & (1 << i)) {
+          ++to[i];
+          next += stride[i];
+        }
+      }
+      if (*std::max_element(to.begin(), to.end()) > 3 || parent[next] != -1)
+        continue;
+      bool clear = true;
+      for (int i = 0; i < 3 && clear; ++i) {
+        for (int j = 0; j < i && clear; ++j) {
+          clear = SweepsClear(path[from[i]].segment<3>(3 * i),
+                              path[to[i]].segment<3>(3 * i),
+                              path[from[j]].segment<3>(3 * j),
+                              path[to[j]].segment<3>(3 * j));
+          if (!clear) break;
+          const int a = sweep_index(from[i], to[i]);
+          const int b = sweep_index(from[j], to[j]);
+          int& known = stalks_clear[i][j][7 * a + b];
+          if (known < 0)
+            known = StalkSweepsClear(sweeps[i][a], sweeps[j][b], floor[i][j]);
+          clear = known;
+        }
+      }
+      if (clear) {
+        parent[next] = id;
+        pending.push(next);
+      }
+    }
+  }
+  if (parent[kDone] == -1) return {};
+  std::vector<std::array<int, 3>> schedule;
+  for (int id = kDone; id != 0; id = parent[id])
+    schedule.push_back(decode(id));
+  std::reverse(schedule.begin(), schedule.end());
+  return schedule;
 }
 double JackClearance(const Eigen::Matrix<double, 7, 1>& pose,
                      const Vector3d& tip) {

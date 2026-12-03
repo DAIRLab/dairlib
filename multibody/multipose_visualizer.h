@@ -50,12 +50,17 @@ class MultiposeVisualizer {
   /// @param pose_trace_name Name of the pose trace to use in meshcat
   /// @param rgb the RGB color to use for all bodies.  If not provided, the
   /// color will default to what is defined in the model file.
+  /// @param meshcat_prefix Optional isolated Meshcat subtree for this overlay.
+  /// @param weld_pose The pose of weld_frame_to_world in the world.
   MultiposeVisualizer(
       std::string model_file, int num_poses, const Eigen::VectorXd& alpha_scale,
       std::string weld_frame_to_world = "",
       std::shared_ptr<drake::geometry::Meshcat> meshcat = nullptr,
       const std::string& pose_trace_name = "",
-      const Eigen::VectorXd& rgb = Eigen::VectorXd());
+      const Eigen::VectorXd& rgb = Eigen::VectorXd(),
+      const std::string& meshcat_prefix = "",
+      const drake::math::RigidTransform<double>& weld_pose =
+          drake::math::RigidTransform<double>());
 
   /// Draws the poses in the given (num_positions x num_poses) matrix
   /// Note: the matrix can have extra rows (e.g. velocities), which will be

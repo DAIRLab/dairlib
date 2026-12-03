@@ -1,0 +1,31 @@
+{
+  "description": "Shelf yaw grasp (fit_shelf_grasp.py, variant mcp): cube on the middle/ring first links and the palm; fingertips 11 mm off the faces (thumb -y, index +y, pinky -x, others +y)",
+  "joint_positions": [
+    -0.02665111677330272,
+    0.1389646712260167,
+    1.3773987901002571,
+    1.47,
+    -0.3150473228872395,
+    0.598,
+    1.9175958839563476,
+    -0.947,
+    0.1,
+    0.4364785107801089,
+    -0.947,
+    -0.947,
+    -0.1,
+    0.13953729326209258,
+    1.326482955353284,
+    1.3866050119902318,
+    0.24176368310588908,
+    0.598,
+    1.9939999999999998,
+    1.0526199022291058
+  ],
+  "cube_center": [
+    0.002,
+    0.1,
+    0.047
+  ],
+  "cube_yaw_degrees": 45.0
+}

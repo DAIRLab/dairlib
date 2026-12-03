@@ -72,47 +72,37 @@ def diagonal(values, size, name):
 
 def load_osc_parameters():
     gains = load_parameters("osc_params_file")
-    # Every field in OSCGains and SamplingC3OSCParams is explicit in the YAML.
-    shared = {
-        "controller_frequency", "w_input", "w_input_reg", "w_accel", "w_lambda",
-        "w_soft_constraint", "impact_threshold", "impact_tau", "mu", "W_accel",
-        "W_input_reg", "W_lambda_c_reg", "W_lambda_h_reg", "neutral_position",
-        "teleop_neutral_position", "x_scale", "y_scale", "z_scale",
-        "end_effector_acceleration", "track_end_effector_orientation",
-        "cancel_gravity_compensation", "enforce_acceleration_constraints", "publish_debug_info",
-        "w_elbow", "elbow_kp", "elbow_kd", "EndEffectorW", "EndEffectorKp", "EndEffectorKd",
-        "EndEffectorRotW", "EndEffectorRotKp", "EndEffectorRotKd", "LambdaEndEffectorW",
+    # Exactly the fields some Wuji controller or query reads (OscParams in
+    # wuji_utils.h, plus the LLM queries' Python-only keys).
+    vectors = {"JointSpaceKp", "JointSpaceKd", "W_posture", "W_reposition", "joint_pd_kp", "joint_pd_kd"}
+    positive = {
+        "controller_frequency", "joint_acceleration", "joint_velocity", "joint_limit_horizon",
+        "reposition_joint_speed", "flatten_tolerance", "settled_joint_velocity", "max_plan_age",
+        "end_effector_acceleration",
     }
-    extra = {
-        "JointSpaceKp", "JointSpaceKd", "W_posture", "W_reposition", "joint_acceleration",
-        "joint_velocity", "joint_limit_horizon", "reposition_joint_speed",
-        "flatten_tolerance", "settled_joint_velocity", "non_tip_clearance",
-        "force_tracking", "max_plan_age", "W_joint_torque", "cartesian_proposal_speed", "contact_torque_compensation",
-    }
-    missing, unknown = (shared | extra) - gains.keys(), gains.keys() - (shared | extra)
+    nonnegative = {"joint_pd_damping_limit", "joint_pd_reference_speed", "w_elbow", "elbow_kp", "elbow_kd"}
+    other = {"publish_debug_info", "force_tracking", "non_tip_clearance", "contact_torque_compensation",
+             "enforce_acceleration_constraints", "EndEffectorW", "EndEffectorKp", "EndEffectorKd",
+             "LambdaEndEffectorW", "W_accel", "W_input_reg", "w_input", "w_input_reg", "w_accel"}
+    expected = vectors | positive | nonnegative | other
+    missing, unknown = expected - gains.keys(), gains.keys() - expected
     if missing or unknown:
         raise ValueError(f"OSC parameters: missing={sorted(missing)}, unknown={sorted(unknown)}")
     if not 0 <= gains["contact_torque_compensation"] < 1:
         raise ValueError("contact_torque_compensation must lie in [0, 1)")
-    # Inapplicable shared features remain explicitly disabled, rather than ignored.
-    disabled = ("w_soft_constraint", "w_lambda", "impact_threshold", "impact_tau",
-                "teleop_neutral_position", "x_scale", "y_scale", "z_scale", "w_elbow",
-                "elbow_kp", "elbow_kd", "track_end_effector_orientation", "cancel_gravity_compensation")
-    if any(gains[name] != 0 for name in disabled) or any(gains[name] for name in (
-            "W_lambda_c_reg", "W_lambda_h_reg", "neutral_position")):
-        raise ValueError("Wuji has no teleop, orientation, elbow, holonomic, or impact task")
-    for name in ("EndEffectorRotW", "EndEffectorRotKp", "EndEffectorRotKd"):
-        if np.any(matrix(gains[name], 3, name)):
-            raise ValueError("Wuji joint tracking does not use Cartesian orientation gains")
     for name in ("EndEffectorW", "EndEffectorKp", "EndEffectorKd", "LambdaEndEffectorW"):
         matrix(gains[name], 3, name)
-    for name in ("W_accel", "W_input_reg", "JointSpaceKp", "JointSpaceKd", "W_posture", "W_reposition", "W_joint_torque"):
+    for name in ("W_accel", "W_input_reg"):
         diagonal(gains[name], 20, name)
-    positive = extra - {"force_tracking", "JointSpaceKp", "JointSpaceKd", "W_posture", "W_reposition", "W_joint_torque", "non_tip_clearance", "contact_torque_compensation"}
-    for name in positive | {"controller_frequency", "end_effector_acceleration", "mu"}:
+    for name in ("w_input", "w_input_reg", "w_accel"):
+        if not np.isfinite(gains[name]) or gains[name] < 0:
+            raise ValueError(f"{name} must be finite and nonnegative")
+    for name in vectors:
+        diagonal(gains[name], 20, name)
+    for name in positive:
         if not np.isfinite(gains[name]) or gains[name] <= 0:
             raise ValueError(f"{name} must be positive and finite")
-    for name in ("w_input", "w_input_reg", "w_accel"):
+    for name in nonnegative:
         if not np.isfinite(gains[name]) or gains[name] < 0:
             raise ValueError(f"{name} must be finite and nonnegative")
     return gains

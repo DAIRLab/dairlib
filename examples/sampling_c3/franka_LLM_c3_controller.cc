@@ -24,6 +24,7 @@
 #include "systems/controllers/LLM_c3_controller.h"
 #include "systems/framework/lcm_driven_loop.h"
 #include "systems/franka_kinematics.h"
+#include "systems/primitives/object_pose_noise.h"
 #include "systems/robot_lcm_systems.h"
 #include "systems/senders/c3_state_sender.h"
 #include "systems/system_utils.h"
@@ -581,6 +582,9 @@ int DoMain(int argc, char* argv[]) {
     // piece; resolve each sphere at most once.
     controller->set_one_contact_per_object_geometry_groups({3});
   }
+  if (is_block_ramp_demo) {
+    controller->set_tilt_footprint(BlockRampTiltFootprint());
+  }
 
   // Systems for publishing the current planned trajectories.
   auto actor_trajectory_sender_curr_plan = builder.AddSystem(
@@ -671,8 +675,22 @@ int DoMain(int argc, char* argv[]) {
   builder.Connect(franka_state_receiver->get_output_port(),
                   reduced_order_model_receiver->get_input_port_franka_state());
   for (int i = 0; i < controller_params.num_objects; i++) {
+    auto* noise = builder.AddSystem(systems::ObjectPoseNoise::FromStd(
+        controller_params.enable_object_pose_noise.value_or(false),
+        controller_params.object_pose_noise_position_std,
+        controller_params.object_pose_noise_orientation_std_deg));
     builder.Connect(object_state_subs.at(i)->get_output_port(),
+                    noise->get_input_port());
+    builder.Connect(noise->get_output_port(),
                     object_state_receivers.at(i)->get_input_port());
+    if (controller_params.enable_object_pose_noise.value_or(false)) {
+      auto* noisy_publisher = builder.AddSystem(
+          LcmPublisherSystem::Make<dairlib::lcmt_object_state>(
+              systems::NoisyObjectStateChannel(
+                  lcm_channel_params.object_state_channels.at(i)),
+              &lcm, TriggerTypeSet({TriggerType::kForced})));
+      builder.Connect(noise->get_output_port(), noisy_publisher->get_input_port());
+    }
   }
 
   std::vector<const drake::systems::InputPort<double>*>

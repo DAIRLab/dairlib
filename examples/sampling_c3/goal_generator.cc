@@ -403,52 +403,43 @@ void SamplingC3GoalGenerator::OnGoalReached(int index) const {
   goal_counter_++;
 }
 
+std::pair<Eigen::Quaterniond, Eigen::Vector3d> InterpolateObjectGoal(
+    const SamplingC3GoalParams& params,
+    const Eigen::Quaterniond& current_orientation,
+    const Eigen::Vector3d& current_position,
+    const Eigen::Quaterniond& final_orientation,
+    const Eigen::Vector3d& final_position, Eigen::Vector3d* last_rotation_axis) {
+  const Eigen::Vector3d displacement = final_position - current_position;
+  const double distance = displacement.norm();
+  const Eigen::Vector3d position =
+      distance <= params.lookahead_step_size
+          ? final_position
+          : (current_position + (params.lookahead_step_size / distance) *
+                                    displacement).eval();
+
+  const Eigen::AngleAxisd difference(final_orientation *
+                                     current_orientation.inverse());
+  double angle = difference.angle();
+  Eigen::Vector3d axis = difference.axis();
+  if (axis.dot(*last_rotation_axis) < 0 && M_PI - angle < params.angle_hysteresis) {
+    angle = 2 * M_PI - angle;
+    axis = -axis;
+  }
+  *last_rotation_axis = axis;
+  return {Eigen::Quaterniond(Eigen::AngleAxisd(
+              std::min(angle, params.lookahead_angle), axis)) * current_orientation,
+          position};
+}
+
 std::pair<Eigen::Quaterniond, Eigen::Vector3d>
 SamplingC3GoalGenerator::GenerateLineTrajectoryWithLookahead(
     const Eigen::Quaterniond& quat_curr_orientation,
     const Eigen::Vector3d& obj_curr_position, int index) const {
-  Eigen::Vector3d target_obj_position = Eigen::Vector3d::Zero(3);
-  Eigen::Quaterniond target_obj_orientation = Eigen::Quaterniond::Identity();
-
-  // First handle position lookahead.
-  Eigen::Vector3d start_point = obj_curr_position;
-  Eigen::Vector3d end_point = target_final_object_positions_.at(index);
-
-  Eigen::Vector3d distance_vector = end_point - start_point;
-  Eigen::Vector3d unit_vector = distance_vector.normalized();
-  double step_size =
-      std::min(goal_params_.lookahead_step_size, distance_vector.norm());
-  target_obj_position = start_point + step_size * unit_vector;
-
-  // Second handle orientation lookahead.
-  Eigen::Quaterniond y_quat_des(target_final_object_orientations_.at(index)[0],
-                                target_final_object_orientations_.at(index)[1],
-                                target_final_object_orientations_.at(index)[2],
-                                target_final_object_orientations_.at(index)[3]);
-  Eigen::AngleAxis<double> angle_axis_diff(y_quat_des *
-                                           quat_curr_orientation.inverse());
-  double angle = angle_axis_diff.angle();
-  Eigen::Vector3d axis = angle_axis_diff.axis();
-
-  // Enforce consistency near 180 degrees.
-  if ((axis.dot(last_rotation_axis_) < 0) &&
-      (M_PI - angle < goal_params_.angle_hysteresis)) {
-    angle = 2 * M_PI - angle;
-    axis = -axis;
-  }
-  last_rotation_axis_ = axis;
-
-  // Enforce the lookahead.
-  angle = std::min(angle, goal_params_.lookahead_angle);
-
-  // Apply the rotation.
-  Eigen::AngleAxis<double> angle_axis_relative(angle, axis);
-  Eigen::Quaterniond quat_relative = Eigen::Quaterniond(angle_axis_relative);
-  Eigen::Quaterniond y_quat_lookahead_quat =
-      quat_relative * quat_curr_orientation;
-  target_obj_orientation = y_quat_lookahead_quat;
-
-  return std::make_pair(target_obj_orientation, target_obj_position);
+  const auto& q = target_final_object_orientations_.at(index);
+  return InterpolateObjectGoal(
+      goal_params_, quat_curr_orientation, obj_curr_position,
+      Eigen::Quaterniond(q[0], q[1], q[2], q[3]),
+      target_final_object_positions_.at(index), &last_rotation_axis_);
 }
 
 }  // namespace systems

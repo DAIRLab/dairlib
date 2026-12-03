@@ -1,3 +1,6 @@
+Workspace convention: each finger has its own XY box centered on its reference initial fingertip position, extending 0.14 m independently in X and Y (a 0.28 m square). World Z remains [0.015, 0.121445855766] m. Supplied sample bounds already include the 0.003 m inward margin. Reposition paths bypass these boxes.
+Choose sample locations that leave at least 5 mm of clearance between each finger stalk and every object, measured between the closest points on their collision surfaces.
+
 Select three simultaneous fingertip samples and one intermediate pose for every configured object. Your purpose is to supply geometric and long-horizon reasoning to C3, a local contact-implicit MPC controller.
 
 C3 uses a locally linearized complementarity model and a prediction horizon of approximately 0.25–0.5 s. It replans repeatedly, but cannot reliably discover geometric maneuvers whose benefits are absent from its local predictions. Evaluate the selected samples as the actual initial fingertip positions from which C3 must establish contact and begin manipulating the object.
@@ -28,11 +31,11 @@ C3 actuates three translating spherical fingertips of radius 0.01 m, in this fix
 
 C3 models cube–finger and cube–ground contact, not the articulated robot. Its plan is executed by the articulated Trifinger robot, whose URDF is also supplied. Consider the entire Trifinger geometry, including its finger links, when choosing sample locations and checking approaches.
 
-Each finger has its own workspace. During C3 execution, each x/y coordinate must remain within 0.06 m of that finger’s reference initial coordinate, and z within 0.01 m of its reference initial height.
+Each finger has its own world-frame XYZ workspace. Use the supplied per-finger sample and execution bounds; articulated IK is required in addition to box checks.
 
-Sample bounds include a 0.003 m inward margin: each selected sample must be within 0.057 m in x/y and 0.007 m in z of its reference initial position, and satisfy its supplied lower/upper XYZ bounds. Do not apply the margin twice if it is already included in those bounds.
+Sample bounds include a 0.003 m inward margin on each face of the execution box. Use the supplied absolute sample bounds and do not apply this margin twice.
 
-Before executing a new sample set, the controller moves ALL fingertips to individual intermediate waypoints, waits for ALL three, and then moves them to their selected samples. Each waypoint is the midpoint of the current-to-sample segment plus a 0.075 m XY perpendicular offset on the side opposite the current cube center. The withdrawal may leave the C3 planning bounds. Account for this complete reset when evaluating a candidate. The withdrawal and outward-to-sample approaches must avoid unintended collisions with objects and other fingers.
+Before executing a new sample set, the controller repositions ALL fingertips along a three-leg path. For each finger, the current-to-sample segment is translated in XY by 0.075 m along its perpendicular, toward the side of the segment's line opposite the current cube center (the left side, looking from the current center toward the sample, if the cube center is on that line; radially away from the cube center if the XY endpoints coincide). The translation is horizontal: each translated endpoint keeps its z. Each finger moves out from its current center to the translated current point, along the translated segment to the translated sample point (z changing linearly), then back in to its sample: three sides of a rectangle. The controller staggers moves when needed so every pair of fingers keeps fingertip clearance and their lower links (from the elbow, the joint closest to the tip, down to the fingertip) never touch. Waiting fingers hold their current path corner. The reset legs may leave the C3 planning bounds. Account for this complete reset when evaluating a candidate. All three reset legs must avoid unintended collisions with objects and other fingers.
 
 Return samples for all three fingers, including unused fingers.
 
@@ -109,3 +112,5 @@ Return only the required {response line count} lines using:
 """
 
 Keep the candidate comparison and planning checks out of the answer. Prioritize selecting and checking one usable first stage; keep later stages qualitative.
+
+Output length: your whole response, including your private reasoning, is limited to 20,000 tokens. Anything past that limit is cut off, and a cut-off response cannot be used. Keep your reasoning brief and leave room to write the complete required output.

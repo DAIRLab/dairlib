@@ -1,0 +1,744 @@
+group "yaw000" {
+    cmd "sim_000" {
+        exec = "examples/wuji/wuji_substep.sh sim 0 user";
+        host = "localhost";
+    }
+    cmd "osc_000" {
+        exec = "examples/wuji/wuji_substep.sh osc 0 user";
+        host = "localhost";
+    }
+    cmd "c3_000" {
+        exec = "examples/wuji/wuji_substep.sh c3 0 user";
+        host = "localhost";
+    }
+}
+group "yaw015" {
+    cmd "sim_015" {
+        exec = "examples/wuji/wuji_substep.sh sim 15 user";
+        host = "localhost";
+    }
+    cmd "osc_015" {
+        exec = "examples/wuji/wuji_substep.sh osc 15 user";
+        host = "localhost";
+    }
+    cmd "c3_015" {
+        exec = "examples/wuji/wuji_substep.sh c3 15 user";
+        host = "localhost";
+    }
+}
+group "yaw030" {
+    cmd "sim_030" {
+        exec = "examples/wuji/wuji_substep.sh sim 30 user";
+        host = "localhost";
+    }
+    cmd "osc_030" {
+        exec = "examples/wuji/wuji_substep.sh osc 30 user";
+        host = "localhost";
+    }
+    cmd "c3_030" {
+        exec = "examples/wuji/wuji_substep.sh c3 30 user";
+        host = "localhost";
+    }
+}
+group "yaw045" {
+    cmd "sim_045" {
+        exec = "examples/wuji/wuji_substep.sh sim 45 user";
+        host = "localhost";
+    }
+    cmd "osc_045" {
+        exec = "examples/wuji/wuji_substep.sh osc 45 user";
+        host = "localhost";
+    }
+    cmd "c3_045" {
+        exec = "examples/wuji/wuji_substep.sh c3 45 user";
+        host = "localhost";
+    }
+}
+group "yaw060" {
+    cmd "sim_060" {
+        exec = "examples/wuji/wuji_substep.sh sim 60 user";
+        host = "localhost";
+    }
+    cmd "osc_060" {
+        exec = "examples/wuji/wuji_substep.sh osc 60 user";
+        host = "localhost";
+    }
+    cmd "c3_060" {
+        exec = "examples/wuji/wuji_substep.sh c3 60 user";
+        host = "localhost";
+    }
+}
+group "yaw075" {
+    cmd "sim_075" {
+        exec = "examples/wuji/wuji_substep.sh sim 75 user";
+        host = "localhost";
+    }
+    cmd "osc_075" {
+        exec = "examples/wuji/wuji_substep.sh osc 75 user";
+        host = "localhost";
+    }
+    cmd "c3_075" {
+        exec = "examples/wuji/wuji_substep.sh c3 75 user";
+        host = "localhost";
+    }
+}
+group "yaw090" {
+    cmd "sim_090" {
+        exec = "examples/wuji/wuji_substep.sh sim 90 user";
+        host = "localhost";
+    }
+    cmd "osc_090" {
+        exec = "examples/wuji/wuji_substep.sh osc 90 user";
+        host = "localhost";
+    }
+    cmd "c3_090" {
+        exec = "examples/wuji/wuji_substep.sh c3 90 user";
+        host = "localhost";
+    }
+}
+group "yaw105" {
+    cmd "sim_105" {
+        exec = "examples/wuji/wuji_substep.sh sim 105 user";
+        host = "localhost";
+    }
+    cmd "osc_105" {
+        exec = "examples/wuji/wuji_substep.sh osc 105 user";
+        host = "localhost";
+    }
+    cmd "c3_105" {
+        exec = "examples/wuji/wuji_substep.sh c3 105 user";
+        host = "localhost";
+    }
+}
+group "yaw120" {
+    cmd "sim_120" {
+        exec = "examples/wuji/wuji_substep.sh sim 120 user";
+        host = "localhost";
+    }
+    cmd "osc_120" {
+        exec = "examples/wuji/wuji_substep.sh osc 120 user";
+        host = "localhost";
+    }
+    cmd "c3_120" {
+        exec = "examples/wuji/wuji_substep.sh c3 120 user";
+        host = "localhost";
+    }
+}
+group "yaw135" {
+    cmd "sim_135" {
+        exec = "examples/wuji/wuji_substep.sh sim 135 user";
+        host = "localhost";
+    }
+    cmd "osc_135" {
+        exec = "examples/wuji/wuji_substep.sh osc 135 user";
+        host = "localhost";
+    }
+    cmd "c3_135" {
+        exec = "examples/wuji/wuji_substep.sh c3 135 user";
+        host = "localhost";
+    }
+}
+group "yaw150" {
+    cmd "sim_150" {
+        exec = "examples/wuji/wuji_substep.sh sim 150 user";
+        host = "localhost";
+    }
+    cmd "osc_150" {
+        exec = "examples/wuji/wuji_substep.sh osc 150 user";
+        host = "localhost";
+    }
+    cmd "c3_150" {
+        exec = "examples/wuji/wuji_substep.sh c3 150 user";
+        host = "localhost";
+    }
+}
+group "yaw165" {
+    cmd "sim_165" {
+        exec = "examples/wuji/wuji_substep.sh sim 165 user";
+        host = "localhost";
+    }
+    cmd "osc_165" {
+        exec = "examples/wuji/wuji_substep.sh osc 165 user";
+        host = "localhost";
+    }
+    cmd "c3_165" {
+        exec = "examples/wuji/wuji_substep.sh c3 165 user";
+        host = "localhost";
+    }
+}
+group "debug" {
+    cmd "visualizer" {
+        exec = "examples/wuji/wuji_substep.sh vis 0";
+        host = "localhost";
+    }
+    cmd "lcm-spy" {
+        exec = "bazel-bin/lcmtypes/dair-lcm-spy";
+        host = "localhost";
+    }
+}
+script "start_yaw000" {
+    stop cmd "c3_000";
+    stop cmd "osc_000";
+    stop cmd "sim_000";
+    stop cmd "c3_015";
+    stop cmd "osc_015";
+    stop cmd "sim_015";
+    stop cmd "c3_030";
+    stop cmd "osc_030";
+    stop cmd "sim_030";
+    stop cmd "c3_045";
+    stop cmd "osc_045";
+    stop cmd "sim_045";
+    stop cmd "c3_060";
+    stop cmd "osc_060";
+    stop cmd "sim_060";
+    stop cmd "c3_075";
+    stop cmd "osc_075";
+    stop cmd "sim_075";
+    stop cmd "c3_090";
+    stop cmd "osc_090";
+    stop cmd "sim_090";
+    stop cmd "c3_105";
+    stop cmd "osc_105";
+    stop cmd "sim_105";
+    stop cmd "c3_120";
+    stop cmd "osc_120";
+    stop cmd "sim_120";
+    stop cmd "c3_135";
+    stop cmd "osc_135";
+    stop cmd "sim_135";
+    stop cmd "c3_150";
+    stop cmd "osc_150";
+    stop cmd "sim_150";
+    stop cmd "c3_165";
+    stop cmd "osc_165";
+    stop cmd "sim_165";
+    wait ms 500;
+    start cmd "visualizer";
+    start cmd "osc_000";
+    start cmd "sim_000";
+    wait ms 5000;
+    start cmd "c3_000";
+}
+script "start_yaw015" {
+    stop cmd "c3_000";
+    stop cmd "osc_000";
+    stop cmd "sim_000";
+    stop cmd "c3_015";
+    stop cmd "osc_015";
+    stop cmd "sim_015";
+    stop cmd "c3_030";
+    stop cmd "osc_030";
+    stop cmd "sim_030";
+    stop cmd "c3_045";
+    stop cmd "osc_045";
+    stop cmd "sim_045";
+    stop cmd "c3_060";
+    stop cmd "osc_060";
+    stop cmd "sim_060";
+    stop cmd "c3_075";
+    stop cmd "osc_075";
+    stop cmd "sim_075";
+    stop cmd "c3_090";
+    stop cmd "osc_090";
+    stop cmd "sim_090";
+    stop cmd "c3_105";
+    stop cmd "osc_105";
+    stop cmd "sim_105";
+    stop cmd "c3_120";
+    stop cmd "osc_120";
+    stop cmd "sim_120";
+    stop cmd "c3_135";
+    stop cmd "osc_135";
+    stop cmd "sim_135";
+    stop cmd "c3_150";
+    stop cmd "osc_150";
+    stop cmd "sim_150";
+    stop cmd "c3_165";
+    stop cmd "osc_165";
+    stop cmd "sim_165";
+    wait ms 500;
+    start cmd "visualizer";
+    start cmd "osc_015";
+    start cmd "sim_015";
+    wait ms 5000;
+    start cmd "c3_015";
+}
+script "start_yaw030" {
+    stop cmd "c3_000";
+    stop cmd "osc_000";
+    stop cmd "sim_000";
+    stop cmd "c3_015";
+    stop cmd "osc_015";
+    stop cmd "sim_015";
+    stop cmd "c3_030";
+    stop cmd "osc_030";
+    stop cmd "sim_030";
+    stop cmd "c3_045";
+    stop cmd "osc_045";
+    stop cmd "sim_045";
+    stop cmd "c3_060";
+    stop cmd "osc_060";
+    stop cmd "sim_060";
+    stop cmd "c3_075";
+    stop cmd "osc_075";
+    stop cmd "sim_075";
+    stop cmd "c3_090";
+    stop cmd "osc_090";
+    stop cmd "sim_090";
+    stop cmd "c3_105";
+    stop cmd "osc_105";
+    stop cmd "sim_105";
+    stop cmd "c3_120";
+    stop cmd "osc_120";
+    stop cmd "sim_120";
+    stop cmd "c3_135";
+    stop cmd "osc_135";
+    stop cmd "sim_135";
+    stop cmd "c3_150";
+    stop cmd "osc_150";
+    stop cmd "sim_150";
+    stop cmd "c3_165";
+    stop cmd "osc_165";
+    stop cmd "sim_165";
+    wait ms 500;
+    start cmd "visualizer";
+    start cmd "osc_030";
+    start cmd "sim_030";
+    wait ms 5000;
+    start cmd "c3_030";
+}
+script "start_yaw045" {
+    stop cmd "c3_000";
+    stop cmd "osc_000";
+    stop cmd "sim_000";
+    stop cmd "c3_015";
+    stop cmd "osc_015";
+    stop cmd "sim_015";
+    stop cmd "c3_030";
+    stop cmd "osc_030";
+    stop cmd "sim_030";
+    stop cmd "c3_045";
+    stop cmd "osc_045";
+    stop cmd "sim_045";
+    stop cmd "c3_060";
+    stop cmd "osc_060";
+    stop cmd "sim_060";
+    stop cmd "c3_075";
+    stop cmd "osc_075";
+    stop cmd "sim_075";
+    stop cmd "c3_090";
+    stop cmd "osc_090";
+    stop cmd "sim_090";
+    stop cmd "c3_105";
+    stop cmd "osc_105";
+    stop cmd "sim_105";
+    stop cmd "c3_120";
+    stop cmd "osc_120";
+    stop cmd "sim_120";
+    stop cmd "c3_135";
+    stop cmd "osc_135";
+    stop cmd "sim_135";
+    stop cmd "c3_150";
+    stop cmd "osc_150";
+    stop cmd "sim_150";
+    stop cmd "c3_165";
+    stop cmd "osc_165";
+    stop cmd "sim_165";
+    wait ms 500;
+    start cmd "visualizer";
+    start cmd "osc_045";
+    start cmd "sim_045";
+    wait ms 5000;
+    start cmd "c3_045";
+}
+script "start_yaw060" {
+    stop cmd "c3_000";
+    stop cmd "osc_000";
+    stop cmd "sim_000";
+    stop cmd "c3_015";
+    stop cmd "osc_015";
+    stop cmd "sim_015";
+    stop cmd "c3_030";
+    stop cmd "osc_030";
+    stop cmd "sim_030";
+    stop cmd "c3_045";
+    stop cmd "osc_045";
+    stop cmd "sim_045";
+    stop cmd "c3_060";
+    stop cmd "osc_060";
+    stop cmd "sim_060";
+    stop cmd "c3_075";
+    stop cmd "osc_075";
+    stop cmd "sim_075";
+    stop cmd "c3_090";
+    stop cmd "osc_090";
+    stop cmd "sim_090";
+    stop cmd "c3_105";
+    stop cmd "osc_105";
+    stop cmd "sim_105";
+    stop cmd "c3_120";
+    stop cmd "osc_120";
+    stop cmd "sim_120";
+    stop cmd "c3_135";
+    stop cmd "osc_135";
+    stop cmd "sim_135";
+    stop cmd "c3_150";
+    stop cmd "osc_150";
+    stop cmd "sim_150";
+    stop cmd "c3_165";
+    stop cmd "osc_165";
+    stop cmd "sim_165";
+    wait ms 500;
+    start cmd "visualizer";
+    start cmd "osc_060";
+    start cmd "sim_060";
+    wait ms 5000;
+    start cmd "c3_060";
+}
+script "start_yaw075" {
+    stop cmd "c3_000";
+    stop cmd "osc_000";
+    stop cmd "sim_000";
+    stop cmd "c3_015";
+    stop cmd "osc_015";
+    stop cmd "sim_015";
+    stop cmd "c3_030";
+    stop cmd "osc_030";
+    stop cmd "sim_030";
+    stop cmd "c3_045";
+    stop cmd "osc_045";
+    stop cmd "sim_045";
+    stop cmd "c3_060";
+    stop cmd "osc_060";
+    stop cmd "sim_060";
+    stop cmd "c3_075";
+    stop cmd "osc_075";
+    stop cmd "sim_075";
+    stop cmd "c3_090";
+    stop cmd "osc_090";
+    stop cmd "sim_090";
+    stop cmd "c3_105";
+    stop cmd "osc_105";
+    stop cmd "sim_105";
+    stop cmd "c3_120";
+    stop cmd "osc_120";
+    stop cmd "sim_120";
+    stop cmd "c3_135";
+    stop cmd "osc_135";
+    stop cmd "sim_135";
+    stop cmd "c3_150";
+    stop cmd "osc_150";
+    stop cmd "sim_150";
+    stop cmd "c3_165";
+    stop cmd "osc_165";
+    stop cmd "sim_165";
+    wait ms 500;
+    start cmd "visualizer";
+    start cmd "osc_075";
+    start cmd "sim_075";
+    wait ms 5000;
+    start cmd "c3_075";
+}
+script "start_yaw090" {
+    stop cmd "c3_000";
+    stop cmd "osc_000";
+    stop cmd "sim_000";
+    stop cmd "c3_015";
+    stop cmd "osc_015";
+    stop cmd "sim_015";
+    stop cmd "c3_030";
+    stop cmd "osc_030";
+    stop cmd "sim_030";
+    stop cmd "c3_045";
+    stop cmd "osc_045";
+    stop cmd "sim_045";
+    stop cmd "c3_060";
+    stop cmd "osc_060";
+    stop cmd "sim_060";
+    stop cmd "c3_075";
+    stop cmd "osc_075";
+    stop cmd "sim_075";
+    stop cmd "c3_090";
+    stop cmd "osc_090";
+    stop cmd "sim_090";
+    stop cmd "c3_105";
+    stop cmd "osc_105";
+    stop cmd "sim_105";
+    stop cmd "c3_120";
+    stop cmd "osc_120";
+    stop cmd "sim_120";
+    stop cmd "c3_135";
+    stop cmd "osc_135";
+    stop cmd "sim_135";
+    stop cmd "c3_150";
+    stop cmd "osc_150";
+    stop cmd "sim_150";
+    stop cmd "c3_165";
+    stop cmd "osc_165";
+    stop cmd "sim_165";
+    wait ms 500;
+    start cmd "visualizer";
+    start cmd "osc_090";
+    start cmd "sim_090";
+    wait ms 5000;
+    start cmd "c3_090";
+}
+script "start_yaw105" {
+    stop cmd "c3_000";
+    stop cmd "osc_000";
+    stop cmd "sim_000";
+    stop cmd "c3_015";
+    stop cmd "osc_015";
+    stop cmd "sim_015";
+    stop cmd "c3_030";
+    stop cmd "osc_030";
+    stop cmd "sim_030";
+    stop cmd "c3_045";
+    stop cmd "osc_045";
+    stop cmd "sim_045";
+    stop cmd "c3_060";
+    stop cmd "osc_060";
+    stop cmd "sim_060";
+    stop cmd "c3_075";
+    stop cmd "osc_075";
+    stop cmd "sim_075";
+    stop cmd "c3_090";
+    stop cmd "osc_090";
+    stop cmd "sim_090";
+    stop cmd "c3_105";
+    stop cmd "osc_105";
+    stop cmd "sim_105";
+    stop cmd "c3_120";
+    stop cmd "osc_120";
+    stop cmd "sim_120";
+    stop cmd "c3_135";
+    stop cmd "osc_135";
+    stop cmd "sim_135";
+    stop cmd "c3_150";
+    stop cmd "osc_150";
+    stop cmd "sim_150";
+    stop cmd "c3_165";
+    stop cmd "osc_165";
+    stop cmd "sim_165";
+    wait ms 500;
+    start cmd "visualizer";
+    start cmd "osc_105";
+    start cmd "sim_105";
+    wait ms 5000;
+    start cmd "c3_105";
+}
+script "start_yaw120" {
+    stop cmd "c3_000";
+    stop cmd "osc_000";
+    stop cmd "sim_000";
+    stop cmd "c3_015";
+    stop cmd "osc_015";
+    stop cmd "sim_015";
+    stop cmd "c3_030";
+    stop cmd "osc_030";
+    stop cmd "sim_030";
+    stop cmd "c3_045";
+    stop cmd "osc_045";
+    stop cmd "sim_045";
+    stop cmd "c3_060";
+    stop cmd "osc_060";
+    stop cmd "sim_060";
+    stop cmd "c3_075";
+    stop cmd "osc_075";
+    stop cmd "sim_075";
+    stop cmd "c3_090";
+    stop cmd "osc_090";
+    stop cmd "sim_090";
+    stop cmd "c3_105";
+    stop cmd "osc_105";
+    stop cmd "sim_105";
+    stop cmd "c3_120";
+    stop cmd "osc_120";
+    stop cmd "sim_120";
+    stop cmd "c3_135";
+    stop cmd "osc_135";
+    stop cmd "sim_135";
+    stop cmd "c3_150";
+    stop cmd "osc_150";
+    stop cmd "sim_150";
+    stop cmd "c3_165";
+    stop cmd "osc_165";
+    stop cmd "sim_165";
+    wait ms 500;
+    start cmd "visualizer";
+    start cmd "osc_120";
+    start cmd "sim_120";
+    wait ms 5000;
+    start cmd "c3_120";
+}
+script "start_yaw135" {
+    stop cmd "c3_000";
+    stop cmd "osc_000";
+    stop cmd "sim_000";
+    stop cmd "c3_015";
+    stop cmd "osc_015";
+    stop cmd "sim_015";
+    stop cmd "c3_030";
+    stop cmd "osc_030";
+    stop cmd "sim_030";
+    stop cmd "c3_045";
+    stop cmd "osc_045";
+    stop cmd "sim_045";
+    stop cmd "c3_060";
+    stop cmd "osc_060";
+    stop cmd "sim_060";
+    stop cmd "c3_075";
+    stop cmd "osc_075";
+    stop cmd "sim_075";
+    stop cmd "c3_090";
+    stop cmd "osc_090";
+    stop cmd "sim_090";
+    stop cmd "c3_105";
+    stop cmd "osc_105";
+    stop cmd "sim_105";
+    stop cmd "c3_120";
+    stop cmd "osc_120";
+    stop cmd "sim_120";
+    stop cmd "c3_135";
+    stop cmd "osc_135";
+    stop cmd "sim_135";
+    stop cmd "c3_150";
+    stop cmd "osc_150";
+    stop cmd "sim_150";
+    stop cmd "c3_165";
+    stop cmd "osc_165";
+    stop cmd "sim_165";
+    wait ms 500;
+    start cmd "visualizer";
+    start cmd "osc_135";
+    start cmd "sim_135";
+    wait ms 5000;
+    start cmd "c3_135";
+}
+script "start_yaw150" {
+    stop cmd "c3_000";
+    stop cmd "osc_000";
+    stop cmd "sim_000";
+    stop cmd "c3_015";
+    stop cmd "osc_015";
+    stop cmd "sim_015";
+    stop cmd "c3_030";
+    stop cmd "osc_030";
+    stop cmd "sim_030";
+    stop cmd "c3_045";
+    stop cmd "osc_045";
+    stop cmd "sim_045";
+    stop cmd "c3_060";
+    stop cmd "osc_060";
+    stop cmd "sim_060";
+    stop cmd "c3_075";
+    stop cmd "osc_075";
+    stop cmd "sim_075";
+    stop cmd "c3_090";
+    stop cmd "osc_090";
+    stop cmd "sim_090";
+    stop cmd "c3_105";
+    stop cmd "osc_105";
+    stop cmd "sim_105";
+    stop cmd "c3_120";
+    stop cmd "osc_120";
+    stop cmd "sim_120";
+    stop cmd "c3_135";
+    stop cmd "osc_135";
+    stop cmd "sim_135";
+    stop cmd "c3_150";
+    stop cmd "osc_150";
+    stop cmd "sim_150";
+    stop cmd "c3_165";
+    stop cmd "osc_165";
+    stop cmd "sim_165";
+    wait ms 500;
+    start cmd "visualizer";
+    start cmd "osc_150";
+    start cmd "sim_150";
+    wait ms 5000;
+    start cmd "c3_150";
+}
+script "start_yaw165" {
+    stop cmd "c3_000";
+    stop cmd "osc_000";
+    stop cmd "sim_000";
+    stop cmd "c3_015";
+    stop cmd "osc_015";
+    stop cmd "sim_015";
+    stop cmd "c3_030";
+    stop cmd "osc_030";
+    stop cmd "sim_030";
+    stop cmd "c3_045";
+    stop cmd "osc_045";
+    stop cmd "sim_045";
+    stop cmd "c3_060";
+    stop cmd "osc_060";
+    stop cmd "sim_060";
+    stop cmd "c3_075";
+    stop cmd "osc_075";
+    stop cmd "sim_075";
+    stop cmd "c3_090";
+    stop cmd "osc_090";
+    stop cmd "sim_090";
+    stop cmd "c3_105";
+    stop cmd "osc_105";
+    stop cmd "sim_105";
+    stop cmd "c3_120";
+    stop cmd "osc_120";
+    stop cmd "sim_120";
+    stop cmd "c3_135";
+    stop cmd "osc_135";
+    stop cmd "sim_135";
+    stop cmd "c3_150";
+    stop cmd "osc_150";
+    stop cmd "sim_150";
+    stop cmd "c3_165";
+    stop cmd "osc_165";
+    stop cmd "sim_165";
+    wait ms 500;
+    start cmd "visualizer";
+    start cmd "osc_165";
+    start cmd "sim_165";
+    wait ms 5000;
+    start cmd "c3_165";
+}
+script "stop_all" {
+    stop cmd "c3_000";
+    stop cmd "osc_000";
+    stop cmd "sim_000";
+    stop cmd "c3_015";
+    stop cmd "osc_015";
+    stop cmd "sim_015";
+    stop cmd "c3_030";
+    stop cmd "osc_030";
+    stop cmd "sim_030";
+    stop cmd "c3_045";
+    stop cmd "osc_045";
+    stop cmd "sim_045";
+    stop cmd "c3_060";
+    stop cmd "osc_060";
+    stop cmd "sim_060";
+    stop cmd "c3_075";
+    stop cmd "osc_075";
+    stop cmd "sim_075";
+    stop cmd "c3_090";
+    stop cmd "osc_090";
+    stop cmd "sim_090";
+    stop cmd "c3_105";
+    stop cmd "osc_105";
+    stop cmd "sim_105";
+    stop cmd "c3_120";
+    stop cmd "osc_120";
+    stop cmd "sim_120";
+    stop cmd "c3_135";
+    stop cmd "osc_135";
+    stop cmd "sim_135";
+    stop cmd "c3_150";
+    stop cmd "osc_150";
+    stop cmd "sim_150";
+    stop cmd "c3_165";
+    stop cmd "osc_165";
+    stop cmd "sim_165";
+}

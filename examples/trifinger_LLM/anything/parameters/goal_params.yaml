@@ -15,8 +15,8 @@ position_success_threshold: 0.02
 orientation_success_threshold: 0.1  # 0.1 rad = 5.7 degrees
 only_use_xy_position: true  # only use xy position for detecting if goal is met
 
-# The initial pose's resting height; set by object_rewrite.py.
-resting_object_heights: [0.0394454103535]       # in world frame
+# The fallback goal's resting height; set by object_rewrite.py.
+resting_object_heights: [0.0279107399474]       # in world frame
 ee_target_z_offset_above_object: 0.12   # defines EE goal w.r.t. object position
 
 # Lookahead parameters to define a sub-goal for C3.
@@ -36,9 +36,9 @@ angle_err_to_vel_factor: 0
 # fixed_target_positions: [[0.5, 0.12, -0.0054033100000000014], [0.5, -0.12, -0.004627030000000001]]
 # fixed_target_orientations: [[0.707, 0, 0, 0.707], [0.707, 0, 0, 0.707]]
 # kRandom uses these only as the query client's fallback before a final target
-# arrives: the initial pose yawed 180 degrees. Set by object_rewrite.py.
-fixed_target_positions: [[0.0, 0.0, 0.0394454103535]]
-fixed_target_orientations: [[0.000821603660213987, 0.001502922716499976, -0.0018059338775099714, 0.9999969023919841]]
+# arrives: an allowed goal pose yawed 180 degrees. Set by object_rewrite.py.
+fixed_target_positions: [[0.0, 0.0, 0.0279107399474]]
+fixed_target_orientations: [[0.004155656944619727, 0.03646377155789761, 0.7868875161539484, 0.6160041889469596]]
 
 # Random-specific parameters.
 # Kept near the arena center so every finger can reach around the object.

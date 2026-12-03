@@ -5,6 +5,7 @@
 #include <Eigen/Dense>
 
 #include "examples/sampling_c3/parameter_headers/sampling_c3_options.h"
+#include "systems/controllers/end_effector_tilt.h"
 
 #include "drake/multibody/plant/multibody_plant.h"
 
@@ -108,6 +109,11 @@ drake::multibody::ModelInstanceIndex AddTInHoleToFrankaPlant(
 drake::multibody::ModelInstanceIndex AddBlockRampToFrankaPlant(
     drake::multibody::MultibodyPlant<double>* plant,
     drake::geometry::SceneGraph<double>* scene_graph = nullptr);
+
+/// The ramp's world-frame horizontal footprint (bounding rectangle of ramp.obj
+/// at its ramp_pose.yaml pose), for tilting the end effector away from the
+/// ramp within ramp_pose.yaml's ee_tilt_near_distance (default 0.10 m).
+systems::TiltFootprint BlockRampTiltFootprint();
 
 /// Build contact-pair groups for the cube-on-ramp task.  Groups are ordered as
 /// EE/environment (table and ramp), EE/cube, cube/ground (corner spheres), and

@@ -1,5 +1,5 @@
 ee_vis_model: examples/trifinger_LLM/urdf/fingertips.sdf
-object_vis_models: [examples/trifinger_LLM/anything/urdf/bunny/bunny.sdf]             # set by object_rewrite.py
+object_vis_models: [examples/trifinger_LLM/anything/urdf/rubber_duck/rubber_duck.sdf] # set by object_rewrite.py
 visualizer_publish_rate: 32
 
 camera_pose: [0.5, -0.55, 0.45]

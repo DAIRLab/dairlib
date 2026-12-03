@@ -184,6 +184,9 @@ class LcmC3TargetDrawer : public drake::systems::LeafSystem<double> {
                              int num_objects, bool draw_tray = true,
                              bool draw_ee = false);
 
+  // Use a raw object-state subscriber for the actual frame when available.
+  void set_draw_actual_object(bool draw) { draw_actual_object_ = draw; }
+
   const drake::systems::InputPort<double>&
   get_input_port_c3_state_final_target() const {
     return this->get_input_port(c3_state_final_target_input_port_);
@@ -213,6 +216,7 @@ class LcmC3TargetDrawer : public drake::systems::LeafSystem<double> {
   drake::systems::InputPortIndex c3_state_target_input_port_;
   drake::systems::InputPortIndex c3_state_actual_input_port_;
 
+  bool draw_actual_object_ = true;
   bool draw_tray_;
   bool draw_ee_;
   int num_objects_;

@@ -286,6 +286,68 @@ TEST_F(LLMPDControllerTest, CubicSplinePlaybackResamplesHermiteKnots) {
   EXPECT_FALSE(Debug().is_c3_mode);
 }
 
+
+TEST(RepositionTimerTest, RetransmissionsPhaseChangesAndClockResets) {
+  RepositionTimer timer;
+  VectorXd target = Vector3d(.4, .1, .05);
+  EXPECT_FALSE(timer.Expired(true, target, 10, 6));
+  EXPECT_FALSE(timer.Expired(true, target, 16, 6));
+  EXPECT_TRUE(timer.Expired(true, target, 16.001, 6));
+  EXPECT_FALSE(timer.Expired(false, target, 17, 6));
+  EXPECT_FALSE(timer.Expired(true, target, 18, 6));
+  target[0] += .01;
+  EXPECT_FALSE(timer.Expired(true, target, 24.1, 6));
+  EXPECT_FALSE(timer.Expired(true, target, 1, 6));
+  EXPECT_FALSE(timer.Expired(true, target, 7, 6));
+  EXPECT_TRUE(timer.Expired(true, target, 7.01, 6));
+}
+
+TEST_F(LLMPDControllerTest, DownwardRepositionTimesOutAndRejectsOldPlan) {
+  SamplingC3ControllerParams params{};
+  params.include_end_effector_orientation = false;
+  params.sampling_c3_options.N = 3;
+  params.sampling_c3_options.planning_dt_position = .1;
+  params.reposition_params.traj_type = kPiecewiseLinear;
+  params.reposition_params.speed = .1;
+  params.reposition_params.pwl_waypoint_height = .2;
+  params.sampling_c3_options.workspace_margins = 0;
+  params.sampling_c3_options.workspace_limits = {
+      (VectorXd(5) << 1, 0, 0, -1, 1).finished(),
+      (VectorXd(5) << 0, 1, 0, -1, 1).finished(),
+      (VectorXd(5) << 0, 0, 1, 0, 1).finished()};
+  params.reposition_params.use_straight_line_traj_under_piecewise_linear = .008;
+  controller_ = std::make_unique<LLMPDController>(7, 6, params);
+  context_ = controller_->CreateDefaultContext();
+  // Horizontal travel and upward movement are outside the timed phase.
+  controller_->get_input_port_sample().FixValue(context_.get(), Vector3d(.4, .1, .05));
+  controller_->get_input_port_ee_trajectory().FixValue(context_.get(), MakeTrajectory());
+  EXPECT_FALSE(IsRepositionDescent(Vector3d(.2, .1, .15), Vector3d(.4, .1, .05), params.reposition_params));
+  EXPECT_FALSE(IsRepositionDescent(Vector3d(.4, .1, .02), Vector3d(.4, .1, .05), params.reposition_params));
+  SetPosition(Vector3d(.2, .1, .15));
+  Step(0);
+  Step(20);
+  EXPECT_TRUE(Debug().llm_sample_is_valid);  // More than six seconds horizontally.
+  SetPosition(Vector3d(.4, .1, .15));
+  Step(21);
+  Step(27);
+  EXPECT_TRUE(Debug().llm_sample_is_valid);
+  Step(27.01);
+  EXPECT_FALSE(Debug().llm_sample_is_valid);
+  EXPECT_FALSE(Debug().is_c3_mode);
+  EXPECT_EQ(Debug().mode_switch_reason, 6);
+  // A stale retransmission cannot restart, and the hold does not follow drift.
+  SetPosition(Vector3d(.401, .1, .149));
+  Step(28);
+  EXPECT_FALSE(Debug().llm_sample_is_valid);
+  const auto held = LcmTrajectory(Output().saved_traj)
+                        .GetTrajectory("end_effector_position_target").datapoints;
+  EXPECT_TRUE(held.col(0).isApprox(Vector3d(.4, .1, .15)));
+  controller_->get_input_port_ee_trajectory().FixValue(context_.get(), MakeTrajectory("second"));
+  Step(29);
+  EXPECT_TRUE(Debug().llm_sample_is_valid);
+  EXPECT_EQ(Debug().mode_switch_reason, 0);
+}
+
 }  // namespace
 }  // namespace systems
 }  // namespace dairlib

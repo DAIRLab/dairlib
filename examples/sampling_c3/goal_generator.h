@@ -55,6 +55,16 @@ MakeNominalOrientationsPlanar(int n) {
 namespace dairlib {
 namespace systems {
 
+
+// Advance toward a final pose using independent position and angle lookahead.
+// The previous axis keeps successive orientation targets consistent near pi.
+std::pair<Eigen::Quaterniond, Eigen::Vector3d> InterpolateObjectGoal(
+    const SamplingC3GoalParams& params,
+    const Eigen::Quaterniond& current_orientation,
+    const Eigen::Vector3d& current_position,
+    const Eigen::Quaterniond& final_orientation,
+    const Eigen::Vector3d& final_position, Eigen::Vector3d* last_rotation_axis);
+
 class SamplingC3GoalGenerator : public drake::systems::LeafSystem<double> {
  public:
   SamplingC3GoalGenerator(

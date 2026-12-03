@@ -11,6 +11,7 @@ It never receives live scene state as text.
 """
 
 import base64
+import copy
 import io
 import json
 import math
@@ -404,6 +405,11 @@ class VisionLLMQueryController(base.LLMQueryController):
         self.state_from_images_only = True
         print("[Config] Vision observations: 3 calibrated current/target snapshot pairs")
         print("[Config] Textual live scene state: disabled")
+
+    def request_object_poses(self, actual_parsed):
+        # The snapshots are rendered from the full-precision poses; check
+        # samples against exactly the state in those images.
+        return copy.deepcopy((actual_parsed or {}).get("objects", []))
 
     def _final_objects(self, final_parsed):
         if final_parsed and final_parsed.get("objects"):

@@ -50,7 +50,6 @@ script "init_experiment" {
     wait ms 1000;
     start cmd "object_rewrite";
     wait ms 3000;
-    restart cmd "visualizer";
     start cmd "trifinger_sim";
     wait ms 1000;
     start cmd "trifinger_osc";
@@ -62,7 +61,6 @@ script "start_experiment_no_logs" {
     wait ms 1000;
     start cmd "object_rewrite";
     wait ms 3000;
-    restart cmd "visualizer";
     restart cmd "trifinger_sim";
     restart cmd "trifinger_osc";
     wait ms 50;

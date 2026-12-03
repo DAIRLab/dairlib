@@ -1,0 +1,26 @@
+<?xml version="1.0"?>
+<!-- cube.sdf with a big letter on each face (make_lettered_cube.py):
+     +X A, -X E, +Y C, -Y D, +Z B (pink, up at the start), -Z F. Visualization only (the figure
+     pmd's wuji_visualizer --object_vis_model); the sim and controllers keep
+     cube.sdf. -->
+<sdf version="1.7">
+  <model name="cube">
+    <link name="cube">
+      <inertial>
+        <mass>0.02190623577605826</mass>
+        <inertia>
+          <ixx>5.841515784030401e-06</ixx>
+          <iyy>5.841515784030401e-06</iyy>
+          <izz>5.841515784030401e-06</izz>
+        </inertia>
+      </inertial>
+      <visual name="lettered_cube">
+        <geometry><mesh><uri>cube_letters.obj</uri></mesh></geometry>
+      </visual>
+      <collision name="cube">
+        <geometry><box><size>0.04 0.04 0.04</size></box></geometry>
+        <surface><friction><ode><mu>0.8</mu><mu2>0.7</mu2></ode></friction></surface>
+      </collision>
+    </link>
+  </model>
+</sdf>

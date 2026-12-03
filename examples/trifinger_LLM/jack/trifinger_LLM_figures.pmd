@@ -1,0 +1,130 @@
+# Figures of the trifinger jack task. Run an experiment, freeze it at any
+# moment, take grid-free camera shots, resume, repeat.
+#
+#  1. Start "figure_visualizer": it opens the figure window (a Chrome window
+#     on its Meshcat page). Work in that window: its Scene checkboxes stay as
+#     you set them, and captures show its view. Other browser tabs on the same
+#     page work, but the visualizer may re-show what you hide there.
+#  2. Run "start_c3_experiment" (or "start_pd_experiment").
+#  3. Freeze with the Meshcat GUI's "freeze / resume experiment" button (or
+#     key F, or the "freeze" script below).
+#  4. Uncheck what you don't want in the Scene panel, set "object alpha"
+#     and "goal alpha", aim the camera, then "capture figure" (key C). PNGs go to
+#     ~/figures/trifinger_jack/ (--figure_dir), without the grid or axes, at
+#     --figure_width x --figure_height ("white background" for a white one).
+#  5. Resume (same button) and repeat.
+#
+# The figure window draws the jack's final goal as a translucent jack ("goal
+# alpha") and no triads. Start and goal sit 5 cm either side of the arena
+# center, left and right as seen from the default camera: the sim shifts the
+# start (--object_dx/--object_dy) and the controllers place the randomly
+# oriented goal (--goal_xy). Other pmds and benchmarks keep sim_params.yaml's
+# start and the random goal XY.
+
+group "simulations" {
+    cmd "trifinger_sim" {
+        exec = "bazel-bin/examples/trifinger_LLM/trifinger_sim --task=jack --object_dx=-0.037 --object_dy=-0.034";
+        host = "localhost";
+    }
+}
+
+group "operator" {
+    cmd "figure_visualizer" {
+        exec = "bazel-bin/examples/trifinger_LLM/trifinger_visualizer --task=jack --figure_mode --figure_width=1920 --figure_height=1080 --figure_freeze_procs=trifinger_LLM/trifinger_sim,trifinger_LLM/trifinger_osc_controller,trifinger_LLM/trifinger_LLM_c3_controller,trifinger_LLM/trifinger_LLM_pd_controller,trifinger_LLM/query_LLM.py,trifinger_LLM/query_LLM_pd.py";
+        host = "localhost";
+    }
+    cmd "query_LLM" {
+        exec = "python3 examples/trifinger_LLM/query_LLM.py --task=jack";
+        host = "localhost";
+    }
+    cmd "query_LLM_pd" {
+        exec = "python3 examples/trifinger_LLM/query_LLM_pd.py --task=jack";
+        host = "localhost";
+    }
+    cmd "freeze_experiment" {
+        exec = "python3 systems/visualization/freeze_experiment.py freeze trifinger_LLM/trifinger_sim trifinger_LLM/trifinger_osc_controller trifinger_LLM/trifinger_LLM_c3_controller trifinger_LLM/trifinger_LLM_pd_controller trifinger_LLM/query_LLM.py trifinger_LLM/query_LLM_pd.py";
+        host = "localhost";
+    }
+    cmd "resume_experiment" {
+        exec = "python3 systems/visualization/freeze_experiment.py resume trifinger_LLM/trifinger_sim trifinger_LLM/trifinger_osc_controller trifinger_LLM/trifinger_LLM_c3_controller trifinger_LLM/trifinger_LLM_pd_controller trifinger_LLM/query_LLM.py trifinger_LLM/query_LLM_pd.py";
+        host = "localhost";
+    }
+}
+
+group "controllers" {
+    cmd "trifinger_osc" {
+        exec = "bazel-bin/examples/trifinger_LLM/trifinger_osc_controller --task=jack";
+        host = "localhost";
+    }
+    cmd "trifinger_osc_pd" {
+        exec = "bazel-bin/examples/trifinger_LLM/trifinger_osc_controller --task=jack --force_tracking=false";
+        host = "localhost";
+    }
+    cmd "LLM_c3" {
+        exec = "bazel-bin/examples/trifinger_LLM/trifinger_LLM_c3_controller --task=jack --goal_xy=0.037,0.034";
+        host = "localhost";
+    }
+    cmd "LLM_pd" {
+        exec = "bazel-bin/examples/trifinger_LLM/trifinger_LLM_pd_controller --task=jack --goal_xy=0.037,0.034";
+        host = "localhost";
+    }
+}
+
+group "debug" {
+    cmd "lcm-spy" {
+        exec = "bazel-bin/lcmtypes/dair-lcm-spy";
+        host = "localhost";
+    }
+}
+
+script "freeze" {
+    restart cmd "freeze_experiment";
+}
+
+script "resume" {
+    restart cmd "resume_experiment";
+}
+
+# Each start/end script resumes first: a frozen process cannot act on
+# procman's stop signal until it is continued.
+script "start_c3_experiment" {
+    restart cmd "resume_experiment";
+    wait ms 200;
+    stop cmd "query_LLM";
+    stop cmd "query_LLM_pd";
+    stop cmd "LLM_pd";
+    stop cmd "trifinger_osc_pd";
+    wait ms 1000;
+    restart cmd "trifinger_sim";
+    restart cmd "trifinger_osc";
+    wait ms 50;
+    restart cmd "LLM_c3";
+    restart cmd "query_LLM";
+}
+
+script "start_pd_experiment" {
+    restart cmd "resume_experiment";
+    wait ms 200;
+    stop cmd "query_LLM";
+    stop cmd "query_LLM_pd";
+    stop cmd "LLM_c3";
+    stop cmd "trifinger_osc";
+    wait ms 1000;
+    restart cmd "trifinger_sim";
+    restart cmd "trifinger_osc_pd";
+    wait ms 50;
+    restart cmd "LLM_pd";
+    restart cmd "query_LLM_pd";
+}
+
+script "end_experiment" {
+    restart cmd "resume_experiment";
+    wait ms 200;
+    stop cmd "query_LLM";
+    stop cmd "query_LLM_pd";
+    stop cmd "LLM_c3";
+    stop cmd "LLM_pd";
+    stop cmd "trifinger_osc";
+    stop cmd "trifinger_osc_pd";
+    stop cmd "trifinger_sim";
+}

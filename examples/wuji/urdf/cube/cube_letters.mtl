@@ -1,0 +1,9 @@
+# Written by make_lettered_cube.py
+newmtl lettered
+Ka 1 1 1
+Kd 1 1 1
+Ks 0.2 0.2 0.2
+Ns 50
+d 1
+illum 2
+map_Kd cube_letters_texture.png

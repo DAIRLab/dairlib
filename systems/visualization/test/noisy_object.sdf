@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+<sdf version="1.7">
+  <model name="object">
+    <link name="body">
+      <inertial><mass>1</mass><inertia><ixx>1</ixx><iyy>1</iyy><izz>1</izz></inertia></inertial>
+      <visual name="box"><geometry><box><size>0.04 0.04 0.04</size></box></geometry></visual>
+    </link>
+  </model>
+</sdf>

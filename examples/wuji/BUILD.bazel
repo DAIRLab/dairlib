@@ -202,12 +202,27 @@ cc_library(
 )
 
 cc_library(
+    name = "wuji_reposition",
+    srcs = ["wuji_reposition.cc"],
+    hdrs = ["wuji_reposition.h"],
+    deps = [
+        ":wuji_utils",
+        "//lcm:lcm_trajectory_saver",
+        "//lcmtypes:lcmt_robot",
+        "@drake//:drake_shared_library",
+    ],
+    data = [":assets"],
+)
+
+cc_library(
     name = "c3_controller_support",
     srcs = ["wuji_LLM_c3_controller.cc"],
     local_defines = ["DAIRLIB_WUJI_NO_MAIN"],
     deps = [
+        "//systems/primitives:object_pose_noise",
         ":wuji_reduced_model",
         ":wuji_utils",
+        ":wuji_reposition",
         "//systems:robot_lcm_systems",
         "//systems/framework:lcm_driven_loop",
         "//systems/primitives",
@@ -226,7 +241,10 @@ cc_library(
     srcs = ["wuji_LLM_pd_controller.cc"],
     local_defines = ["DAIRLIB_WUJI_NO_MAIN"],
     deps = [
+        "//systems/primitives:object_pose_noise",
         ":wuji_utils",
+        ":wuji_reduced_model",
+        ":wuji_reposition",
         "//systems:robot_lcm_systems",
         "//systems/framework:lcm_driven_loop",
         "//systems/primitives",
@@ -267,6 +285,7 @@ cc_library(
     deps = [
         ":wuji_fingertip_model",
         ":wuji_reduced_model",
+        ":wuji_reposition",
         ":wuji_utils",
         "//systems:robot_lcm_systems",
         "//systems/framework:lcm_driven_loop",
@@ -287,6 +306,7 @@ cc_binary(
     deps = [
         ":wuji_fingertip_model",
         ":wuji_reduced_model",
+        ":wuji_reposition",
         ":wuji_utils",
         "//systems:robot_lcm_systems",
         "//systems/framework:lcm_driven_loop",
@@ -305,6 +325,13 @@ cc_binary(
     name = "wuji_visualizer",
     srcs = ["wuji_visualizer.cc"],
     deps = [
+        "//multibody:multipose_visualizer",
+        "//systems/primitives:object_pose_noise",
+        "//systems/visualization:goal_object_ghost",
+        "//systems/visualization:meshcat_figure_controls",
+        "//systems/visualization:meshcat_hide",
+        "//systems/visualization:noisy_object_state_visualizer",
+        "//systems/visualization:object_state_triad",
         ":wuji_reduced_model",
         ":wuji_utils",
         "//systems:robot_lcm_systems",
@@ -343,8 +370,10 @@ cc_binary(
     name = "wuji_LLM_c3_controller",
     srcs = ["wuji_LLM_c3_controller.cc"],
     deps = [
+        "//systems/primitives:object_pose_noise",
         ":wuji_reduced_model",
         ":wuji_utils",
+        ":wuji_reposition",
         "//systems:robot_lcm_systems",
         "//systems/framework:lcm_driven_loop",
         "//systems/primitives",
@@ -362,7 +391,10 @@ cc_binary(
     name = "wuji_LLM_pd_controller",
     srcs = ["wuji_LLM_pd_controller.cc"],
     deps = [
+        "//systems/primitives:object_pose_noise",
         ":wuji_utils",
+        ":wuji_reduced_model",
+        ":wuji_reposition",
         "//systems:robot_lcm_systems",
         "//systems/framework:lcm_driven_loop",
         "//systems/primitives",
@@ -524,8 +556,10 @@ cc_test(
     args = ["--steps=2", "--lcm_url=memq://"],
     data = [":assets"],
     deps = [
+        "//systems/primitives:object_pose_noise",
         ":wuji_reduced_model",
         ":wuji_utils",
+        ":wuji_reposition",
         "//systems:robot_lcm_systems",
         "//systems/framework:lcm_driven_loop",
         "//systems/primitives",
@@ -544,8 +578,10 @@ cc_test(
     args = ["--steps=2", "--hand=left", "--lcm_url=memq://"],
     data = [":assets"],
     deps = [
+        "//systems/primitives:object_pose_noise",
         ":wuji_reduced_model",
         ":wuji_utils",
+        ":wuji_reposition",
         "//systems:robot_lcm_systems",
         "//systems/framework:lcm_driven_loop",
         "//systems/primitives",
@@ -689,6 +725,7 @@ cc_binary(
     name = "wuji_fingertip_c3_controller",
     srcs = ["wuji_fingertip_c3_controller.cc"],
     deps = [
+        "//systems/primitives:object_pose_noise",
         "//lcm:lcm_trajectory_saver",
         ":wuji_fingertip_model",
         ":wuji_reduced_model",
@@ -766,4 +803,15 @@ cc_binary(
         "@gflags",
     ],
     data = [":assets"],
+)
+
+cc_test(
+    name = "wuji_reposition_test",
+    srcs = ["test/wuji_reposition_test.cc"],
+    data = [":assets"],
+    deps = [
+        ":wuji_reduced_model",
+        ":wuji_reposition",
+        "//lcm:lcm_trajectory_saver",
+    ],
 )

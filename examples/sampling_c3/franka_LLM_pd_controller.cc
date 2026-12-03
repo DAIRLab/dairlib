@@ -23,6 +23,7 @@
 #include "systems/framework/lcm_driven_loop.h"
 #include "systems/franka_kinematics.h"
 #include "systems/robot_lcm_systems.h"
+#include "systems/primitives/object_pose_noise.h"
 #include "systems/senders/c3_state_sender.h"
 #include "systems/system_utils.h"
 
@@ -59,6 +60,9 @@ using std::vector;
 DEFINE_bool(is_simulation, true, "True for simulation, false for hardware");
 DEFINE_string(lcm_url, "udpm://239.255.76.67:7667?ttl=0",
               "LCM URL with IP, port, and TTL settings");
+DEFINE_string(controller_params_file, "",
+              "Override for <demo>/parameters/sampling_c3_controller_params.yaml "
+              "(test harnesses point it at per-trial copies).");
 DEFINE_bool(spline, false,
             "Treat LLM trajectory knots as a cubic Hermite spline (positions with MuJoCo MPC finite-difference slopes; pair with query --spline) and resample it for the OSC, instead of first-order holds");
 DEFINE_string(demo_name, "jacktoy",
@@ -110,8 +114,10 @@ int DoMain(int argc, char* argv[]) {
 
   // Load parameters.
   std::string controller_params_path =
-      "examples/sampling_c3/" + FLAGS_demo_name +
-      "/parameters/sampling_c3_controller_params.yaml";
+      FLAGS_controller_params_file.empty()
+          ? "examples/sampling_c3/" + FLAGS_demo_name +
+                "/parameters/sampling_c3_controller_params.yaml"
+          : FLAGS_controller_params_file;
   SamplingC3ControllerParams controller_params =
       drake::yaml::LoadYamlFile<SamplingC3ControllerParams>(
           controller_params_path);
@@ -565,6 +571,9 @@ int DoMain(int argc, char* argv[]) {
   auto controller = builder.AddSystem<systems::LLMPDController>(
       plant_lcs, &plant_lcs_context, *plant_lcs_autodiff,
       plant_lcs_context_ad.get(), contact_pairs, controller_params, true);
+  if (is_block_ramp_demo) {
+    controller->set_tilt_footprint(BlockRampTiltFootprint());
+  }
   if (FLAGS_spline) controller->UseCubicSpline();
 
   // Systems for publishing the tracking output.
@@ -636,8 +645,22 @@ int DoMain(int argc, char* argv[]) {
   builder.Connect(franka_state_receiver->get_output_port(),
                   reduced_order_model_receiver->get_input_port_franka_state());
   for (int i = 0; i < controller_params.num_objects; i++) {
+    auto* noise = builder.AddSystem(systems::ObjectPoseNoise::FromStd(
+        controller_params.enable_object_pose_noise.value_or(false),
+        controller_params.object_pose_noise_position_std,
+        controller_params.object_pose_noise_orientation_std_deg));
     builder.Connect(object_state_subs.at(i)->get_output_port(),
+                    noise->get_input_port());
+    builder.Connect(noise->get_output_port(),
                     object_state_receivers.at(i)->get_input_port());
+    if (controller_params.enable_object_pose_noise.value_or(false)) {
+      auto* noisy_publisher = builder.AddSystem(
+          LcmPublisherSystem::Make<dairlib::lcmt_object_state>(
+              systems::NoisyObjectStateChannel(
+                  lcm_channel_params.object_state_channels.at(i)),
+              &lcm, TriggerTypeSet({TriggerType::kForced})));
+      builder.Connect(noise->get_output_port(), noisy_publisher->get_input_port());
+    }
   }
 
   std::vector<const drake::systems::InputPort<double>*>

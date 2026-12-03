@@ -1,4 +1,5 @@
-# XY offset along the segment's perpendicular bisector, opposite the cube.
+# XY offset of the translated current-to-sample segment (three-leg rectangular
+# reposition: out, across, in), on the side of its line away from the object.
 outward_distance: 0.075
 tolerance: 0.003
 settled_velocity: 0.02

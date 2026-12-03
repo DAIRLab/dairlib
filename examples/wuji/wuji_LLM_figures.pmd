@@ -1,0 +1,126 @@
+# Figures of the Wuji LLM experiment (as wuji_LLM_sim.pmd). Run an experiment,
+# freeze it at any moment, take grid-free camera shots, resume, repeat.
+#
+#  1. Start "figure_visualizer": it opens the figure window (a Chrome window
+#     on its Meshcat page). Work in that window: its Scene checkboxes stay as
+#     you set them, and captures show its view. Other browser tabs on the same
+#     page work, but the visualizer may re-show what you hide there.
+#  2. Run "start_experiment_text_llm" (after "init_experiment" or with the
+#     visualizer already up).
+#  3. Freeze with the Meshcat GUI's "freeze / resume experiment" button (or
+#     key F, or the "freeze" script below).
+#  4. Uncheck what you don't want in the Scene panel, set "object alpha" and
+#     "goal alpha", aim the camera, then "capture figure" (key C). PNGs go to ~/figures/wuji_right/
+#     (--figure_dir), without the grid or axes, at --figure_width x
+#     --figure_height. The world background is white (--figure_white_background);
+#     turn off the "white background" slider for Meshcat's gradient.
+#  5. Resume (same button) and repeat.
+#
+# While frozen, the "cube yaw edit (deg)" slider turns the cube about the
+# world z axis by that angle from its pose at the freeze (type a value or
+# drag; 0 restores the frozen state). The sim is paused, not stopped (the
+# "pause:" prefix): it moves the fingers just clear of the turned cube
+# (collision-free IK, the first links under the cube may stay; console shows
+# each edit), and on resume the experiment continues from the edited state:
+# the OSC and C3 drop plans made before the edit, and a reposition in progress
+# is planned again. The slider returns to 0 when the experiment runs.
+#
+# The cube has a letter on each face (cube_letters.sdf: +x A, -x E, +y C,
+# -y D, +z B, -z F; the goal ghost too). The pink B starts on top.
+#
+# The figure window draws the cube's final goal (C3's final target: a 180
+# degree yaw) as a translucent cube ("goal alpha"), no triads, and starts with
+# the tip boxes hidden (their Scene checkboxes or "Tip box" buttons show them;
+# --show_tip_boxes overrides).
+
+group "simulations" {
+    cmd "wuji_sim" {
+        exec = "bazel-bin/examples/wuji/wuji_sim --hand=right --yaw_mpc --tip_standoff=0.005 --object=cube --publish_rate=1000 --grasp=shelf_user_yaw0 --cube_drop_height=0.002 --cube_yaw_degrees=0 --realtime_rate=1";
+        host = "localhost";
+    }
+}
+
+group "operator" {
+    cmd "figure_visualizer" {
+        exec = "bazel-bin/examples/wuji/wuji_visualizer --hand=right --meshcat_port=0 --figure_mode --figure_white_background --figure_width=1920 --figure_height=1080 --object_vis_model=examples/wuji/urdf/cube/cube_letters.sdf --figure_freeze_procs=pause:wuji/wuji_sim,wuji/wuji_osc_controller,wuji/wuji_LLM_c3_controller,wuji/query_wuji";
+        host = "localhost";
+    }
+    cmd "query_wuji" {
+        exec = "bazel-bin/examples/wuji/query_wuji --hand=right --grasp=shelf_user_yaw0";
+        host = "localhost";
+    }
+    cmd "freeze_experiment" {
+        exec = "python3 systems/visualization/freeze_experiment.py freeze pause:wuji/wuji_sim wuji/wuji_osc_controller wuji/wuji_LLM_c3_controller wuji/query_wuji";
+        host = "localhost";
+    }
+    cmd "resume_experiment" {
+        exec = "python3 systems/visualization/freeze_experiment.py resume pause:wuji/wuji_sim wuji/wuji_osc_controller wuji/wuji_LLM_c3_controller wuji/query_wuji";
+        host = "localhost";
+    }
+}
+
+group "controllers" {
+    cmd "wuji_osc" {
+        exec = "bazel-bin/examples/wuji/wuji_osc_controller --hand=right --yaw_grasp --force_tracking=false --grasp=shelf_user_yaw0 --torque_feedforward --joint_pd --controller_reposition --controller_frequency=1000";
+        host = "localhost";
+    }
+    cmd "wuji_LLM_c3" {
+        exec = "bazel-bin/examples/wuji/wuji_LLM_c3_controller --hand=right --yaw_grasp --grasp=shelf_user_yaw0 --lcs_palm=tiles --joint_contact_spheres --joint_contact_links=proximal_abd,distal --joint_thumb_contact_links=middle,distal --osqp_settings_file=examples/wuji/parameters/osqp_options_joint_c3.yaml --controller_reposition";
+        host = "localhost";
+    }
+}
+
+group "debug" {
+    cmd "lcm-spy" {
+        exec = "bazel-bin/lcmtypes/dair-lcm-spy";
+        host = "localhost";
+    }
+}
+
+script "freeze" {
+    restart cmd "freeze_experiment";
+}
+
+script "resume" {
+    restart cmd "resume_experiment";
+}
+
+# Each start/end script resumes first: a frozen process cannot act on
+# procman's stop signal until it is continued.
+script "init_experiment" {
+    restart cmd "resume_experiment";
+    wait ms 200;
+    stop cmd "query_wuji";
+    stop cmd "figure_visualizer";
+    stop cmd "wuji_sim";
+    stop cmd "wuji_osc";
+    stop cmd "wuji_LLM_c3";
+    wait ms 1000;
+    start cmd "wuji_osc";
+    start cmd "wuji_sim";
+    start cmd "figure_visualizer";
+    wait ms 5000;
+    start cmd "wuji_LLM_c3";
+    start cmd "query_wuji";
+}
+
+script "start_experiment_text_llm" {
+    restart cmd "resume_experiment";
+    wait ms 200;
+    stop cmd "query_wuji";
+    wait ms 1000;
+    restart cmd "wuji_osc";
+    restart cmd "wuji_sim";
+    wait ms 5000;
+    restart cmd "wuji_LLM_c3";
+    restart cmd "query_wuji";
+}
+
+script "end_experiment" {
+    restart cmd "resume_experiment";
+    wait ms 200;
+    stop cmd "wuji_LLM_c3";
+    stop cmd "wuji_osc";
+    stop cmd "wuji_sim";
+    stop cmd "query_wuji";
+}

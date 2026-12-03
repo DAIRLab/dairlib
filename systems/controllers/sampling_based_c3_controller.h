@@ -17,6 +17,8 @@
 #include "c3/systems/framework/c3_output.h"
 #include "common/find_resource.h"
 #include "common/update_context.h"
+#include "dairlib/lcmt_c3_state.hpp"
+#include "systems/controllers/end_effector_tilt.h"
 #include "dairlib/lcmt_sampling_c3_debug.hpp"
 #include "dairlib/lcmt_saved_traj.hpp"
 #include "dairlib/lcmt_timestamped_saved_traj.hpp"
@@ -25,6 +27,7 @@
 #include "examples/sampling_c3/parameter_headers/sampling_c3_controller_params.h"
 #include "examples/sampling_c3/parameter_headers/sampling_c3_options.h"
 #include "examples/sampling_c3/parameter_headers/sampling_params.h"
+#include "examples/sampling_c3/reposition.h"
 #include "lcm/lcm_trajectory.h"
 #include "systems/controllers/face.h"
 #include "systems/framework/timestamped_vector.h"
@@ -61,7 +64,8 @@ enum ModeSwitchReason {
   kToC3ReachedReposTarget,
   kToReposCost,
   kToReposUnproductive,
-  kToC3Xbox
+  kToC3Xbox,
+  kRepositionTimeout
 };
 
 enum PursuedTargetSource { kNoTarget, kPrevious, kNewSample, kFromBuffer };
@@ -85,6 +89,25 @@ class SamplingC3Controller : public drake::systems::LeafSystem<double> {
   // C3TrajectoryGenerator does. Repositioning force targets stay zero.
   void set_remove_actor_gravity_from_force_target(bool on) {
     remove_actor_gravity_ = on;
+  }
+
+  // Contact groups (indices into contact_pairs) whose resolved contacts use
+  // each object geometry at most once (see
+  // LLMC3Controller::GetClosestPairsOnePerObjectGeometry).
+  // Flange also leans away from this environment footprint (e.g. the
+  // block_ramp ramp) when near it; with tilt_ee_away_from_object only.
+  void set_tilt_footprint(const TiltFootprint& footprint) {
+    tilt_footprint_ = footprint;
+  }
+  void set_one_contact_per_object_geometry_groups(std::vector<int> groups) {
+    one_contact_per_object_geometry_groups_ = std::move(groups);
+  }
+
+  // Adds C3's acceleration cost (weight on velocity changes between knots) on
+  // the first num_velocities LCS velocities (-1: all), as in LLMC3Controller.
+  void set_acceleration_cost(double weight, int num_velocities = -1) {
+    acceleration_cost_ = weight;
+    acceleration_cost_num_v_ = num_velocities;
   }
 
   // Input ports
@@ -183,6 +206,12 @@ class SamplingC3Controller : public drake::systems::LeafSystem<double> {
   }
   const drake::systems::OutputPort<double>& get_output_port_debug() const {
     return this->get_output_port(debug_lcmt_port_);
+  }
+  // The pursued repositioning target (sample_x/y/z) as lcmt_c3_state; all
+  // zeros in C3 mode, like a cleared LLM sample.
+  const drake::systems::OutputPort<double>& get_output_port_reposition_target()
+      const {
+    return this->get_output_port(reposition_target_port_);
   }
   const drake::systems::OutputPort<double>&
   get_output_port_sample_buffer_configurations() const {
@@ -338,6 +367,8 @@ class SamplingC3Controller : public drake::systems::LeafSystem<double> {
       lcmt_timestamped_saved_traj* execution_lcm_traj) const;
   void OutputIsC3Mode(const drake::systems::Context<double>& context,
                       dairlib::lcmt_timestamped_saved_traj* is_c3_mode) const;
+  void OutputRepositionTarget(const drake::systems::Context<double>& context,
+                              dairlib::lcmt_c3_state* output) const;
   void OutputDebug(const drake::systems::Context<double>& context,
                    dairlib::lcmt_sampling_c3_debug* debug_msg) const;
   void OutputSampleBufferConfigurations(
@@ -364,6 +395,7 @@ class SamplingC3Controller : public drake::systems::LeafSystem<double> {
   drake::systems::InputPortIndex lcs_state_input_port_;
   // Current sample output port indices
   drake::systems::OutputPortIndex c3_solution_curr_plan_port_;
+  drake::systems::OutputPortIndex reposition_target_port_;
   drake::systems::OutputPortIndex c3_solution_curr_plan_actor_port_;
   drake::systems::OutputPortIndex c3_solution_curr_plan_object_port_;
   drake::systems::OutputPortIndex c3_intermediates_curr_plan_port_;
@@ -417,6 +449,10 @@ class SamplingC3Controller : public drake::systems::LeafSystem<double> {
 
   const bool verbose_;
   bool remove_actor_gravity_ = false;
+  std::vector<int> one_contact_per_object_geometry_groups_;
+  std::optional<TiltFootprint> tilt_footprint_;
+  double acceleration_cost_ = 0;
+  int acceleration_cost_num_v_ = -1;
   int n_q_;
   int n_v_;
   int n_x_;
@@ -514,6 +550,13 @@ class SamplingC3Controller : public drake::systems::LeafSystem<double> {
   // Miscellaneous sample related variables.
   mutable bool is_doing_c3_ = true;
   mutable bool finished_reposition_flag_ = false;
+  // A sample not reached within this time from the first time the EE starts
+  // coming down over it (including any lift-and-retry after a failed
+  // descent) is rejected and another sample is chosen.
+  static constexpr double kDescentTimeout = 10.0;  // s
+  mutable FirstDescentTimer descent_timer_;
+  mutable bool reposition_timed_out_this_step_ = false;
+  mutable std::optional<Eigen::Vector3d> rejected_reposition_target_;
   // Crossing a threshold as the object gets closer to the goal means the
   // controller goes from caring only about object position to caring about full
   // pose.

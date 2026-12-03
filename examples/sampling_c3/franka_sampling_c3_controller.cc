@@ -22,6 +22,7 @@
 #include "systems/controllers/sampling_based_c3_controller.h"
 #include "systems/framework/lcm_driven_loop.h"
 #include "systems/franka_kinematics.h"
+#include "systems/primitives/object_pose_noise.h"
 #include "systems/robot_lcm_systems.h"
 #include "systems/senders/c3_state_sender.h"
 #include "systems/senders/sample_buffer_sender.h"
@@ -62,6 +63,9 @@ DEFINE_string(lcm_url, "udpm://239.255.76.67:7667?ttl=0",
               "LCM URL with IP, port, and TTL settings");
 DEFINE_string(demo_name, "jacktoy",
               "Demo within sampling_c3; used to find controller params file");
+DEFINE_string(controller_params_file, "",
+              "Override for <demo>/parameters/sampling_c3_controller_params.yaml "
+              "(test harnesses point it at per-trial copies).");
 
 int DoMain(int argc, char* argv[]) {
   gflags::ParseCommandLineFlags(&argc, &argv, true);
@@ -69,8 +73,10 @@ int DoMain(int argc, char* argv[]) {
 
   // Load parameters.
   std::string controller_params_path =
-      "examples/sampling_c3/" + FLAGS_demo_name +
-      "/parameters/sampling_c3_controller_params.yaml";
+      FLAGS_controller_params_file.empty()
+          ? "examples/sampling_c3/" + FLAGS_demo_name +
+                "/parameters/sampling_c3_controller_params.yaml"
+          : FLAGS_controller_params_file;
   SamplingC3ControllerParams controller_params =
       drake::yaml::LoadYamlFile<SamplingC3ControllerParams>(
           controller_params_path);
@@ -101,10 +107,15 @@ int DoMain(int argc, char* argv[]) {
   DiagramBuilder<double> plant_lcs_builder;
   auto [plant_lcs, scene_graph] =
       AddMultibodyPlantSceneGraph(&plant_lcs_builder, 0.0);
+  // block_ramp replaces the generic bin walls with the fixed ramp.
+  const bool is_block_ramp_demo = FLAGS_demo_name == "block_ramp";
   std::vector<ModelInstanceIndex> object_indices_lcs = AddLCSModelsToPlant(
       &plant_lcs, &scene_graph, controller_params.object_models,
       controller_params.include_end_effector_orientation,
-      sampling_c3_options.include_walls);
+      sampling_c3_options.include_walls && !is_block_ramp_demo);
+  if (is_block_ramp_demo) {
+    AddBlockRampToFrankaPlant(&plant_lcs, &scene_graph);
+  }
   plant_lcs.Finalize();
 
   std::unique_ptr<MultibodyPlant<drake::AutoDiffXd>> plant_lcs_autodiff =
@@ -143,7 +154,12 @@ int DoMain(int argc, char* argv[]) {
   std::vector<std::vector<SortedPair<GeometryId>>> object_object_contact_pairs;
   std::vector<std::vector<SortedPair<GeometryId>>> wall_object_contact_pairs;
 
-  if (FLAGS_demo_name == "jacktoy") {
+  if (is_block_ramp_demo) {
+    // Groups: EE-ground, EE-cube, cube-ground, cube-ramp (as in
+    // franka_LLM_c3_controller).
+    contact_pairs =
+        BuildBlockRampContactPairs(plant_lcs, controller_params.base_names);
+  } else if (FLAGS_demo_name == "jacktoy") {
     drake::geometry::GeometryId capsule1_geoms =
         plant_lcs.GetCollisionGeometriesForBody(
             plant_lcs.GetBodyByName("capsule_1"))[0];
@@ -344,15 +360,17 @@ int DoMain(int argc, char* argv[]) {
   } else {
     throw std::runtime_error("Unknown --demo_name value: " + FLAGS_demo_name);
   }
-  // Order:  EE-ground, EE-object, object-ground, object-object
-  contact_pairs.push_back(ee_ground_contact);
-  contact_pairs.push_back(ee_contact_pairs);
-  contact_pairs.push_back(ground_object_contact_pairs);
-  for (const auto& obj_obj_pair : object_object_contact_pairs) {
-    contact_pairs.push_back(obj_obj_pair);
-  }
-  for (const auto& wall_obj_pair : wall_object_contact_pairs) {
-    contact_pairs.push_back(wall_obj_pair);
+  if (!is_block_ramp_demo) {
+    // Order:  EE-ground, EE-object, object-ground, object-object
+    contact_pairs.push_back(ee_ground_contact);
+    contact_pairs.push_back(ee_contact_pairs);
+    contact_pairs.push_back(ground_object_contact_pairs);
+    for (const auto& obj_obj_pair : object_object_contact_pairs) {
+      contact_pairs.push_back(obj_obj_pair);
+    }
+    for (const auto& wall_obj_pair : wall_object_contact_pairs) {
+      contact_pairs.push_back(wall_obj_pair);
+    }
   }
 
   // Piece together the diagram.
@@ -400,6 +418,14 @@ int DoMain(int argc, char* argv[]) {
     target_generator = std::make_unique<systems::SamplingC3GoalGeneratorPlanar>(
         plant_object, controller_params.goal_params, object_indices);
 
+  } else if (is_block_ramp_demo) {
+    const Eigen::Vector4d& quat =
+        controller_params.goal_params.fixed_target_orientations.at(0);
+    std::vector<std::vector<Eigen::Quaterniond>> nominal_orientations{
+        {Eigen::Quaterniond(quat[0], quat[1], quat[2], quat[3])}};
+    target_generator = std::make_unique<systems::SamplingC3GoalGenerator>(
+        plant_object, controller_params.goal_params, nominal_orientations,
+        object_indices);
   } else {
     throw std::runtime_error("Unknown --demo_name value: " + FLAGS_demo_name);
   }
@@ -493,6 +519,17 @@ int DoMain(int argc, char* argv[]) {
   // The OSC (sim) or Franka driver (hardware) compensates the arm's gravity;
   // do not also send the LCS end effector's weight as a force target.
   controller->set_remove_actor_gravity_from_force_target(true);
+  if (sampling_c3_options.ee_acceleration_cost.value_or(0) > 0) {
+    // The LCS velocity block starts with the end effector's 3 velocities.
+    controller->set_acceleration_cost(
+        sampling_c3_options.ee_acceleration_cost.value(), 3);
+  }
+  if (is_block_ramp_demo) {
+    // Object-ramp (group 3) pairs every corner sphere with every convex ramp
+    // piece; resolve each sphere at most once.
+    controller->set_one_contact_per_object_geometry_groups({3});
+    controller->set_tilt_footprint(BlockRampTiltFootprint());
+  }
 
   // Systems for publishing the current and best planned trajectories.
   auto actor_trajectory_sender_curr_plan = builder.AddSystem(
@@ -552,6 +589,14 @@ int DoMain(int argc, char* argv[]) {
           TriggerTypeSet({TriggerType::kForced})));
 
   // Debugging publishers.
+  // Pursued repositioning target, for logging (the sampling counterpart of
+  // LLM_SAMPLE; examples/sampling_c3/extract_llm_metrics.py).
+  auto reposition_target_publisher =
+      builder.AddSystem(LcmPublisherSystem::Make<dairlib::lcmt_c3_state>(
+          "SAMPLING_C3_REPOSITION_TARGET", &lcm,
+          TriggerTypeSet({TriggerType::kForced})));
+  builder.Connect(controller->get_output_port_reposition_target(),
+                  reposition_target_publisher->get_input_port());
   auto controller_debug_publisher = builder.AddSystem(
       LcmPublisherSystem::Make<dairlib::lcmt_sampling_c3_debug>(
           lcm_channel_params.sampling_c3_debug_channel, &lcm,
@@ -624,8 +669,22 @@ int DoMain(int argc, char* argv[]) {
   builder.Connect(franka_state_receiver->get_output_port(),
                   reduced_order_model_receiver->get_input_port_franka_state());
   for (int i = 0; i < controller_params.num_objects; i++) {
+    auto* noise = builder.AddSystem(systems::ObjectPoseNoise::FromStd(
+        controller_params.enable_object_pose_noise.value_or(false),
+        controller_params.object_pose_noise_position_std,
+        controller_params.object_pose_noise_orientation_std_deg));
     builder.Connect(object_state_subs.at(i)->get_output_port(),
+                    noise->get_input_port());
+    builder.Connect(noise->get_output_port(),
                     object_state_receivers.at(i)->get_input_port());
+    if (controller_params.enable_object_pose_noise.value_or(false)) {
+      auto* noisy_publisher = builder.AddSystem(
+          LcmPublisherSystem::Make<dairlib::lcmt_object_state>(
+              systems::NoisyObjectStateChannel(
+                  lcm_channel_params.object_state_channels.at(i)),
+              &lcm, TriggerTypeSet({TriggerType::kForced})));
+      builder.Connect(noise->get_output_port(), noisy_publisher->get_input_port());
+    }
   }
 
   std::vector<const drake::systems::InputPort<double>*>

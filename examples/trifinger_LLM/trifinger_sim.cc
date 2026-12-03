@@ -1,3 +1,4 @@
+#include <chrono>
 #include <gflags/gflags.h>
 
 #include "examples/trifinger_LLM/trifinger_utils.h"
@@ -22,6 +23,11 @@ DEFINE_double(duration, std::numeric_limits<double>::infinity(),
               "Simulation seconds");
 DEFINE_double(realtime_rate, -1, "Override YAML realtime rate");
 DEFINE_bool(meshcat, false, "Display simulator in Meshcat");
+DEFINE_double(object_dx, 0,
+              "Shift the object's initial position (sim_params.yaml "
+              "q_init_objects) by this much along world x (m); e.g. so a "
+              "figure's start and goal poses don't overlap");
+DEFINE_double(object_dy, 0, "As --object_dx, along world y (m)");
 
 namespace dairlib::trifinger_llm {
 class Actuation final : public drake::systems::LeafSystem<double> {
@@ -113,11 +119,25 @@ int Main(int argc, char** argv) {
   auto& pc =
       plant.GetMyMutableContextFromRoot(&simulator.get_mutable_context());
   plant.SetPositions(&pc, robot, settings.sim.q_init_franka);
-  plant.SetPositions(&pc, cube, settings.sim.q_init_objects.at(0));
+  Eigen::VectorXd q_object = settings.sim.q_init_objects.at(0);
+  q_object[4] += FLAGS_object_dx;
+  q_object[5] += FLAGS_object_dy;
+  plant.SetPositions(&pc, cube, q_object);
   simulator.set_target_realtime_rate(FLAGS_realtime_rate < 0
                                          ? settings.sim.realtime_rate
                                          : FLAGS_realtime_rate);
   simulator.set_publish_every_time_step(false);
+  // A frozen experiment (SIGSTOP from the figure pmds' freeze_experiment.py)
+  // must resume in real time, not fast-forward to catch up with the wall
+  // clock: re-baseline the real-time pacing after a wall-clock gap.
+  auto last_step_wall_time = std::chrono::steady_clock::now();
+  simulator.set_monitor([&](const drake::systems::Context<double>&) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last_step_wall_time > std::chrono::milliseconds(250))
+      simulator.ResetStatistics();
+    last_step_wall_time = now;
+    return drake::systems::EventStatus::Succeeded();
+  });
   simulator.Initialize();
   simulator.AdvanceTo(FLAGS_duration);
   return 0;

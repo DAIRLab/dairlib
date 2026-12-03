@@ -74,3 +74,5 @@ Return the fingertip sample and an intermediate goal for the cube, without the c
 Return the required JSON answer. Prioritize selecting and checking one usable first stage. Keep later stages qualitative; do not spend effort optimizing their exact coordinates.
 
 VERIFY, by computing them, that every fingertip sample is inside its C3 tip box and tip_z_band, at least min_fingertip_separation from every other fingertip, and 0.005 m from the cube without penetrating it (center one sphere radius + 0.005 m off its contact face). VERIFY that the curl from the open hand to the sample does not pass through the cube with any finger link. MAKE SURE to consider the limitations of C3 (fingertip spheres only, fixed world-frame tip boxes, short horizon) when selecting a fingertip sample and subgoals, and be sure to consider the LONG-HORIZON PROBLEM!!!
+
+Output length: your whole response, including your private reasoning, is limited to 20,000 tokens. Anything past that limit is cut off, and a cut-off response cannot be used. Keep your reasoning brief and leave room to write the complete required output.

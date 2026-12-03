@@ -1,6 +1,9 @@
 #include "sampling_c3_utils.h"
 
+#include <fstream>
 #include <iostream>
+#include <limits>
+#include <sstream>
 
 #include "common/find_resource.h"
 
@@ -35,6 +38,7 @@ struct BlockRampParams {
   Eigen::Vector4d quaternion_wxyz;
   Eigen::Vector3d position_xyz;
   double ground_friction;
+  std::optional<double> ee_tilt_near_distance;
   template <typename Archive>
   void Serialize(Archive* a) {
     a->Visit(DRAKE_NVP(model));
@@ -42,6 +46,7 @@ struct BlockRampParams {
     a->Visit(DRAKE_NVP(quaternion_wxyz));
     a->Visit(DRAKE_NVP(position_xyz));
     a->Visit(DRAKE_NVP(ground_friction));
+    a->Visit(DRAKE_NVP(ee_tilt_near_distance));
   }
 };
 constexpr char kBlockRampParams[] =
@@ -153,6 +158,33 @@ ModelInstanceIndex AddTInHoleToFrankaPlant(
                     RigidTransform<double>(rotation, params.position_xyz));
   plant->set_gravity_enabled(model, false);
   return model;
+}
+
+systems::TiltFootprint BlockRampTiltFootprint() {
+  const auto params = drake::yaml::LoadYamlFile<BlockRampParams>(
+      FindResourceOrThrow(kBlockRampParams));
+  // ramp.obj sits next to the model file (no mesh scale in ramp.sdf).
+  const std::string mesh =
+      params.model.substr(0, params.model.find_last_of('/') + 1) + "ramp.obj";
+  std::ifstream file(FindResourceOrThrow(mesh));
+  DRAKE_THROW_UNLESS(file.good());
+  const auto& q = params.quaternion_wxyz;
+  const Eigen::Quaterniond rotation(q[0], q[1], q[2], q[3]);
+  Eigen::Vector2d lo = Eigen::Vector2d::Constant(
+      std::numeric_limits<double>::infinity());
+  Eigen::Vector2d hi = -lo;
+  std::string line;
+  while (std::getline(file, line)) {
+    if (line.size() < 2 || line[0] != 'v' || line[1] != ' ') continue;
+    std::istringstream values(line.substr(2));
+    Eigen::Vector3d v;
+    values >> v.x() >> v.y() >> v.z();
+    const Eigen::Vector3d world = rotation * v + params.position_xyz;
+    lo = lo.cwiseMin(world.head<2>());
+    hi = hi.cwiseMax(world.head<2>());
+  }
+  DRAKE_THROW_UNLESS(lo.allFinite() && hi.allFinite());
+  return {lo, hi, params.ee_tilt_near_distance.value_or(0.10)};
 }
 
 ModelInstanceIndex AddBlockRampToFrankaPlant(MultibodyPlant<double>* plant,

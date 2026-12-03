@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <array>
 #include <functional>
 #include <memory>
@@ -11,6 +13,7 @@
 #include "examples/sampling_c3/parameter_headers/lcm_channels.h"
 #include "examples/sampling_c3/parameter_headers/osc_params.h"
 #include "examples/sampling_c3/parameter_headers/sampling_c3_controller_params.h"
+#include "examples/sampling_c3/reposition.h"
 #include "examples/sampling_c3/parameter_headers/visualizer_params.h"
 #include "systems/controllers/LLM_c3_controller.h"
 #include "systems/controllers/LLM_pd_controller.h"
@@ -53,14 +56,21 @@ struct ExecutionParams {
   // C3 force targets are sent only for fingertips measured within this
   // surface distance of the object (m).
   double force_contact_distance;
+  // false: send every fingertip's C3 force regardless of distance. Each
+  // fingertip is gated independently. Omitted: true.
+  std::optional<bool> force_contact_gating;
   template <class A>
   void Serialize(A* a) {
     a->Visit(DRAKE_NVP(max_plan_age));
     a->Visit(DRAKE_NVP(workspace_horizon));
     a->Visit(DRAKE_NVP(force_tracking));
     a->Visit(DRAKE_NVP(force_contact_distance));
+    a->Visit(DRAKE_NVP(force_contact_gating));
   }
 };
+// outward_distance: XY offset of the translated current-to-sample segment
+// (TrifingerLlmController's rectangular reposition path). tolerance and
+// settled_velocity: when the fingertips have settled on a knot or the sample.
 struct RepositionParams {
   double outward_distance, tolerance, settled_velocity;
   template <class A>
@@ -120,11 +130,13 @@ struct Settings {
 struct StablePoses {
   std::vector<Eigen::Vector4d> orientations;
   std::vector<double> heights, probabilities;
+  std::optional<std::vector<int>> goal_pose_indices;
   template <class A>
   void Serialize(A* a) {
     a->Visit(DRAKE_NVP(orientations));
     a->Visit(DRAKE_NVP(heights));
     a->Visit(DRAKE_NVP(probabilities));
+    a->Visit(DRAKE_NVP(goal_pose_indices));
   }
 };
 // In goal_params' kRandom mode, replace the final object pose following
@@ -133,6 +145,12 @@ struct StablePoses {
 // eight orientations; the anything task draws uniformly from its StablePoses.
 // Other goal modes are unchanged.
 void RandomizeFinalGoal(Settings*, unsigned seed);
+// Override only the requested components after the usual seeded goal draw.
+// A negative height preserves the original resting height.
+void OverrideFinalGoal(Settings*, double height, bool initial_orientation);
+// Replace the final goal's world XY with "x,y" (m), keeping its orientation and
+// height; an empty string keeps the generated XY.
+void OverrideFinalGoalXY(Settings*, const std::string& xy);
 // Replace the final object pose with one of the three single topples of the
 // jack's initial stance (sim q_init_objects): the jack rolls over the edge
 // between two of its three ground-contacting capsule ends onto the opposite end
@@ -142,6 +160,42 @@ void ToppleFinalGoal(Settings*, unsigned seed);
 // The pose after toppling `start` (WXYZ quaternion, XYZ) over the edge opposite
 // its ground arm `arm` (0..2: the jack body's x, y, z capsule).
 // Surface clearance (m) between a fingertip sphere (radius 0.01) centered at
+// Elbow-out kinematics. Each finger's base-to-upper and upper-to-middle joint
+// axes meet at its shoulder, and the middle and lower links are 0.16 m, so
+// |tip - shoulder| = 0.32 cos(knee / 2), where knee is the middle-to-lower
+// joint (the joint closest to the tip). A negative knee angle points that joint
+// away from the workspace center (every task starts near -1.4 to -1.6 rad); it
+// can change sign only by straightening the finger at |tip - shoulder| = 0.32 m.
+// Keeping every commanded fingertip within ElbowOutReach() of the shoulder
+// keeps the knee at or below kElbowOutKneeLimit, so the elbow stays out.
+inline constexpr double kElbowOutKneeLimit = -0.2;  // rad
+Vector3d FingerShoulder(int finger);  // world, from urdf/trifinger.urdf
+double ElbowOutReach();               // 0.32 cos(kElbowOutKneeLimit / 2) m
+// The knee (middle-to-lower joint) center for a fingertip below the shoulders
+// at `tip` with the elbow out: the finger's plane holds its shoulder, the tip and the base
+// joint's radial axis, and the knee lies 0.16 m from both, on the outward side.
+Vector3d ElbowOutKnee(int finger, const Vector3d& tip);
+// Surface clearance (m; negative when overlapping) between two fingers' lower
+// links ("stalks", fingertip spheres included) with their elbows out. Each
+// stalk is the convex hull Drake uses for the lower link's mesh, bounded by
+// four capsules along the knee-to-tip axis whose radii taper from 18.4 mm at
+// the knee to 10.7 mm at the tip.
+double StalkClearance(int finger_a, const Vector3d& tip_a, int finger_b,
+                      const Vector3d& tip_b);
+// Each entry packs the three XYZ fingertip centers at one path corner. Each
+// finger's outward offset is shortened (to zero at the least) where the full
+// offset would take a corner beyond ElbowOutReach() of its shoulder.
+using RepositionPath = std::array<VectorXd, 4>;
+RepositionPath MakeRepositionPath(const Settings&, const VectorXd& measured,
+                                  const VectorXd& sample);
+// Batches of corner moves. Within a batch, moving fingers may progress at
+// independent rates. Every pair of fingers must keep 0.02 m fingertip-center
+// separation and nonnegative StalkClearance throughout each batch (stalks are
+// checked at most 2 mm of tip travel apart). A pair whose stalks already
+// overlap at the start may not overlap further. Empty when no ordering of
+// corners keeps every pair clear.
+std::vector<std::array<int, 3>> ScheduleReposition(const RepositionPath&);
+
 // `tip` and the jack at `pose` (WXYZ, XYZ); negative when they overlap.
 double JackClearance(const Eigen::Matrix<double, 7, 1>& pose, const Vector3d& tip);
 // trifinger_manual_start streams its slider fingertip positions here
@@ -208,9 +262,13 @@ class Control {
 
 namespace dairlib::trifinger_llm {
 // Owns the reference's three-XYZ reduced model and the shared LLM controller.
-// Repositioning is measured, synchronized, and independent of the generic
-// Franka repositioner: move all fingers to bisector waypoints opposite the cube,
-// then approach all samples.
+// Repositioning uses measured fingertip positions and is independent of the generic
+// Franka repositioner. Each finger traverses three sides of a rectangle: the
+// current-to-sample segment, translated in XY by outward_distance along its
+// perpendicular on the side away from the object, has two knots (the current
+// location and the sample, offset). Every finger moves out to its first knot,
+// along the translated segment to its second, then back in to its sample.
+// Fingers advance in batches with disjoint swept paths, settling between batches.
 class TrifingerLlmController {
  public:
   // spline (PD only): LLMPDController::UseCubicSpline.
@@ -218,10 +276,17 @@ class TrifingerLlmController {
                                   bool spline = false);
   bool SetSample(const VectorXd&);
   bool SetSubgoal(const VectorXd&);
+  bool SetManualGoal(const VectorXd&);
+  const VectorXd& final_goal() const { return settings_.final; }
   bool SetTrajectory(const lcmt_saved_traj&);
   // With a manual start, C3 begins only after Start() once the fingertips
   // have settled on the sample; leaving C3 requires another Start().
   void RequireStart() { require_start_ = true; }
+  // C3 only: leave C3 mode at the next update (sampling C3's switch to a
+  // lower-cost sample).
+  void RequestReposition() {
+    if (c3_) c3_->RequestReposition();
+  }
   void Start() { start_requested_ = true; }
   bool start_requested() const { return start_requested_; }
   // Publish repositioning before the C3 solve can delay this measured-time
@@ -235,8 +300,16 @@ class TrifingerLlmController {
   const VectorXd& target() const { return subgoal_; }
   bool active() const { return active_; }
   bool ready() const { return ready_; }
-  bool withdrawing() const { return withdraw_; }
-  const VectorXd& waypoint() const { return outward_; }
+  // The current reposition leg: kOut (to the first knot), kAcross (to the
+  // second knot), kIn (to the sample).
+  enum RepositionLeg { kOut = 0, kAcross = 1, kIn = 2 };
+  RepositionLeg leg() const { return leg_; }
+  // True until all fingers have settled on the second knot.
+  bool withdrawing() const { return leg_ != kIn; }
+  // The knot the current leg moves to (the second knot during kIn).
+  const VectorXd& waypoint() const { return knots_[leg_ == kOut ? 0 : 1]; }
+  // The rectangle's two knots (9D), frozen when the sample arrives.
+  const VectorXd& knot(int i) const { return knots_[i]; }
   // Publishes the planner channels of sampling_c3's LLM controllers not
   // published by RunController: execution trajectories and target-generator
   // info, plus, for C3, its current and dynamically feasible plans, contact
@@ -252,13 +325,22 @@ class TrifingerLlmController {
   std::unique_ptr<systems::LLMC3Controller> c3_;
   std::unique_ptr<systems::LLMPDController> pd_;
   std::unique_ptr<Context> context_;
-  VectorXd sample_, subgoal_, outward_;
-  bool have_sample_{false}, new_sample_{false}, withdraw_{true}, ready_{false},
+  VectorXd sample_, subgoal_;
+  std::array<VectorXd, 2> knots_;
+  RepositionLeg leg_{kOut};
+  VectorXd reposition_start_;
+  std::vector<std::array<int, 3>> reposition_schedule_;
+  std::array<int, 3> reposition_progress_{};
+  size_t reposition_batch_{0};
+  bool have_sample_{false}, new_sample_{false}, ready_{false},
       active_{false}, require_start_{false}, start_requested_{false};
   lcmt_saved_traj trajectory_{};
   lcmt_timestamped_saved_traj tracking_{}, mode_message_{}, reposition_{};
   lcmt_sampling_c3_debug debug_{};
   bool clear_c3_sample_{false};
+  systems::RepositionTimer reposition_timer_;
+  bool reposition_complete_{false}, reposition_timed_out_{false}, await_sample_clear_{false};
+  VectorXd rejected_sample_, timeout_hold_;
   // Generalized gravity forces on C3's floating fingertips (constant).
   c3::systems::lcmt_generators::C3OutputGenerator c3_output_;
   c3::systems::lcmt_generators::ContactForceGenerator c3_forces_;
@@ -274,6 +356,10 @@ lcmt_timestamped_saved_traj MakeReference(const VectorXd& p,
 namespace dairlib::trifinger_llm {
 // With manual_start, C3 waits for a rising edge on radio channel 12 (the Xbox
 // Y button, or trifinger_manual_start's "Start C3" button).
+// With sampling (jack C3 only), TrifingerSamplingC3 chooses the samples and
+// subgoals instead of the LLM channels, and the chosen sample is published on
+// SAMPLING_C3_REPOSITION_TARGET.
 int RunController(const Settings&, const std::string& lcm_url, int steps,
-                  bool pd, bool manual_start = false, bool spline = false);
+                  bool pd, bool manual_start = false, bool spline = false,
+                  bool sampling = false);
 }

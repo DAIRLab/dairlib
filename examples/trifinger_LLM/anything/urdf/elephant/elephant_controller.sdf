@@ -197,77 +197,77 @@
         </drake:proximity_properties>
       </collision>
       <collision name="ground_contact_4">
-        <pose>-0.011487 -0.030584 0.028664 0 0 0</pose>
+        <pose>0.028745 0.027813 -0.020287 0 0 0</pose>
         <geometry><sphere><radius>0.001</radius></sphere></geometry>
         <drake:proximity_properties>
           <drake:mu_dynamic>0.3</drake:mu_dynamic>
         </drake:proximity_properties>
       </collision>
       <collision name="ground_contact_5">
-        <pose>0.025833 0.001143 0.035161 0 0 0</pose>
+        <pose>-0.011487 -0.030584 0.028664 0 0 0</pose>
         <geometry><sphere><radius>0.001</radius></sphere></geometry>
         <drake:proximity_properties>
           <drake:mu_dynamic>0.3</drake:mu_dynamic>
         </drake:proximity_properties>
       </collision>
       <collision name="ground_contact_6">
-        <pose>0.054338 -0.000478 -0.001869 0 0 0</pose>
+        <pose>0.025833 0.001143 0.035161 0 0 0</pose>
         <geometry><sphere><radius>0.001</radius></sphere></geometry>
         <drake:proximity_properties>
           <drake:mu_dynamic>0.3</drake:mu_dynamic>
         </drake:proximity_properties>
       </collision>
       <collision name="ground_contact_7">
-        <pose>-0.021949 0.024239 -0.045799 0 0 0</pose>
+        <pose>0.054338 -0.000478 -0.001869 0 0 0</pose>
         <geometry><sphere><radius>0.001</radius></sphere></geometry>
         <drake:proximity_properties>
           <drake:mu_dynamic>0.3</drake:mu_dynamic>
         </drake:proximity_properties>
       </collision>
       <collision name="ground_contact_8">
-        <pose>0.026637 -0.027526 -0.045567 0 0 0</pose>
+        <pose>-0.010937 0.031021 0.027357 0 0 0</pose>
         <geometry><sphere><radius>0.001</radius></sphere></geometry>
         <drake:proximity_properties>
           <drake:mu_dynamic>0.3</drake:mu_dynamic>
         </drake:proximity_properties>
       </collision>
       <collision name="ground_contact_9">
-        <pose>-0.014968 -0.026769 0.035425 0 0 0</pose>
+        <pose>-0.021949 0.024239 -0.045799 0 0 0</pose>
         <geometry><sphere><radius>0.001</radius></sphere></geometry>
         <drake:proximity_properties>
           <drake:mu_dynamic>0.3</drake:mu_dynamic>
         </drake:proximity_properties>
       </collision>
       <collision name="ground_contact_10">
-        <pose>0.041359 0.018812 -0.045377 0 0 0</pose>
+        <pose>0.026637 -0.027526 -0.045567 0 0 0</pose>
         <geometry><sphere><radius>0.001</radius></sphere></geometry>
         <drake:proximity_properties>
           <drake:mu_dynamic>0.3</drake:mu_dynamic>
         </drake:proximity_properties>
       </collision>
       <collision name="ground_contact_11">
-        <pose>-0.014872 -0.030496 0.009539 0 0 0</pose>
+        <pose>-0.014968 -0.026769 0.035425 0 0 0</pose>
         <geometry><sphere><radius>0.001</radius></sphere></geometry>
         <drake:proximity_properties>
           <drake:mu_dynamic>0.3</drake:mu_dynamic>
         </drake:proximity_properties>
       </collision>
       <collision name="ground_contact_12">
-        <pose>0.009250 0.001735 0.036677 0 0 0</pose>
+        <pose>0.041359 0.018812 -0.045377 0 0 0</pose>
         <geometry><sphere><radius>0.001</radius></sphere></geometry>
         <drake:proximity_properties>
           <drake:mu_dynamic>0.3</drake:mu_dynamic>
         </drake:proximity_properties>
       </collision>
       <collision name="ground_contact_13">
-        <pose>-0.057226 0.000810 -0.009915 0 0 0</pose>
+        <pose>0.033996 0.026307 -0.045709 0 0 0</pose>
         <geometry><sphere><radius>0.001</radius></sphere></geometry>
         <drake:proximity_properties>
           <drake:mu_dynamic>0.3</drake:mu_dynamic>
         </drake:proximity_properties>
       </collision>
       <collision name="ground_contact_14">
-        <pose>-0.013450 0.031005 0.011369 0 0 0</pose>
+        <pose>-0.014872 -0.030496 0.009539 0 0 0</pose>
         <geometry><sphere><radius>0.001</radius></sphere></geometry>
         <drake:proximity_properties>
           <drake:mu_dynamic>0.3</drake:mu_dynamic>

@@ -54,7 +54,6 @@ script "start_experiment_text_llm" {
     wait ms 1000;
     restart cmd "wuji_fingertip_osc";
     restart cmd "wuji_sim";
-    restart cmd "visualizer";
     wait ms 5000;
     restart cmd "wuji_fingertip_LLM_c3";
     restart cmd "query_wuji";
@@ -65,6 +64,4 @@ script "end_experiment" {
     stop cmd "wuji_fingertip_osc";
     stop cmd "wuji_sim";
     stop cmd "query_wuji";
-    wait ms 10;
-    stop cmd "visualizer";
 }

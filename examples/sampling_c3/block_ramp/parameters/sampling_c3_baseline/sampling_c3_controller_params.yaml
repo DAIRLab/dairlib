@@ -1,0 +1,36 @@
+# Sampling-C3 baseline for block_ramp (franka_sampling_c3_controller
+# --demo_name=block_ramp --controller_params_file=<this file>): the anything
+# sampling pipeline with the fixed ramp. C3 options, progress and reposition
+# parameters are copies of the LLM+C3 block_ramp files (2026-11-17); the
+# sampling parameters are a copy of anything/parameters/sampling_params.yaml.
+# Goal, sim, OSC, visualization and channels are shared with block_ramp.
+sampling_c3_options_file: examples/sampling_c3/block_ramp/parameters/sampling_c3_baseline/sampling_c3plus_options.yaml
+reposition_params_file: examples/sampling_c3/block_ramp/parameters/sampling_c3_baseline/reposition_params.yaml
+progress_params_file: examples/sampling_c3/block_ramp/parameters/sampling_c3_baseline/progress_params_c3plus.yaml
+sampling_params_file: examples/sampling_c3/block_ramp/parameters/sampling_c3_baseline/sampling_params.yaml
+goal_params_file: examples/sampling_c3/block_ramp/parameters/goal_params.yaml
+
+sim_params_file: examples/sampling_c3/block_ramp/parameters/sim_params.yaml
+vis_params_file: examples/sampling_c3/block_ramp/parameters/vis_params.yaml
+osc_params_file: examples/sampling_c3/block_ramp/parameters/osc_params.yaml
+osqp_settings_file: solvers/osqp_options_default.yaml
+osc_qp_settings_file: examples/sampling_c3/shared_parameters/osc_qp_settings.yaml
+franka_driver_channels_file: common/parameters/franka_drake_lcm_driver_channels.yaml
+lcm_channels_hardware_file: examples/sampling_c3/block_ramp/parameters/lcm_channels_hardware.yaml
+lcm_channels_simulation_file: examples/sampling_c3/block_ramp/parameters/lcm_channels_simulation.yaml
+
+object_models: [examples/sampling_c3/block_ramp/urdf/cube/cube_controller.sdf]
+base_names: [cube]
+
+include_end_effector_orientation: false
+# Tilt the end effector by reposition_params.max_tilt_angle so its flange
+# points away from the cube: only the ball should touch it. This adds an
+# orientation target only; the LCS state is unchanged.
+tilt_ee_away_from_object: true
+# Tilt only while the commanded end effector is 0.35-0.65 m (horizontally) from
+# the robot base; nearer or farther it stays vertical.
+tilt_ee_radius_limits: [0.35, 0.65]
+control_loop_delay_ms: 0
+
+# Controller measurement noise: std 5 mm xy, 2 mm z, 3 deg RPY (Gaussian).
+enable_object_pose_noise: true

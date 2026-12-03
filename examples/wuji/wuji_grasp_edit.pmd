@@ -1,0 +1,224 @@
+group "1_edit" {
+    cmd "edit_000" {
+        exec = "python3 -u examples/wuji/calibration/grasp_editor.py --yaw=0 --tag=user --from=rest";
+        host = "localhost";
+    }
+    cmd "edit_015" {
+        exec = "python3 -u examples/wuji/calibration/grasp_editor.py --yaw=15 --tag=user --from=rest";
+        host = "localhost";
+    }
+    cmd "edit_030" {
+        exec = "python3 -u examples/wuji/calibration/grasp_editor.py --yaw=30 --tag=user --from=rest";
+        host = "localhost";
+    }
+    cmd "edit_045" {
+        exec = "python3 -u examples/wuji/calibration/grasp_editor.py --yaw=45 --tag=user --from=rest";
+        host = "localhost";
+    }
+    cmd "edit_060" {
+        exec = "python3 -u examples/wuji/calibration/grasp_editor.py --yaw=60 --tag=user --from=rest";
+        host = "localhost";
+    }
+    cmd "edit_075" {
+        exec = "python3 -u examples/wuji/calibration/grasp_editor.py --yaw=75 --tag=user --from=rest";
+        host = "localhost";
+    }
+    cmd "edit_090" {
+        exec = "python3 -u examples/wuji/calibration/grasp_editor.py --yaw=90 --tag=user --from=rest";
+        host = "localhost";
+    }
+    cmd "edit_105" {
+        exec = "python3 -u examples/wuji/calibration/grasp_editor.py --yaw=105 --tag=user --from=rest";
+        host = "localhost";
+    }
+    cmd "edit_120" {
+        exec = "python3 -u examples/wuji/calibration/grasp_editor.py --yaw=120 --tag=user --from=rest";
+        host = "localhost";
+    }
+    cmd "edit_135" {
+        exec = "python3 -u examples/wuji/calibration/grasp_editor.py --yaw=135 --tag=user --from=rest";
+        host = "localhost";
+    }
+    cmd "edit_150" {
+        exec = "python3 -u examples/wuji/calibration/grasp_editor.py --yaw=150 --tag=user --from=rest";
+        host = "localhost";
+    }
+    cmd "edit_165" {
+        exec = "python3 -u examples/wuji/calibration/grasp_editor.py --yaw=165 --tag=user --from=rest";
+        host = "localhost";
+    }
+}
+group "2_view" {
+    cmd "vis" {
+        exec = "bazel-bin/examples/wuji/wuji_visualizer --hand=right --meshcat_port=7002 --show_tip_boxes=none";
+        host = "localhost";
+    }
+}
+group "yaw000" {
+    cmd "sim_000" {
+        exec = "examples/wuji/wuji_substep.sh sim 0 user";
+        host = "localhost";
+    }
+    cmd "osc_000" {
+        exec = "examples/wuji/wuji_substep.sh osc 0 user";
+        host = "localhost";
+    }
+    cmd "c3_000" {
+        exec = "examples/wuji/wuji_substep.sh c3 0 user";
+        host = "localhost";
+    }
+}
+group "yaw015" {
+    cmd "sim_015" {
+        exec = "examples/wuji/wuji_substep.sh sim 15 user";
+        host = "localhost";
+    }
+    cmd "osc_015" {
+        exec = "examples/wuji/wuji_substep.sh osc 15 user";
+        host = "localhost";
+    }
+    cmd "c3_015" {
+        exec = "examples/wuji/wuji_substep.sh c3 15 user";
+        host = "localhost";
+    }
+}
+group "yaw030" {
+    cmd "sim_030" {
+        exec = "examples/wuji/wuji_substep.sh sim 30 user";
+        host = "localhost";
+    }
+    cmd "osc_030" {
+        exec = "examples/wuji/wuji_substep.sh osc 30 user";
+        host = "localhost";
+    }
+    cmd "c3_030" {
+        exec = "examples/wuji/wuji_substep.sh c3 30 user";
+        host = "localhost";
+    }
+}
+group "yaw045" {
+    cmd "sim_045" {
+        exec = "examples/wuji/wuji_substep.sh sim 45 user";
+        host = "localhost";
+    }
+    cmd "osc_045" {
+        exec = "examples/wuji/wuji_substep.sh osc 45 user";
+        host = "localhost";
+    }
+    cmd "c3_045" {
+        exec = "examples/wuji/wuji_substep.sh c3 45 user";
+        host = "localhost";
+    }
+}
+group "yaw060" {
+    cmd "sim_060" {
+        exec = "examples/wuji/wuji_substep.sh sim 60 user";
+        host = "localhost";
+    }
+    cmd "osc_060" {
+        exec = "examples/wuji/wuji_substep.sh osc 60 user";
+        host = "localhost";
+    }
+    cmd "c3_060" {
+        exec = "examples/wuji/wuji_substep.sh c3 60 user";
+        host = "localhost";
+    }
+}
+group "yaw075" {
+    cmd "sim_075" {
+        exec = "examples/wuji/wuji_substep.sh sim 75 user";
+        host = "localhost";
+    }
+    cmd "osc_075" {
+        exec = "examples/wuji/wuji_substep.sh osc 75 user";
+        host = "localhost";
+    }
+    cmd "c3_075" {
+        exec = "examples/wuji/wuji_substep.sh c3 75 user";
+        host = "localhost";
+    }
+}
+group "yaw090" {
+    cmd "sim_090" {
+        exec = "examples/wuji/wuji_substep.sh sim 90 user";
+        host = "localhost";
+    }
+    cmd "osc_090" {
+        exec = "examples/wuji/wuji_substep.sh osc 90 user";
+        host = "localhost";
+    }
+    cmd "c3_090" {
+        exec = "examples/wuji/wuji_substep.sh c3 90 user";
+        host = "localhost";
+    }
+}
+group "yaw105" {
+    cmd "sim_105" {
+        exec = "examples/wuji/wuji_substep.sh sim 105 user";
+        host = "localhost";
+    }
+    cmd "osc_105" {
+        exec = "examples/wuji/wuji_substep.sh osc 105 user";
+        host = "localhost";
+    }
+    cmd "c3_105" {
+        exec = "examples/wuji/wuji_substep.sh c3 105 user";
+        host = "localhost";
+    }
+}
+group "yaw120" {
+    cmd "sim_120" {
+        exec = "examples/wuji/wuji_substep.sh sim 120 user";
+        host = "localhost";
+    }
+    cmd "osc_120" {
+        exec = "examples/wuji/wuji_substep.sh osc 120 user";
+        host = "localhost";
+    }
+    cmd "c3_120" {
+        exec = "examples/wuji/wuji_substep.sh c3 120 user";
+        host = "localhost";
+    }
+}
+group "yaw135" {
+    cmd "sim_135" {
+        exec = "examples/wuji/wuji_substep.sh sim 135 user";
+        host = "localhost";
+    }
+    cmd "osc_135" {
+        exec = "examples/wuji/wuji_substep.sh osc 135 user";
+        host = "localhost";
+    }
+    cmd "c3_135" {
+        exec = "examples/wuji/wuji_substep.sh c3 135 user";
+        host = "localhost";
+    }
+}
+group "yaw150" {
+    cmd "sim_150" {
+        exec = "examples/wuji/wuji_substep.sh sim 150 user";
+        host = "localhost";
+    }
+    cmd "osc_150" {
+        exec = "examples/wuji/wuji_substep.sh osc 150 user";
+        host = "localhost";
+    }
+    cmd "c3_150" {
+        exec = "examples/wuji/wuji_substep.sh c3 150 user";
+        host = "localhost";
+    }
+}
+group "yaw165" {
+    cmd "sim_165" {
+        exec = "examples/wuji/wuji_substep.sh sim 165 user";
+        host = "localhost";
+    }
+    cmd "osc_165" {
+        exec = "examples/wuji/wuji_substep.sh osc 165 user";
+        host = "localhost";
+    }
+    cmd "c3_165" {
+        exec = "examples/wuji/wuji_substep.sh c3 165 user";
+        host = "localhost";
+    }
+}

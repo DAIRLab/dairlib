@@ -9,6 +9,8 @@ Current orientation [w,x,y,z]: {object 0 orientation}
 Current model-origin position: {object 0 position}
 Final orientation [w,x,y,z]: {object 0 final orientation goal}
 Final model-origin position: {object 0 final position goal}
+Completion: the cube is done once its position error is at most 0.02 m AND its angular error is at most 0.1 rad, with angular error 2 acos(clamp(abs(dot(q_current,q_goal)),0,1)). The experiment ends, with no further queries, as soon as the cube first meets this tolerance.
+Budget: the whole task has a budget of 15 repositions. Each proposal that is executed (the end effector repositions to your sample and then your trajectory plays back) uses one; proposals that are rejected or whose repositioning times out do not count. The experiment ends after the 15th, so make each one count.
 Current end-effector position: {current ee position}
 Current end-effector velocity, if available: {current ee velocity}
 Observed object velocities and previous execution outcome: {velocities and history or none}
@@ -88,3 +90,5 @@ object 0 goal position: [x, y, z]
 The sample must match trajectory[0].position. The object subgoal must describe the estimated outcome of this trajectory, using model-origin coordinates and a normalized quaternion.
 
 No planning narrative. If file creation is unavailable, return one JSON code block followed by the three lines.
+
+Output length: your whole response, including your private reasoning, is limited to 10,000 tokens. Anything past that limit is cut off, and a cut-off response cannot be used. Keep your reasoning brief and leave room to write the complete required output.

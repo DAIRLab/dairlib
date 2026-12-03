@@ -4,7 +4,10 @@
 
 #include "dairlib/lcmt_c3_state.hpp"
 #include "dairlib/lcmt_radio_out.hpp"
+#include "dairlib/lcmt_sample_buffer.hpp"
+#include "examples/trifinger_LLM/trifinger_sampling.h"
 #include "examples/trifinger_LLM/trifinger_utils.h"
+#include "systems/primitives/object_pose_noise.h"
 #include "systems/robot_lcm_systems.h"
 
 #include "drake/geometry/query_object.h"
@@ -53,7 +56,7 @@ TrifingerLlmController::TrifingerLlmController(const Settings& settings,
       settings_(settings),
       sample_(VectorXd::Zero(9)),
       subgoal_(settings.final),
-      outward_(settings.initial_tips) {
+      knots_{settings.initial_tips, settings.initial_tips} {
   if (pd) {
     pd_ = std::make_unique<systems::LLMPDController>(16, 15,
                                                      settings.controller, 3);
@@ -70,6 +73,11 @@ TrifingerLlmController::TrifingerLlmController(const Settings& settings,
     c3_->set_remove_actor_gravity_from_force_target(true);
     c3_->set_position_constraints_enabled(settings.task.c3_position_constraints);
     c3_->set_velocity_constraints_enabled(settings.task.c3_velocity_constraints);
+    // As the Franka controllers do: penalize changes of the actor velocities
+    // (the nine fingertip velocities lead the LCS velocity block).
+    const auto& options = settings.controller.sampling_c3_options;
+    if (options.ee_acceleration_cost.value_or(0) > 0)
+      c3_->set_acceleration_cost(options.ee_acceleration_cost.value(), 9);
     context_ = c3_->CreateDefaultContext();
   }
   c3_output_context_ = c3_output_.CreateDefaultContext();
@@ -80,13 +88,18 @@ bool TrifingerLlmController::SetSample(const VectorXd& p) {
   if (p.isZero(1e-9)) {
     if (!active_) {
       have_sample_ = false;
+      await_sample_clear_ = false;
       sample_.setZero();
       ready_ = false;
     }
     return true;
   }
   if (active_) return false;
+  if (await_sample_clear_ && p.isApprox(rejected_sample_, 1e-8)) return false;
   if (!have_sample_ || !p.isApprox(sample_, 1e-8)) {
+    await_sample_clear_ = false;
+    reposition_timed_out_ = false;
+    reposition_timer_.Reset();
     sample_ = p;
     new_sample_ = true;
     have_sample_ = true;
@@ -99,6 +112,13 @@ bool TrifingerLlmController::SetSubgoal(const VectorXd& x) {
       std::abs(x.segment<4>(9).norm() - 1) > 1e-3)
     return false;
   subgoal_ = x;
+  return true;
+}
+bool TrifingerLlmController::SetManualGoal(const VectorXd& goal) {
+  if (!require_start_ || !SetSubgoal(goal)) return false;
+  if (!goal.segment<4>(9).isApprox(settings_.final.segment<4>(9), 1e-6))
+    settings_.final_orientation_index = -1;  // Operator-selected orientation.
+  settings_.final = goal;
   return true;
 }
 bool TrifingerLlmController::SetTrajectory(const lcmt_saved_traj& message) {
@@ -163,7 +183,10 @@ void TrifingerLlmController::Advance(T& controller, const VectorXd& x,
     // C3 may plan forces for fingertips that are not touching the object.
     // The OSC turns them into feedforward torque with nothing to push against,
     // and the light fingertips run away, so send only measured contacts' forces.
-    if (c3_) {
+    // Each fingertip is gated by its own distance; a gated fingertip's force
+    // target is zero (no feedforward) while the others keep theirs.
+    // execution_params force_contact_gating: false sends every C3 force.
+    if (c3_ && settings_.execution.force_contact_gating.value_or(true)) {
       model.plant->SetPositions(model.context, x.head(model.plant->num_positions()));
       const auto& query =
           model.plant->get_geometry_query_input_port()
@@ -187,32 +210,13 @@ void TrifingerLlmController::Advance(T& controller, const VectorXd& x,
 lcmt_timestamped_saved_traj TrifingerLlmController::Reposition(
     const VectorXd& x, double time) {
   if (new_sample_) {
-    outward_ = .5 * (x.head(9) + sample_);
-    for (int i = 0; i < 3; ++i) {
-      // Freeze a midpoint-bisector waypoint opposite the measured cube in XY
-      // when the sample arrives; all fingers move to their waypoints together.
-      const Eigen::Vector2d segment =
-          sample_.segment<2>(3 * i) - x.segment<2>(3 * i);
-      Eigen::Vector2d direction;
-      if (segment.norm() > 1e-9) {
-        direction = Eigen::Vector2d(-segment.y(), segment.x()).normalized();
-        if (direction.dot(x.segment<2>(13) -
-                          outward_.segment<2>(3 * i)) > 0)
-          direction = -direction;
-      } else {
-        // Coincident XY endpoints have no unique bisector: move away from
-        // the cube, using the finger's initial radial direction if necessary.
-        direction = x.segment<2>(3 * i) - x.segment<2>(13);
-        if (direction.norm() < 1e-9)
-          direction = settings_.initial_tips.segment<2>(3 * i);
-        direction.normalize();
-      }
-      outward_.segment<2>(3 * i) +=
-          settings_.reposition.outward_distance * direction;
-    }
-    // Every OSC reference stays in the workspace, so the waypoints must too.
-    outward_ = outward_.cwiseMax(settings_.lower).cwiseMin(settings_.upper);
-    withdraw_ = true;
+    const auto path = MakeRepositionPath(settings_, x, sample_);
+    reposition_start_ = path[0];
+    knots_ = {path[1], path[2]};
+    reposition_schedule_ = ScheduleReposition(path);
+    reposition_batch_ = 0;
+    reposition_progress_.fill(0);
+    leg_ = kOut;
     new_sample_ = false;
   }
   const auto settled = [&](const VectorXd& goal) {
@@ -223,22 +227,49 @@ lcmt_timestamped_saved_traj TrifingerLlmController::Reposition(
     return x.segment(16, 9).cwiseAbs().maxCoeff() <
            settings_.reposition.settled_velocity;
   };
-  if (have_sample_ && withdraw_ && settled(outward_)) withdraw_ = false;
-  ready_ = have_sample_ && !withdraw_ && settled(sample_) &&
-           (!require_start_ || start_requested_);
+  VectorXd position = x.head(9);
   VectorXd velocity = VectorXd::Zero(9);
-  if (have_sample_) {
-    const VectorXd goal = withdraw_ ? outward_ : sample_;
+  reposition_complete_ = false;
+  if (have_sample_ && !reposition_schedule_.empty()) {
+    const auto target = [&](int corner) -> const VectorXd& {
+      if (corner == 0) return reposition_start_;
+      if (corner == 3) return sample_;
+      return knots_[corner - 1];
+    };
+    VectorXd goal(9);
+    const auto fill_goal = [&]() {
+      for (int i = 0; i < 3; ++i)
+        goal.segment<3>(3 * i) =
+            target(reposition_schedule_[reposition_batch_][i]).segment<3>(3 * i);
+    };
+    fill_goal();
+    if (settled(goal)) {
+      reposition_progress_ = reposition_schedule_[reposition_batch_];
+      if (reposition_batch_ + 1 == reposition_schedule_.size()) {
+        reposition_complete_ = true;
+      } else {
+        ++reposition_batch_;
+        fill_goal();
+      }
+    }
+    leg_ = static_cast<RepositionLeg>(std::min(
+        2, *std::min_element(reposition_progress_.begin(), reposition_progress_.end())));
     for (int i = 0; i < 3; ++i) {
+      if (reposition_progress_[i] == reposition_schedule_[reposition_batch_][i]) {
+        // Hold the scheduled corner while other fingertips move.
+        position.segment<3>(3 * i) = goal.segment<3>(3 * i);
+        continue;
+      }
       const Vector3d delta = goal.segment<3>(3 * i) - x.segment<3>(3 * i);
       velocity.segment<3>(3 * i) =
-          delta /
-          std::max(.05,
-                   delta.norm() / settings_.controller.reposition_params.speed);
+          delta / std::max(.05, delta.norm() / settings_.controller.reposition_params.speed);
     }
   }
-  auto reference = MakeReference(x.head(9), velocity, time);
-  ClampToWorkspace(settings_, &reference);
+  ready_ = reposition_complete_ && (!require_start_ || start_requested_);
+  if (reposition_timed_out_ && !have_sample_) position = timeout_hold_;
+  auto reference = MakeReference(position, velocity, time);
+  // Preserve the measured reposition path, including waypoints outside the
+  // manipulation box. The OSC continues to enforce articulated joint limits.
   return reference;
 }
 void TrifingerLlmController::Update(
@@ -248,6 +279,24 @@ void TrifingerLlmController::Update(
   DRAKE_THROW_UNLESS(x.size() == 31 && x.allFinite());
   const bool was_active = active_;
   reposition_ = Reposition(x, time);
+  const bool no_schedule = !active_ && have_sample_ && reposition_schedule_.empty();
+  if (no_schedule ||
+      reposition_timer_.Expired(!active_ && have_sample_ && !reposition_complete_,
+                                sample_, time, 8.0)) {
+    rejected_sample_ = sample_;
+    timeout_hold_ = x.head(9);
+    reposition_timed_out_ = await_sample_clear_ = true;
+    reposition_timer_.Reset();
+    have_sample_ = ready_ = new_sample_ = start_requested_ = false;
+    sample_.setZero();
+    trajectory_ = lcmt_saved_traj{};
+    if (c3_) c3_->AbortReposition();
+    if (pd_) pd_->AbortReposition();
+    reposition_ = MakeReference(timeout_hold_, VectorXd::Zero(9), time);
+    std::cout << "Reposition aborted: "
+              << (no_schedule ? "no collision-free schedule" : "exceeded 8 seconds")
+              << "; requesting a new LLM proposal\n";
+  }
   if (!active_ && publish_reposition) publish_reposition(reposition_);
   if (pd_) {
     // UDP publication order is not guaranteed; wait for a matching sample.
@@ -264,6 +313,10 @@ void TrifingerLlmController::Update(
   } else
     Advance(*c3_, x, time);
   clear_c3_sample_ = false;
+  if (reposition_timed_out_ && !active_) {
+    debug_.mode_switch_reason = systems::kRepositionTimeout;
+    debug_.llm_sample_is_valid = false;
+  }
   if (!active_) tracking_ = reposition_;
   if (was_active && !active_) {
     start_requested_ = false;
@@ -280,7 +333,7 @@ void TrifingerLlmController::PublishPlannerChannels(
     drake::lcm::Publish(
         bus, channel, port.template Eval<lcmt_timestamped_saved_traj>(*context_));
   };
-  // The reposition channel carries this class's measured two-stage reference,
+  // The reposition channel carries this class's measured three-leg reference,
   // which replaces the shared controller's generic repositioning trajectory.
   drake::lcm::Publish(bus, channels.repos_trajectory_exec_actor_channel,
                       reposition_);
@@ -346,19 +399,82 @@ void PublishState(drake::lcm::DrakeLcm* bus, const std::string& channel,
     message.state_names[i] = "x" + std::to_string(i);
   drake::lcm::Publish(bus, channel, message);
 }
+// Sampling C3's candidates, their costs and the display buffer, on
+// sampling_c3's channels: SAMPLE_LOCATIONS ("sample_locations", 9 x K, one
+// column of three fingertip XYZs per candidate), SAMPLE_COSTS ("sample_costs",
+// 1 x K) and SAMPLE_BUFFER (nine values per configuration).
+void PublishSamples(drake::lcm::DrakeLcm* bus, const Channels& channels,
+                    const TrifingerSamplingC3::Evaluation& evaluation,
+                    int buffer_length, double time) {
+  const int k = evaluation.candidates.size();
+  if (k == 0) return;
+  const auto publish_block = [&](const std::string& channel,
+                                 const std::string& name,
+                                 const MatrixXd& data) {
+    LcmTrajectory::Trajectory block;
+    block.traj_name = name;
+    block.datatypes = std::vector<std::string>(data.rows(), "double");
+    block.time_vector = VectorXd::Constant(data.cols(), time);
+    block.datapoints = data;
+    lcmt_timestamped_saved_traj message{};
+    message.utime = time * 1e6;
+    message.saved_traj =
+        LcmTrajectory({block}, {name}, name, name, false).GenerateLcmObject();
+    drake::lcm::Publish(bus, channel, message);
+  };
+  MatrixXd locations(9, k), costs(1, k);
+  for (int i = 0; i < k; ++i) {
+    locations.col(i) = evaluation.candidates[i];
+    costs(0, i) = evaluation.costs[i];
+  }
+  publish_block(channels.sample_locations_channel, "sample_locations", locations);
+  publish_block(channels.sample_costs_channel, "sample_costs", costs);
+  lcmt_sample_buffer buffer{};
+  buffer.utime = time * 1e6;
+  buffer.buffer_length = std::max<int>(buffer_length, evaluation.buffer.size());
+  buffer.num_configurations = 9;
+  buffer.num_in_buffer = evaluation.buffer.size();
+  buffer.costs.assign(buffer.buffer_length, 0.f);
+  buffer.configurations.assign(buffer.buffer_length, std::vector<float>(9, 0.f));
+  for (int i = 0; i < buffer.num_in_buffer; ++i) {
+    buffer.costs[i] = evaluation.buffer[i].second;
+    for (int j = 0; j < 9; ++j)
+      buffer.configurations[i][j] = evaluation.buffer[i].first[j];
+  }
+  drake::lcm::Publish(bus, channels.sample_buffer_channel, buffer);
+}
 VectorXd Decode(const lcmt_c3_state& m) {
   return Eigen::Map<const Eigen::VectorXf>(m.state.data(), m.state.size())
       .cast<double>();
 }
 }  // namespace
 int RunController(const Settings& settings, const std::string& lcm_url,
-                  int steps, bool pd, bool manual_start, bool spline) {
+                  int steps, bool pd, bool manual_start, bool spline,
+                  bool sampling) {
   DRAKE_THROW_UNLESS(pd || !spline);
+  DRAKE_THROW_UNLESS(!sampling || (!pd && !manual_start));
   TrifingerLlmController planner(settings, pd, spline);
+  std::unique_ptr<TrifingerSamplingC3> sampler;
+  if (sampling) sampler = std::make_unique<TrifingerSamplingC3>(settings);
   if (manual_start) planner.RequireStart();
   RobotModel robot;
   systems::RobotOutputReceiver receiver(robot.plant);
   auto receiver_context = receiver.CreateDefaultContext();
+  // Isotropic noise from object_pose_noise_position_std (m) and
+  // object_pose_noise_orientation_std_deg, as the Franka controllers do. With
+  // neither set, TriFinger uses half the default xyz standard deviations
+  // (2.5/2.5/1 mm) and the default 3 deg.
+  const auto& noise_params = settings.controller;
+  const bool noisy = noise_params.enable_object_pose_noise.value_or(false);
+  std::unique_ptr<systems::ObjectPoseNoise> pose_noise =
+      noise_params.object_pose_noise_position_std ||
+              noise_params.object_pose_noise_orientation_std_deg
+          ? systems::ObjectPoseNoise::FromStd(
+                noisy, noise_params.object_pose_noise_position_std,
+                noise_params.object_pose_noise_orientation_std_deg)
+          : std::make_unique<systems::ObjectPoseNoise>(
+                noisy, std::random_device{}(), 0.5);
+  auto noise_context = pose_noise->CreateDefaultContext();
   drake::lcm::DrakeLcm bus(lcm_url);
   using drake::lcm::Subscriber;
   Subscriber<lcmt_robot_output> joints(&bus,
@@ -375,6 +491,7 @@ int RunController(const Settings& settings, const std::string& lcm_url,
   int64_t sample_count = 0, subgoal_count = 0, trajectory_count = 0;
   double last_time = -1;
   int updates = 0;
+  int published_evaluation = 0;
   while (!steps || updates < steps) {
     bus.HandleSubscriptions(20);
     if (!joints.count() || !cube.count()) continue;
@@ -397,12 +514,17 @@ int RunController(const Settings& settings, const std::string& lcm_url,
         cube.message().position.size() != 7 ||
         cube.message().velocity.size() != 6)
       continue;
-    if (sample.count() != sample_count) {
+    // Sampling C3 chooses the samples and subgoals itself (below).
+    if (!sampler && sample.count() != sample_count) {
       planner.SetSample(Decode(sample.message()));
       sample_count = sample.count();
     }
-    if (subgoal.count() != subgoal_count) {
-      planner.SetSubgoal(Decode(subgoal.message()));
+    if (!sampler && subgoal.count() != subgoal_count) {
+      const VectorXd goal = Decode(subgoal.message());
+      if (manual_start)
+        planner.SetManualGoal(goal);
+      else
+        planner.SetSubgoal(goal);
       subgoal_count = subgoal.count();
     }
     if (trajectory.count() != trajectory_count) {
@@ -426,11 +548,30 @@ int RunController(const Settings& settings, const std::string& lcm_url,
     const auto& state =
         receiver.get_output_port().Eval<systems::OutputVector<double>>(
             *receiver_context);
+    pose_noise->get_input_port().FixValue(noise_context.get(), cube.message());
+    const auto& measured_object =
+        pose_noise->get_output_port().Eval<lcmt_object_state>(*noise_context);
+    if (settings.controller.enable_object_pose_noise.value_or(false))
+      drake::lcm::Publish(
+          &bus, systems::NoisyObjectStateChannel(
+                    settings.channels.object_state_channels.at(0)),
+          measured_object);
     VectorXd object(13);
-    object << Eigen::Map<const VectorXd>(cube.message().position.data(), 7),
-        Eigen::Map<const VectorXd>(cube.message().velocity.data(), 6);
+    object << Eigen::Map<const VectorXd>(measured_object.position.data(), 7),
+        Eigen::Map<const VectorXd>(measured_object.velocity.data(), 6);
     const VectorXd x =
         robot.State(state.GetPositions(), state.GetVelocities(), object);
+    if (sampler) {
+      sampler->Step(planner, x, state.GetPositions(), time);
+      PublishState(&bus, "SAMPLING_C3_REPOSITION_TARGET",
+                   sampler->chosen_sample(), time);
+      const auto evaluation = sampler->evaluation();
+      if (evaluation.count != published_evaluation) {
+        published_evaluation = evaluation.count;
+        PublishSamples(&bus, settings.channels, evaluation,
+                       settings.controller.sampling_params.N_sample_buffer, time);
+      }
+    }
     planner.Update(x, time, [&](const lcmt_timestamped_saved_traj& reposition) {
       drake::lcm::Publish(&bus,
                           settings.channels.tracking_trajectory_actor_channel,
@@ -448,7 +589,7 @@ int RunController(const Settings& settings, const std::string& lcm_url,
     PublishState(&bus, settings.channels.c3_target_state_channel,
                  planner.target(), time);
     PublishState(&bus, settings.channels.c3_final_target_state_channel,
-                 settings.final, time);
+                 planner.final_goal(), time);
     last_time = time;
     ++updates;
   }
@@ -467,8 +608,16 @@ DEFINE_int32(steps, 0,
              "Stop after this many measured controller updates (0: forever)");
 DEFINE_int32(profile_c3_steps, 0,
              "Benchmark native C3 updates without LCM or simulation");
+DEFINE_double(goal_height, -1, "Jack goal model-origin world z (m); negative keeps the resting height");
+DEFINE_bool(goal_initial_orientation, false, "Keep the jack's initial orientation while retaining the generated XY goal");
+DEFINE_string(goal_xy, "",
+              "Replace the generated goal's world XY with \"x,y\" (m), "
+              "keeping its orientation and height (e.g. to lay out figures)");
 DEFINE_int32(goal_seed, -1,
              "Seed for a kRandom final goal (negative: nondeterministic)");
+DEFINE_bool(sampling, false,
+            "Jack only: sampling C3 (TrifingerSamplingC3) chooses the 9D "
+            "fingertip samples and lookahead subgoals instead of the LLM");
 DEFINE_bool(manual, false,
             "Jack only: the final goal is one random topple of the initial "
             "stance, and C3 starts on a radio channel 12 rising edge "
@@ -483,6 +632,9 @@ int ProfileC3(const dairlib::trifinger_llm::Settings& settings, int steps) {
       model.pairs, settings.controller, 3);
   controller.set_position_constraints_enabled(settings.task.c3_position_constraints);
   controller.set_velocity_constraints_enabled(settings.task.c3_velocity_constraints);
+  const auto& options = settings.controller.sampling_c3_options;
+  if (options.ee_acceleration_cost.value_or(0) > 0)
+    controller.set_acceleration_cost(options.ee_acceleration_cost.value(), 9);
   auto context = controller.CreateDefaultContext();
   dairlib::lcmt_radio_out radio{};
   radio.channel[12] = 1;
@@ -550,9 +702,14 @@ int main(int argc, char** argv) {
   } else {
     dairlib::trifinger_llm::RandomizeFinalGoal(&settings, seed);
   }
+  dairlib::trifinger_llm::OverrideFinalGoal(
+      &settings, FLAGS_goal_height, FLAGS_goal_initial_orientation);
+  dairlib::trifinger_llm::OverrideFinalGoalXY(&settings, FLAGS_goal_xy);
   if (FLAGS_profile_c3_steps > 0)
     return ProfileC3(settings, FLAGS_profile_c3_steps);
+  DRAKE_THROW_UNLESS(!FLAGS_sampling || FLAGS_task == "jack");
   return dairlib::trifinger_llm::RunController(settings, FLAGS_lcm_url,
-                                               FLAGS_steps, false, FLAGS_manual);
+                                               FLAGS_steps, false, FLAGS_manual,
+                                               false, FLAGS_sampling);
 }
 #endif

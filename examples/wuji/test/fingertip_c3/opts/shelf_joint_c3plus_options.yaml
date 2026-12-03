@@ -6,16 +6,26 @@
 # + the 4 closest cube-corner/palm-tile pairs (14 contacts, 56 rays). G/U
 # diagonal and uniform per contact type (finger-cube 100/1/1, cube-palm
 # 100/10/10 for G, U_lambda, U_eta).
-# Grasp: the cube on the middle/ring first links, the thumb on its back (-y)
-# face (calibration/fit_shelf_grasp.py, variant fingers). Yaw 180
-# (wuji_shelf_sim.pmd; test/fingertip_c3/shelf_trial.sh, opts P1_pG100):
-# 3 of 6 runs reach 180 deg in 53-97 s; falls come from C3 stages pushing
-# the cube +y/sideways off the shelf. Palm G 100 (was 30) cut final-QP
-# failures to ~3-5%. Larger G * rho_scale^admm_iter *
-# final_augmented_cost_contact_scaling (>~1e6) makes OSQP hit its iteration
-# limit (zero-input fallback plans); q_cube_v 1e5 and finger G ~100 are both
-# needed for any rotation. Joint OSC: --torque_feedforward --joint_kp=1000
-# --joint_kd=63 --joint_acceleration=200 --joint_limit_horizon=0.01 at 1 kHz.
+# Grasp: the cube centered (y) on the MCP joints, half on the palm, half on
+# the level middle/ring first links, the thumb on its back (-y) face
+# (calibration/fit_shelf_grasp.py, variant mcp). Execution: joint PD
+# (wuji_osc_controller --joint_pd --torque_feedforward), which clamps the plan
+# to the joint limits; C3 runs with --c3_joint_limits=false.
+# Speed: w_Q = w_R = w_G = w_U = 1e-5 scale every cost uniformly (same C3
+# solution in exact arithmetic). Unscaled, the 1e9 cube-position weight gave
+# QP objectives ~-4.6e7 that OSQP (eps 1e-5, examples/sampling_c3/
+# shared_parameters/sampling_c3_qp_settings.yaml) never converged on: every QP
+# ran its 2000 iterations, ~37% failed (zero-input fallbacks), ~4 Hz. Scaled:
+# ~72 ms per solve, ~12 Hz at admm_iter 3, no failures. Removing velocity
+# limits is faster still but C3 then flings the cube.
+# Latency: use_predicted_x0_c3 (nominal_ee_accel 20 rad/s^2): C3 starts from
+# the previous plan's joint state one solve ahead (plans arrive ~80 ms after
+# their measurement; from the measured state the torque feedforward closed a
+# ~5 Hz loop, fingers to 300+ rad/s). With the soft joint PD (default
+# --pd_kp): the 15-deg substep test (test/fingertip_c3/substeps.sh) 9/12,
+# median 0.8 s, no falls; successful stages keep fingers under 10 rad/s.
+# Larger G * rho_scale^admm_iter * final scaling makes OSQP fail; q_cube_v
+# 1e5 and finger G ~100 were needed for rotation (unscaled units); palm G 100.
 # Full 53-state articulated-hand torque MPC.
 admm_iter: 3
 # rho: 0  #This isn't used anywhere!
@@ -56,7 +66,7 @@ u_horizontal_limits: [-2, 2]
 u_vertical_limits: [-2, 2]
 ee_velocity_limits: [-1.5, 1.5]
 
-use_predicted_x0_c3: false
+use_predicted_x0_c3: true
 use_predicted_x0_repos: false
 use_predicted_x0_reset_mechanism: false  # Resets if prediction is too far.
 
@@ -82,7 +92,7 @@ planning_dt_pose: 0.05
 lcs_dt_resolution: 4
 # Heuristic joint acceleration bound (rad/s^2) for optional prediction;
 # predicted x0 is disabled for the articulated model.
-nominal_ee_accel: 2
+nominal_ee_accel: 20
 
 # The palm is the fixed environment for cube support. No bin walls.
 include_walls: false
@@ -101,15 +111,15 @@ Kd_for_ee_pd_rollout: [18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 1
 # Matrix scaling
 # Keep tracking and consensus costs on the tested absolute numerical scale.
 # Increasing all of them together substantially increases OSQP solve time.
-w_Q: 1
-w_R: 1
-w_G: 1
-w_U: 1
+w_Q: 1e-5
+w_R: 1e-5
+w_G: 1e-5
+w_U: 1e-5
 
 q_vector: [1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1, 1, 1, 1, 1e+09, 1e+09, 1e+09, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1000, 1000, 0.1, 100000, 100000, 100000]
 r_vector: [10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10]
 
-final_augmented_cost_contact_scaling: 100
+final_augmented_cost_contact_scaling: 30
 final_augmented_cost_contact_indices: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55]
 planar_demo: false
 

@@ -2,8 +2,8 @@
 
 This example follows the `3d_printer` setup with a different ramp and object:
 an 8 cm cube starts on the table beside a fixed three-step ramp and must be
-pushed onto the ramp's top platform, finishing yawed 180 degrees from its
-initial orientation. It uses `franka_LLM_c3_controller` (or
+pushed onto the ramp's top platform, finishing with the same orientation as
+it started (no rotation). It uses `franka_LLM_c3_controller` (or
 `franka_LLM_pd_controller`) with `--demo_name=block_ramp`. All example-specific
 YAML files live in `parameters/`; the models live in `urdf/`.
 
@@ -84,3 +84,18 @@ For hardware, the external tracker must publish the cube pose as
 `lcmt_object_state` on `OBJECT_CUBE_STATE`. Review the ramp pose and all
 robot/workspace limits before running `franka_LLM_hardware_block_ramp.pmd` on a
 real robot.
+
+## Logged experiments and metrics
+
+`start_experiment_logs` (vision query), `start_experiment_text_llm_logs`
+(`franka_LLM_sim_block_ramp.pmd`) and `start_experiment_logs[_spline]`
+(`franka_LLM_pd_sim_block_ramp.pmd`) start `start_logging` before the simulator;
+logs and a parameter snapshot go to `/home/ericcui/logs/<YYYY>/<MM_DD_YY>/<NNNNNN>/`.
+The query client stops querying once the cube first reaches the tight tolerance
+(2 cm / 0.1 rad, 3D position) or after 15 completed repositions
+(`--max-repositions`); failed or timed-out queries do not count. Extract metrics with
+
+    python3 examples/sampling_c3/extract_llm_metrics.py <log folder>
+
+which reports per-query, per-reposition, and per-C3-mode (PD: playback) times
+and the times to the loose (5 cm / 0.4 rad) and tight tolerances.

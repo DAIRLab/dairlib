@@ -1,0 +1,73 @@
+{
+  "description": "Hand-set grasp (grasp_editor.py) (copied from user_yaw15: same geometry, cube 90-deg symmetric)",
+  "joint_positions": [
+    0.151,
+    0.001,
+    1.018,
+    1.472,
+    -0.23,
+    0.217,
+    1.5250000000000001,
+    1.1460000000000001,
+    -0.03,
+    0.14,
+    1.2530000000000001,
+    1.318,
+    -0.099,
+    -0.031,
+    1.246,
+    1.266,
+    -0.201,
+    0.661,
+    1.814,
+    0.555
+  ],
+  "cube_center": [
+    0.004,
+    0.114,
+    0.046
+  ],
+  "cube_yaw_degrees": 105,
+  "c3_contacts": [
+    [
+      "thumb_distal",
+      7.3
+    ],
+    [
+      "thumb_middle",
+      19.36
+    ],
+    [
+      "index_finger_distal",
+      4.58
+    ],
+    [
+      "index_finger_proximal_abd",
+      5.71
+    ],
+    [
+      "middle_finger_proximal_abd",
+      0.3
+    ],
+    [
+      "middle_finger_distal",
+      0.6
+    ],
+    [
+      "ring_finger_proximal_abd",
+      0.28
+    ],
+    [
+      "ring_finger_distal",
+      0.68
+    ],
+    [
+      "pinky_proximal_abd",
+      18.94
+    ],
+    [
+      "pinky_proximal",
+      19.62
+    ]
+  ]
+}

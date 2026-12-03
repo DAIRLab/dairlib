@@ -6,10 +6,10 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../meshes/right/r_mount.obj" />
+        <mesh filename="../meshes/right/visual/r_mount.obj" />
       </geometry>
       <material name="matte_black">
-        <color rgba="0 0 0 1" />
+        <color rgba="0.17 0.17 0.17 1" />
       </material>
     </visual>
     <collision>
@@ -25,10 +25,10 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../meshes/right/r_wrist.obj" />
+        <mesh filename="../meshes/right/visual/r_wrist.obj" />
       </geometry>
-      <material name="matte_black">
-        <color rgba="0 0 0 1" />
+      <material name="palm_steel">
+        <color rgba="0.44 0.45 0.46 1" />
       </material>
     </visual>
     <collision>
@@ -53,10 +53,10 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../meshes/right/r_thumb_proximal.obj" />
+        <mesh filename="../meshes/right/visual/r_thumb_proximal.obj" />
       </geometry>
-      <material name="metal_silver">
-        <color rgba="0.64 0.66 0.69 1" />
+      <material name="black">
+        <color rgba="0.2 0.2 0.21 1" />
       </material>
     </visual>
     <collision>
@@ -83,10 +83,10 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../meshes/right/r_thumb_proximal_abd.obj" />
+        <mesh filename="../meshes/right/visual/r_thumb_proximal_abd.obj" />
       </geometry>
-      <material name="metal_silver">
-        <color rgba="0.64 0.66 0.69 1" />
+      <material name="steel">
+        <color rgba="0.4 0.41 0.42 1" />
       </material>
     </visual>
     <collision>
@@ -113,10 +113,10 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../meshes/right/r_thumb_middle.obj" />
+        <mesh filename="../meshes/right/visual/r_thumb_middle.obj" />
       </geometry>
-      <material name="metal_silver">
-        <color rgba="0.64 0.66 0.69 1" />
+      <material name="black">
+        <color rgba="0.2 0.2 0.21 1" />
       </material>
     </visual>
     <collision>
@@ -143,10 +143,10 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../meshes/right/r_thumb_distal.obj" />
+        <mesh filename="../meshes/right/visual/r_thumb_distal.obj" />
       </geometry>
-      <material name="metal_silver">
-        <color rgba="0.64 0.66 0.69 1" />
+      <material name="black">
+        <color rgba="0.2 0.2 0.21 1" />
       </material>
     </visual>
     <collision>
@@ -184,10 +184,10 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../meshes/right/r_index_finger_proximal.obj" />
+        <mesh filename="../meshes/right/visual/r_index_finger_proximal.obj" />
       </geometry>
-      <material name="metal_silver">
-        <color rgba="0.64 0.66 0.69 1" />
+      <material name="black">
+        <color rgba="0.2 0.2 0.21 1" />
       </material>
     </visual>
     <collision>
@@ -214,10 +214,10 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../meshes/right/r_index_finger_proximal_abd.obj" />
+        <mesh filename="../meshes/right/visual/r_index_finger_proximal_abd.obj" />
       </geometry>
-      <material name="metal_silver">
-        <color rgba="0.64 0.66 0.69 1" />
+      <material name="steel">
+        <color rgba="0.4 0.41 0.42 1" />
       </material>
     </visual>
     <collision>
@@ -244,10 +244,10 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../meshes/right/r_index_finger_middle.obj" />
+        <mesh filename="../meshes/right/visual/r_index_finger_middle.obj" />
       </geometry>
-      <material name="metal_silver">
-        <color rgba="0.64 0.66 0.69 1" />
+      <material name="steel">
+        <color rgba="0.4 0.41 0.42 1" />
       </material>
     </visual>
     <collision>
@@ -274,10 +274,10 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../meshes/right/r_index_finger_distal.obj" />
+        <mesh filename="../meshes/right/visual/r_index_finger_distal.obj" />
       </geometry>
-      <material name="metal_silver">
-        <color rgba="0.64 0.66 0.69 1" />
+      <material name="black">
+        <color rgba="0.2 0.2 0.21 1" />
       </material>
     </visual>
     <collision>
@@ -315,10 +315,10 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../meshes/right/r_middle_finger_proximal.obj" />
+        <mesh filename="../meshes/right/visual/r_middle_finger_proximal.obj" />
       </geometry>
-      <material name="metal_silver">
-        <color rgba="0.64 0.66 0.69 1" />
+      <material name="black">
+        <color rgba="0.2 0.2 0.21 1" />
       </material>
     </visual>
     <collision>
@@ -345,10 +345,10 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../meshes/right/r_middle_finger_proximal_abd.obj" />
+        <mesh filename="../meshes/right/visual/r_middle_finger_proximal_abd.obj" />
       </geometry>
-      <material name="metal_silver">
-        <color rgba="0.64 0.66 0.69 1" />
+      <material name="steel">
+        <color rgba="0.4 0.41 0.42 1" />
       </material>
     </visual>
     <collision>
@@ -375,10 +375,10 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../meshes/right/r_middle_finger_middle.obj" />
+        <mesh filename="../meshes/right/visual/r_middle_finger_middle.obj" />
       </geometry>
-      <material name="metal_silver">
-        <color rgba="0.64 0.66 0.69 1" />
+      <material name="steel">
+        <color rgba="0.4 0.41 0.42 1" />
       </material>
     </visual>
     <collision>
@@ -405,10 +405,10 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../meshes/right/r_middle_finger_distal.obj" />
+        <mesh filename="../meshes/right/visual/r_middle_finger_distal.obj" />
       </geometry>
-      <material name="metal_silver">
-        <color rgba="0.64 0.66 0.69 1" />
+      <material name="black">
+        <color rgba="0.2 0.2 0.21 1" />
       </material>
     </visual>
     <collision>
@@ -446,10 +446,10 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../meshes/right/r_ring_finger_proximal.obj" />
+        <mesh filename="../meshes/right/visual/r_ring_finger_proximal.obj" />
       </geometry>
-      <material name="metal_silver">
-        <color rgba="0.64 0.66 0.69 1" />
+      <material name="black">
+        <color rgba="0.2 0.2 0.21 1" />
       </material>
     </visual>
     <collision>
@@ -476,10 +476,10 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../meshes/right/r_ring_finger_proximal_abd.obj" />
+        <mesh filename="../meshes/right/visual/r_ring_finger_proximal_abd.obj" />
       </geometry>
-      <material name="metal_silver">
-        <color rgba="0.64 0.66 0.69 1" />
+      <material name="steel">
+        <color rgba="0.4 0.41 0.42 1" />
       </material>
     </visual>
     <collision>
@@ -506,10 +506,10 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../meshes/right/r_ring_finger_middle.obj" />
+        <mesh filename="../meshes/right/visual/r_ring_finger_middle.obj" />
       </geometry>
-      <material name="metal_silver">
-        <color rgba="0.64 0.66 0.69 1" />
+      <material name="steel">
+        <color rgba="0.4 0.41 0.42 1" />
       </material>
     </visual>
     <collision>
@@ -536,10 +536,10 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../meshes/right/r_ring_finger_distal.obj" />
+        <mesh filename="../meshes/right/visual/r_ring_finger_distal.obj" />
       </geometry>
-      <material name="metal_silver">
-        <color rgba="0.64 0.66 0.69 1" />
+      <material name="black">
+        <color rgba="0.2 0.2 0.21 1" />
       </material>
     </visual>
     <collision>
@@ -577,10 +577,10 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../meshes/right/r_pinky_proximal.obj" />
+        <mesh filename="../meshes/right/visual/r_pinky_proximal.obj" />
       </geometry>
-      <material name="metal_silver">
-        <color rgba="0.64 0.66 0.69 1" />
+      <material name="black">
+        <color rgba="0.2 0.2 0.21 1" />
       </material>
     </visual>
     <collision>
@@ -607,10 +607,10 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../meshes/right/r_pinky_proximal_abd.obj" />
+        <mesh filename="../meshes/right/visual/r_pinky_proximal_abd.obj" />
       </geometry>
-      <material name="metal_silver">
-        <color rgba="0.64 0.66 0.69 1" />
+      <material name="steel">
+        <color rgba="0.4 0.41 0.42 1" />
       </material>
     </visual>
     <collision>
@@ -637,10 +637,10 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../meshes/right/r_pinky_middle.obj" />
+        <mesh filename="../meshes/right/visual/r_pinky_middle.obj" />
       </geometry>
-      <material name="metal_silver">
-        <color rgba="0.64 0.66 0.69 1" />
+      <material name="steel">
+        <color rgba="0.4 0.41 0.42 1" />
       </material>
     </visual>
     <collision>
@@ -667,10 +667,10 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../meshes/right/r_pinky_distal.obj" />
+        <mesh filename="../meshes/right/visual/r_pinky_distal.obj" />
       </geometry>
-      <material name="metal_silver">
-        <color rgba="0.64 0.66 0.69 1" />
+      <material name="black">
+        <color rgba="0.2 0.2 0.21 1" />
       </material>
     </visual>
     <collision>

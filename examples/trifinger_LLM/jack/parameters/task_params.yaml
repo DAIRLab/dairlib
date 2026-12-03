@@ -1,17 +1,19 @@
-# Offsets from each measured initial fingertip XYZ, in finger order. The fingers
-# start outside the jack, so each box extends farther toward the jack (finger 1
-# along -y; fingers 2/3 along -/+x and +y) than radially outward, where high
-# targets leave the articulated fingers' reach.
-lower_offsets: [-0.08, -0.10, -0.06, -0.10, -0.04, -0.06, -0.04, -0.04, -0.06]
-upper_offsets: [0.08, 0.04, 0.04, 0.04, 0.08, 0.04, 0.10, 0.08, 0.04]
+# Each finger has its own XY box centered on its reference initial position:
+# +/-0.14 m independently in X and Y (0.28 m side length).
+# Z remains [0.015, 0.121445855766] m in world coordinates: the top of the
+# resting jack plus 0.04 m clearance. Offsets below are relative to initial tips.
+# Simultaneous articulated IK still validates sample targets.
+lower_offsets: [-0.14, -0.14, -0.0650000001052, -0.14, -0.14, -0.0650000000757, -0.14, -0.14, -0.0650000000757]
+upper_offsets: [0.14, 0.14, 0.0414458556606, 0.14, 0.14, 0.0414458556901, 0.14, 0.14, 0.0414458556901]
 # From sampling_c3 jacktoy's pairs: each fingertip's closest capsule, and the
 # three ground-closest of the six capsule-end spheres.
 # C3's fingertip position constraints extend the workspace by this much (XYZ, m).
 c3_workspace_expansion: [0.02, 0.02, 0.01]
 # false: no position constraints in C3's QP (iC3 trifinger structure); the
-# OSC references are still clamped to the workspace above.
+# Active C3/PD references are clamped; reposition references bypass this box.
 c3_position_constraints: false
-# false: no fingertip velocity constraints in C3's QP.
-c3_velocity_constraints: false
+# Bound only fingertip XYZ velocities in C3 using ee_velocity_limits from
+# sampling_c3plus_options.yaml; object velocities remain unconstrained.
+c3_velocity_constraints: true
 tip_contacts: 1
 ground_contacts: 3

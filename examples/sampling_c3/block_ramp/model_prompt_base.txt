@@ -6,13 +6,15 @@ Current orientation [w,x,y,z]: {object 0 orientation}
 Current model-origin position: {object 0 position}
 Final orientation [w,x,y,z]: {object 0 final orientation goal}
 Final model-origin position: {object 0 final position goal}
+Completion: the cube is done once its position error is at most 0.02 m AND its angular error is at most 0.1 rad, with angular error 2 acos(clamp(abs(dot(q_current,q_goal)),0,1)). The experiment ends, with no further queries, as soon as the cube first meets this tolerance.
+Budget: the whole task has a budget of 15 repositions. Each proposal that is executed (the end effector repositions to your sample and then C3 runs) uses one; proposals that are rejected or whose repositioning times out do not count. The experiment ends after the 15th, so make each one count.
 Current end-effector position: {current ee position}
 
 Environment: table at z=-0.029 m and fixed ramp.sdf with ramp.obj and collision parts ramp_convex_0.obj–ramp_convex_5.obj (deck) and ramp_rail_0.obj–ramp_rail_11.obj (thin side rails along both deck edges).
 Ramp-link world orientation [w,x,y,z]: {ramp link world orientation}
 Ramp-link world position: {ramp link world position}
 
-The destination is the cube resting on the ramp’s top platform, yawed 180 degrees about world z from its initial orientation. The cube’s collision geometry is symmetric; use its model frame to distinguish the goal orientation. Use supplied velocities and execution history when available.
+The destination is the cube resting on the ramp’s top platform, with the same orientation as its initial pose (no rotation is required). Keep the cube's yaw unchanged while moving it. Use supplied velocities and execution history when available.
 
 LOCAL EXECUTION
 Choose the sample and subgoal together so that C3’s immediate pursuit produces the first required motion. Do not give it a target beyond an obstacle or contact change and expect it to discover the detour. End the stage at a meaningful, supported configuration before a different pushing contact is required. Preserve access for that next contact. Ensure that the subgoal is a stable configuration. DO NOT return a subgoal unless you have EXPLICITLY checked it is stable. 
@@ -50,3 +52,5 @@ Plan the complete route qualitatively; compute coordinates only for the selected
 sample location: [x, y, z]
 object 0 goal orientation: [w, x, y, z]
 object 0 goal position: [x, y, z]
+
+Output length: your whole response, including your private reasoning, is limited to 20,000 tokens. Anything past that limit is cut off, and a cut-off response cannot be used. Keep your reasoning brief and leave room to write the complete required output.

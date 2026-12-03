@@ -1,16 +1,22 @@
 group "simulations" {
     cmd "wuji_yaw_sim" {
-        exec = "bazel-bin/examples/wuji/wuji_sim --hand=right --yaw_mpc --tip_standoff=0.005 --publish_rate=1000 --realtime_rate=1 --meshcat --meshcat_port=7000";
+        exec = "bazel-bin/examples/wuji/wuji_sim --hand=right --yaw_mpc --tip_standoff=0.005 --grasp=shelf --object=cube --cube_drop_height=0.002 --publish_rate=1000 --realtime_rate=1 --meshcat --meshcat_port=7000";
         host = "localhost";
     }
 }
 group "controllers" {
     cmd "wuji_yaw_osc" {
-        exec = "bazel-bin/examples/wuji/wuji_osc_controller --hand=right --yaw_mpc --force_tracking=false --torque_feedforward --controller_frequency=1000 --joint_kp=1000 --joint_kd=63 --joint_acceleration=200";
+        exec = "bazel-bin/examples/wuji/wuji_osc_controller --hand=right --yaw_mpc --grasp=shelf --force_tracking=false --torque_feedforward --controller_frequency=1000 --joint_pd --joint_acceleration=200";
         host = "localhost";
     }
     cmd "wuji_yaw_c3" {
-        exec = "bazel-bin/examples/wuji/wuji_fingertip_c3_controller --hand=right --yaw_mpc --model=joint --yaw_degrees=180 --tip_standoff=0.005 --c3_options_file=examples/wuji/test/fingertip_c3/opts/O14_qj1000_n3a3.yaml --lookahead_angle=0.4 --regrasp --lcs_palm=boxes --position_feedback=1 --regrasp_path=flat_curl --reposition_speed=2 --reposition_margin=0.005 --contact_gap=0.001 --settle_yaw_degrees=5.73 --success_yaw_degrees=5.73 --stall_regress=3";
+        exec = "bazel-bin/examples/wuji/wuji_fingertip_c3_controller --hand=right --yaw_mpc --yaw_degrees=180 --tip_standoff=0.005 --object=cube --model=joint --joint_contacts=spheres --c3_joint_limits=false --grasp=shelf --lcs_palm=tiles --lookahead_angle=0.26 --position_feedback=1 --contact_gap=0.001 --plan_clock=measurement --initial_reposition=none --regrasp --regrasp_path=flat_curl --reposition_speed=2 --reposition_margin=0.005 --settle_yaw_degrees=5.73 --success_yaw_degrees=5.73 --stall_regress=3 --stall_window=6";
+        host = "localhost";
+    }
+}
+group "debug" {
+    cmd "lcm-spy" {
+        exec = "bazel-bin/lcmtypes/dair-lcm-spy";
         host = "localhost";
     }
 }

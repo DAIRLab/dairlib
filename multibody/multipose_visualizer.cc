@@ -32,7 +32,9 @@ MultiposeVisualizer::MultiposeVisualizer(string model_file, int num_poses,
                                          string weld_frame_to_world,
                                          std::shared_ptr<Meshcat> meshcat,
                                          const std::string& pose_trace_name,
-                                         const Eigen::VectorXd& rgb)
+                                         const Eigen::VectorXd& rgb,
+                                         const std::string& meshcat_prefix,
+                                         const drake::math::RigidTransform<double>& weld_pose)
     : num_poses_(num_poses) {
   DRAKE_DEMAND(num_poses == alpha_scale.size());
   DiagramBuilder<double> builder;
@@ -51,7 +53,7 @@ MultiposeVisualizer::MultiposeVisualizer(string model_file, int num_poses,
       plant_->WeldFrames(
           plant_->world_frame(),
           plant_->GetFrameByName(weld_frame_to_world, model_indices_.at(i)),
-          drake::math::RigidTransform<double>(Eigen::Vector3d::Zero()));
+          weld_pose);
     }
   }
 
@@ -69,10 +71,11 @@ MultiposeVisualizer::MultiposeVisualizer(string model_file, int num_poses,
           plant_->GetVisualGeometriesForBody(plant_->get_body(body_index));
       for (const auto& geometry_id : geometry_ids) {
         const auto& prop = inspector.GetIllustrationProperties(geometry_id);
-        if (prop && prop->HasProperty("phong", "diffuse")) {
+        if (prop) {
           drake::geometry::IllustrationProperties new_props(*prop);
           auto phong =
-              prop->GetProperty<drake::geometry::Rgba>("phong", "diffuse");
+              prop->GetPropertyOrDefault<drake::geometry::Rgba>(
+                  "phong", "diffuse", drake::geometry::Rgba(.9, .9, .9, 1));
 
           // Scale alpha value, threshold to [0,1]
           double new_alpha = alpha_scale(i - 2) * phong.a();
@@ -84,7 +87,11 @@ MultiposeVisualizer::MultiposeVisualizer(string model_file, int num_poses,
             phong.set(phong.r(), phong.g(), phong.b(), new_alpha);
           }
 
-          new_props.UpdateProperty("phong", "diffuse", phong);
+          if (new_props.HasProperty("phong", "diffuse")) {
+            new_props.UpdateProperty("phong", "diffuse", phong);
+          } else {
+            new_props.AddProperty("phong", "diffuse", phong);
+          }
           scene_graph->AssignRole(plant_->get_source_id().value(), geometry_id,
                                   new_props,
                                   drake::geometry::RoleAssign::kReplace);
@@ -98,9 +105,11 @@ MultiposeVisualizer::MultiposeVisualizer(string model_file, int num_poses,
   } else {
     meshcat_ = meshcat;
   }
+  drake::geometry::MeshcatVisualizerParams params;
+  if (!meshcat_prefix.empty()) params.prefix = meshcat_prefix;
   meshcat_visualizer_ =
       &drake::geometry::MeshcatVisualizer<double>::AddToBuilder(
-          &builder, *scene_graph, meshcat_);
+          &builder, *scene_graph, meshcat_, params);
 
   diagram_ = builder.Build();
   diagram_context_ = diagram_->CreateDefaultContext();

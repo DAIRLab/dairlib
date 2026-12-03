@@ -1,4 +1,5 @@
 """Reference URDF kinematics and per-finger workspace/proposal validation."""
+from collections import deque
 from pathlib import Path
 import xml.etree.ElementTree as ET
 import numpy as np
@@ -7,6 +8,118 @@ import yaml
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parents[1]
 TIPS = ("fingertip_1", "fingertip_2", "fingertip_3")
+# Elbow-out kinematics (trifinger_utils.h): |tip - shoulder| = 0.32 cos(knee / 2)
+# for the middle-to-lower joint (closest to the tip). A negative knee points
+# that joint away from the workspace center, and it can only change sign by
+# straightening the finger, so IK keeps knee <= KNEE_LIMIT and reposition
+# corners stay within ELBOW_OUT_REACH of the shoulder.
+KNEE_LIMIT = -0.2
+ELBOW_OUT_REACH = .32 * np.cos(KNEE_LIMIT / 2)
+KNEE_JOINTS = tuple(f"finger_middle_to_lower_joint_{s}" for s in (0, 120, 240))
+
+
+def finger_shoulder(finger):
+    """World shoulder of a finger (urdf/trifinger.urdf), as FingerShoulder."""
+    angle = np.pi / 2 - finger * 2 * np.pi / 3
+    return np.array([.04 * np.cos(angle), .04 * np.sin(angle), .29])
+
+
+def _offset_within_reach(point, direction, shoulder, reach=ELBOW_OUT_REACH):
+    """Largest s >= 0 keeping point + s*direction (XY) within reach; 0 if out."""
+    r = np.asarray(point, dtype=float) - shoulder
+    b = direction @ r[:2]
+    c = r @ r - reach * reach
+    if c > 0:
+        return 0.
+    return -b + np.sqrt(b * b - c)
+
+
+def elbow_out_knee(finger, tips):
+    """Knee centers (n x 3) for fingertips `tips` (n x 3), as ElbowOutKnee."""
+    tips = np.atleast_2d(np.asarray(tips, dtype=float))
+    shoulder = finger_shoulder(finger)
+    angle = np.pi / 2 - finger * 2 * np.pi / 3
+    radial = np.array([np.cos(angle), np.sin(angle), 0.])
+    reach = tips - shoulder
+    length = np.linalg.norm(reach, axis=1, keepdims=True)
+    along = reach / length
+    outward = radial - (along @ radial)[:, None] * along
+    norm = np.linalg.norm(outward, axis=1, keepdims=True)
+    outward = np.where(norm < 1e-9, np.array([0., 0., 1.]), outward / np.maximum(norm, 1e-300))
+    height = np.sqrt(np.maximum(0., .16 ** 2 - length ** 2 / 4))
+    return shoulder + reach / 2 + height * outward
+
+
+# Lower link ("stalk") convex hull about the knee-to-tip axis, as
+# trifinger_utils.cc: capsule i spans [STALK_BREAKS[i], STALK_BREAKS[i+1]]
+# (0 at the knee, 1 at the tip) with radius STALK_RADII[i].
+STALK_BREAKS = np.array([-.013 / .16, .4, .7, .88, 1.])
+STALK_RADII = np.array([.0184, .015, .0123, .0107])
+STALK_STEP = .002
+
+
+def _stalks(finger, tips):
+    """Stalk breakpoints (n x 5 x 3) for fingertips (n x 3)."""
+    tips = np.atleast_2d(np.asarray(tips, dtype=float))
+    knees = elbow_out_knee(finger, tips)
+    return knees[:, None] + STALK_BREAKS[None, :, None] * (tips - knees)[:, None]
+
+
+def _segment_distance(p1, q1, p2, q2):
+    """Closest distance between broadcast segment arrays (..., 3)."""
+    d1, d2, r = q1 - p1, q2 - p2, p1 - p2
+    a = np.einsum("...i,...i", d1, d1)
+    e = np.einsum("...i,...i", d2, d2)
+    f = np.einsum("...i,...i", d2, r)
+    c = np.einsum("...i,...i", d1, r)
+    b = np.einsum("...i,...i", d1, d2)
+    a, e, f, c, b = np.broadcast_arrays(a, e, f, c, b)
+    eps = 1e-14
+    safe_a, safe_e = np.where(a > eps, a, 1.), np.where(e > eps, e, 1.)
+    denominator = a * e - b * b
+    s = np.where(denominator > 0,
+                 np.clip((b * f - c * e) / np.where(denominator > 0, denominator, 1.), 0, 1), 0.)
+    t = (b * s + f) / safe_e
+    s = np.where(t < 0, np.clip(-c / safe_a, 0, 1), np.where(t > 1, np.clip((b - c) / safe_a, 0, 1), s))
+    t = np.clip(t, 0, 1)
+    # Degenerate segments.
+    s = np.where(a <= eps, 0., np.where(e <= eps, np.clip(-c / safe_a, 0, 1), s))
+    t = np.where(e <= eps, 0., np.where(a <= eps, np.clip(f / safe_e, 0, 1), t))
+    residual = p1 + s[..., None] * d1 - p2 - t[..., None] * d2
+    return np.linalg.norm(residual, axis=-1)
+
+
+def _stalk_clearance(a, b):
+    """All-pairs capsule-model clearance (na x nb) between stalk arrays."""
+    a, b = a[:, None, :, None], b[None, :, None, :]
+    distance = _segment_distance(a[..., :-1, :, :], a[..., 1:, :, :],
+                                 b[..., :-1, :], b[..., 1:, :])
+    return (distance - STALK_RADII[:, None] - STALK_RADII[None, :]).min(axis=(-2, -1))
+
+
+def stalk_clearance(finger_a, tip_a, finger_b, tip_b):
+    """Lower-link surface clearance (m) of two fingers, as StalkClearance."""
+    return float(_stalk_clearance(_stalks(finger_a, tip_a), _stalks(finger_b, tip_b))[0, 0])
+
+
+def _stalk_sweep(finger, start, end):
+    start, end = np.asarray(start, dtype=float), np.asarray(end, dtype=float)
+    steps = int(np.ceil(np.linalg.norm(end - start) / STALK_STEP))
+    fractions = np.linspace(0, 1, steps + 1) if steps else np.zeros(1)
+    return _stalks(finger, start + fractions[:, None] * (end - start))
+
+
+def _stalk_sweeps_clear(a, b, floor):
+    """Whether every stalk pair across two sweeps keeps at least `floor`."""
+    axis = _segment_distance(a[:, None, 0], a[:, None, -1], b[None, :, 0], b[None, :, -1])
+    close = np.argwhere(axis - 2 * STALK_RADII[0] < floor)
+    if not len(close):
+        return True
+    rows, columns = np.unique(close[:, 0]), np.unique(close[:, 1])
+    clearance = _stalk_clearance(a[rows], b[columns])
+    mask = np.zeros((len(a), len(b)), dtype=bool)
+    mask[close[:, 0], close[:, 1]] = True
+    return bool(np.all(clearance[mask[np.ix_(rows, columns)]] >= floor))
 TASKS = ("yaw_180", "pivot", "jack", "anything")
 # urdf/jack.sdf: three capsules along the body axes (sampling_c3's jack at 2/3 size).
 JACK_HALF_LENGTH, JACK_RADIUS = .0625 * 2 / 3, .025 * 2 / 3
@@ -184,11 +297,22 @@ class RobotModel:
             ik.AddPositionConstraint(self.plant.GetFrameByName(tip), np.zeros(3),
                                      self.plant.world_frame(), p - .0002, p + .0002)
         seed = self.initial_q if seed is None else np.asarray(seed)
+        # Elbow out: the knee (joint closest to the tip) stays bent outward.
+        for name in KNEE_JOINTS:
+            index = self.plant.GetJointByName(name).position_start()
+            ik.prog().AddBoundingBoxConstraint(
+                self.plant.GetPositionLowerLimits()[index], KNEE_LIMIT, q[index])
         ik.prog().AddQuadraticErrorCost(np.eye(9), seed, q)
         ik.prog().SetInitialGuess(q, seed)
         result = Solve(ik.prog())
         if not result.is_success():
-            raise ValueError("Simultaneous fingertip targets violate articulated joint reachability")
+            raise ValueError(
+                "Simultaneous fingertip targets violate articulated joint reachability "
+                f"with each finger's elbow (the joint closest to the tip) bent away "
+                f"from the workspace center: each fingertip must stay within "
+                f"{ELBOW_OUT_REACH:.4f} m of its shoulder (" + ", ".join(
+                    f"{tip} {np.round(finger_shoulder(i), 4).tolist()}"
+                    for i, tip in enumerate(TIPS)) + ")")
         return result.GetSolution(q)
 
 
@@ -237,7 +361,116 @@ def sample_clearance(task):
     return .013 if task in ("jack", "anything") else .015
 
 
-def validate_proposal(parsed, model, actual=None):
+def reposition_knots(current, samples, object_position, task, initial):
+    """The two knots (3x3 each) of TrifingerLlmController's rectangular path.
+
+    Each finger's current-to-sample segment is translated in XY by
+    outward_distance along its perpendicular, on the side of the segment's
+    line away from the object center (the left side if the center is on the
+    line); the knots are its translated endpoints. The finger moves out to
+    knot 0, along the translated segment to knot 1, then in to the sample.
+    The offset is shortened (to zero at the least) where the full offset would
+    take a knot beyond ELBOW_OUT_REACH of the finger's shoulder.
+    """
+    current = np.asarray(current, dtype=float).reshape(3, 3)
+    samples = np.asarray(samples, dtype=float).reshape(3, 3)
+    center = np.asarray(object_position, dtype=float)[:2]
+    distance = parameters("radial_reposition_params.yaml", task)["outward_distance"]
+    first, second = current.copy(), samples.copy()
+    for finger in range(3):
+        segment = samples[finger, :2] - current[finger, :2]
+        if np.linalg.norm(segment) > 1e-9:
+            direction = np.array([-segment[1], segment[0]]) / np.linalg.norm(segment)
+            if direction @ (center - current[finger, :2]) > 0:
+                direction = -direction
+        else:
+            direction = current[finger, :2] - center
+            if np.linalg.norm(direction) < 1e-9:
+                direction = np.asarray(initial, dtype=float).reshape(3, 3)[finger, :2].copy()
+            direction = direction / np.linalg.norm(direction)
+        shoulder = finger_shoulder(finger)
+        offset = min(distance,
+                     _offset_within_reach(current[finger], direction, shoulder),
+                     _offset_within_reach(samples[finger], direction, shoulder))
+        first[finger, :2] += offset * direction
+        second[finger, :2] += offset * direction
+    return first, second
+
+
+def _sweeps_clear(a, b, c, d):
+    """Check minimum separation over independently timed segments in 3D."""
+    def point_segment_sq(point, start, end):
+        delta = end - start
+        length_sq = delta @ delta
+        t = np.clip((point - start) @ delta / length_sq, 0, 1) if length_sq else 0
+        residual = point - start - t * delta
+        return residual @ residual
+
+    limit_sq = .02 ** 2
+    if min(point_segment_sq(a, c, d), point_segment_sq(b, c, d),
+           point_segment_sq(c, a, b), point_segment_sq(d, a, b)) < limit_sq:
+        return False
+    u, v = b - a, d - c
+    normal = np.cross(u, v)
+    denominator = normal @ normal
+    if not denominator:
+        return True
+    t = np.cross(c - a, v) @ normal / denominator
+    w = np.cross(c - a, u) @ normal / denominator
+    if not (0 <= t <= 1 and 0 <= w <= 1):
+        return True
+    residual = a + t * u - c - w * v
+    return residual @ residual >= limit_sq
+
+
+def has_reposition_schedule(path):
+    """Match the controller's search over each finger's four path corners.
+
+    Like ScheduleReposition, every finger pair keeps 0.02 m fingertip-center
+    separation and nonnegative stalk (lower link) clearance throughout each
+    batch; a pair whose stalks overlap at the start may not overlap further.
+    """
+    path = [np.asarray(corner, dtype=float).reshape(3, 3) for corner in path]
+    sweeps = {}
+
+    def sweep(finger, start, end):
+        key = (finger, start, end)
+        if key not in sweeps:
+            sweeps[key] = _stalk_sweep(finger, path[start][finger], path[end][finger])
+        return sweeps[key]
+
+    floor = {(i, j): min(0., float(_stalk_clearance(sweep(i, 0, 0), sweep(j, 0, 0))[0, 0]) - 1e-9)
+             for i in range(3) for j in range(i)}
+    stalks_clear = {}
+
+    def pair_clear(i, j, current, target):
+        if not _sweeps_clear(path[current[i]][i], path[target[i]][i],
+                             path[current[j]][j], path[target[j]][j]):
+            return False
+        key = (i, j, current[i], target[i], current[j], target[j])
+        if key not in stalks_clear:
+            stalks_clear[key] = _stalk_sweeps_clear(
+                sweep(i, current[i], target[i]), sweep(j, current[j], target[j]), floor[(i, j)])
+        return stalks_clear[key]
+
+    start, finish = (0, 0, 0), (3, 3, 3)
+    pending = deque([start])
+    seen = {start}
+    while pending:
+        current = pending.popleft()
+        for mask in (7, 3, 5, 6, 1, 2, 4):
+            target = tuple(step + ((mask >> i) & 1) for i, step in enumerate(current))
+            if max(target) > 3 or target in seen:
+                continue
+            if all(pair_clear(i, j, current, target) for i in range(3) for j in range(i)):
+                if target == finish:
+                    return True
+                seen.add(target)
+                pending.append(target)
+    return False
+
+
+def validate_proposal(parsed, model, actual=None, allow_airborne=False):
     samples = np.asarray(parsed["samples_xyz"], dtype=float).reshape(3, 3)
     model.check_workspace(samples)
     q = np.asarray(parsed["objects_quat"], dtype=float)
@@ -268,27 +501,15 @@ def validate_proposal(parsed, model, actual=None):
             if np.linalg.norm(samples[a] - samples[b]) < .022:
                 raise ValueError("Fingertip samples overlap")
     model.solve_ik(samples)
-    # Match TrifingerLlmController::Reposition's frozen bisector waypoints.
+    # Match TrifingerLlmController::Reposition's frozen rectangular path.
     current = np.asarray((actual or {}).get("ee_positions", model.initial)).reshape(3, 3)
-    outward = .5 * (current + samples)
+    knots = reposition_knots(current, samples, pose["position_xyz"], model.task, model.initial)
     center = np.asarray(pose["position_xyz"])
-    distance = parameters("radial_reposition_params.yaml", model.task)["outward_distance"]
-    for finger in range(3):
-        segment = samples[finger, :2] - current[finger, :2]
-        if np.linalg.norm(segment) > 1e-9:
-            direction = np.array([-segment[1], segment[0]]) / np.linalg.norm(segment)
-            if direction @ (center[:2] - outward[finger, :2]) > 0:
-                direction = -direction
-        else:
-            direction = current[finger, :2] - center[:2]
-            if np.linalg.norm(direction) < 1e-9:
-                direction = model.initial[finger, :2].copy()
-            direction = direction / np.linalg.norm(direction)
-        outward[finger, :2] += distance * direction
-    # The planner clamps every OSC reference, waypoints included, to the workspace.
-    outward = np.clip(outward, model.lower, model.upper)
-    for phase, start, end in (("current-to-bisector", current, outward),
-                              ("bisector-to-sample", outward, samples)):
+    # Object clearance depends on each finger's geometric path, regardless of timing.
+    # Reposition knots bypass the manipulation box, matching execution.
+    for phase, start, end in (("current-to-offset", current, knots[0]),
+                              ("offset-segment", knots[0], knots[1]),
+                              ("offset-to-sample", knots[1], samples)):
         for t in np.linspace(0, 1, 51):
             points = (1-t)*start+t*end
             # Permit contact during repositioning; reject only when the
@@ -303,13 +524,20 @@ def validate_proposal(parsed, model, actual=None):
                     f"fingertip={points[finger].tolist()}, "
                     f"{name} position={center.tolist()}, "
                     f"{name} WXYZ={pose['quaternion_wxyz']}")
-            if any(np.linalg.norm(points[a]-points[b]) < .02 for a in range(3) for b in range(a)):
-                raise ValueError("Repositioning paths collide with another fingertip")
+    if not has_reposition_schedule((current, *knots, samples)):
+        raise ValueError("No collision-free timing for the repositioning paths, even with staggered fingers: "
+                         "every pair of fingers must keep 0.020 m fingertip-center separation and keep "
+                         "their lower links (the stalks from the elbow, the joint closest to the tip, "
+                         "down to the fingertip) from touching")
     if model.task == "yaw_180":
         if np.linalg.norm(q[0, 1:3]) > .001 or abs(p[0, 2]-.052) > .003:
             raise ValueError("Yaw subgoals must leave the cube resting flat on the ground")
     elif model.task == "jack":
-        if abs(p[0, 2] - jack_support_height(q[0])) > .003:
+        support = jack_support_height(q[0])
+        if allow_airborne:
+            if p[0, 2] < support - .003:
+                raise ValueError("Airborne jack subgoal must not put its lowest capsule end below the ground")
+        elif abs(p[0, 2] - support) > .003:
             raise ValueError("Jack subgoal height must rest its lowest capsule end on the ground")
     elif model.task == "anything":
         height = model.object.support_height(q[0])

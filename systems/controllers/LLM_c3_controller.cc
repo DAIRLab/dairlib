@@ -12,6 +12,7 @@
 #include "c3/core/c3_miqp.h"
 #include "c3/core/c3_plus.h"
 #include "c3/core/c3_qp.h"
+#include "systems/controllers/contact_pair_selection.h"
 #include "c3/core/lcs.h"
 #include "c3/multibody/lcs_factory.h"
 #include "c3/multibody/geom_geom_collider.h"
@@ -123,7 +124,6 @@ LLMC3Controller::LLMC3Controller(
   DRAKE_THROW_UNLESS(
       !joint_space_ ||
       (!sampling_c3_options_.planar_demo && !adaptive_ee_tilt_ &&
-       !sampling_c3_options_.use_predicted_x0_c3 &&
        !sampling_c3_options_.use_predicted_x0_repos &&
        sampling_c3_options_.end_effector_workspace_limits.empty()));
   DRAKE_THROW_UNLESS(num_end_effectors_ == 1 || !adaptive_ee_tilt_);
@@ -371,6 +371,7 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
     has_initialized_input_ports_ = true;
     if (reposition_target_.norm() > 1e-4) {
       llm_sample_is_valid_ = true;
+      reposition_timed_out_ = false;
       if (verbose_) {
         std::cout << "LLMC3Controller: initial sample valid (norm: "
                   << reposition_target_.norm()
@@ -382,8 +383,10 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
         (reposition_target_ - prev_sample_input_).norm() > 1e-4;
     bool subgoal_changed =
         (current_subgoal - prev_subgoal_input_).norm() > 1e-4;
-    if ((sample_changed || subgoal_changed) && reposition_target_.norm() > 1e-4) {
+    if ((sample_changed || subgoal_changed) && reposition_target_.norm() > 1e-4 &&
+        (!reposition_timed_out_ || sample_changed)) {
       llm_sample_is_valid_ = true;
+      reposition_timed_out_ = false;
       if (verbose_) {
         std::cout << "LLMC3Controller: detected change in input ports (sample_changed: "
                   << sample_changed << ", subgoal_changed: " << subgoal_changed
@@ -560,7 +563,18 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
 
   // Mode switching logic between C3 mode and repositioning mode.
   bool force_c3_mode = radio_out->channel[12];
+  const bool reposition_requested = reposition_requested_;
+  reposition_requested_ = false;
   mode_switch_reason_ = ModeSwitchReason::kNoSwitch;
+  const bool descending = !joint_space_ && num_end_effectors_ == 1 &&
+      !is_doing_c3_ && llm_sample_is_valid_ &&
+      IsRepositionDescent(x_lcs_curr.head<3>(), reposition_target_.head<3>(),
+                          reposition_params_);
+  if (descent_timer_.Expired(descending, reposition_target_,
+                             context.get_time(), 6.0)) {
+    AbortReposition();
+    std::cout << "Reposition aborted: downward phase exceeded 6 seconds\n";
+  }
 
   if (is_doing_c3_) {
     pursued_target_source_ = PursuedTargetSource::kNoTarget;
@@ -588,6 +602,12 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
         std::cout << "Repositioning after not making progress in C3"
                   << std::endl;
       }
+    }
+    // Switch to repositioning on request (a lower-cost sample).
+    else if (reposition_requested && !force_c3_mode) {
+      is_doing_c3_ = false;
+      llm_sample_is_valid_ = false;
+      mode_switch_reason_ = ModeSwitchReason::kToReposCost;
     }
 
     if (!is_doing_c3_) {
@@ -625,7 +645,9 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
       } else {
         pursued_target_source_ = PursuedTargetSource::kNewSample;
       }
-    } else if (finished_reposition_flag_ &&
+    } else if ((finished_reposition_flag_ ||
+                (reposition_ready_decides_ &&
+                 get_input_port_reposition_ready().HasValue(context))) &&
                (!get_input_port_reposition_ready().HasValue(context) ||
                 get_input_port_reposition_ready().Eval(context)[0] > 0.5)) {
       // Reached reposition target, switch to C3 mode.
@@ -797,7 +819,7 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
     const VectorXd upper = plant_.GetPositionUpperLimits();
     const MatrixXd actuation = plant_.MakeActuationMatrix().topRows(n_ee_);
     DRAKE_THROW_UNLESS(actuation.isApprox(MatrixXd::Identity(n_ee_, n_ee_)));
-    for (int joint = 0; joint < n_ee_; ++joint) {
+    for (int joint = 0; joint_limit_constraints_enabled_ && joint < n_ee_; ++joint) {
       RowVectorXd row = RowVectorXd::Zero(n_x_);
       row[joint] = 1;
       c3_curr_plan_->AddLinearConstraint(row, lower[joint], upper[joint],
@@ -991,6 +1013,8 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
       std::cout << " | "
                 << plant_.GetBodyFromFrameId(inspector.GetFrameId(pair.first()))
                        ->name()
+                << " [" << inspector.GetName(pair.first()) << " ~ "
+                << inspector.GetName(pair.second()) << "]"
                 << " " << 1e3 * gap << " :";
       for (int i = 0; i < N_; ++i)
         std::cout << " " << z_plan[i].segment(n_x_ + offset, rays).sum();
@@ -1152,21 +1176,31 @@ void LLMC3Controller::ResolvePredictedEEState(
 
   if (!x_pred_curr_plan_.isZero() && !is_teleop &&
       (in_c3_mode_and_predict || in_repos_mode_and_predict)) {
-    VectorXd curr_ee = x_lcs_curr.head(n_ee_);
-    VectorXd last_ee = x_from_last_control_loop_.head(n_ee_);
-    VectorXd pred_ee = x_pred_from_last_control_loop_.head(n_ee_);
+    // sampling_c3 predicts its single spherical end effector. Predict each
+    // spherical end effector (XYZ block) independently, so one actor's reset
+    // does not discard the others' predictions. Joint-space actors remain one
+    // block.
+    const int blocks = joint_space_ ? 1 : num_end_effectors_;
+    DRAKE_DEMAND(n_ee_ % blocks == 0);
+    const int width = n_ee_ / blocks;
+    for (int ee = 0; ee < blocks; ++ee) {
+      const int start = ee * width;
+      VectorXd curr_ee = x_lcs_curr.segment(start, width);
+      VectorXd last_ee = x_from_last_control_loop_.segment(start, width);
+      VectorXd pred_ee = x_pred_from_last_control_loop_.segment(start, width);
 
-    if (((curr_ee - last_ee).norm() < (curr_ee - pred_ee).norm()) &&
-        (curr_ee - pred_ee).norm() > 0.01 &&
-        !x_pred_from_last_control_loop_.isZero() &&
-        sampling_c3_options_.use_predicted_x0_reset_mechanism) {
-      if (verbose_) {
-        std::cout << "RESET x_pred in mode: C3 " << in_c3_mode_and_predict
-                  << ", or Repositioning " << in_repos_mode_and_predict
-                  << std::endl;
+      if (((curr_ee - last_ee).norm() < (curr_ee - pred_ee).norm()) &&
+          (curr_ee - pred_ee).norm() > 0.01 &&
+          !x_pred_from_last_control_loop_.isZero() &&
+          sampling_c3_options_.use_predicted_x0_reset_mechanism) {
+        if (verbose_) {
+          std::cout << "RESET x_pred for actor " << ee << " in mode: C3 "
+                    << in_c3_mode_and_predict << ", or Repositioning "
+                    << in_repos_mode_and_predict << std::endl;
+        }
+      } else {
+        ClampEndEffectorAcceleration(x_lcs_curr, start, width);
       }
-    } else {
-      ClampEndEffectorAcceleration(x_lcs_curr);
     }
   }
 
@@ -1174,10 +1208,10 @@ void LLMC3Controller::ResolvePredictedEEState(
 }
 
 void LLMC3Controller::ClampEndEffectorAcceleration(
-    drake::VectorX<double>& x_lcs_curr) const {
+    drake::VectorX<double>& x_lcs_curr, int start, int size) const {
   float approx_loop_dt = std::min(0.1, filtered_solve_time_);
   float nominal_accel = sampling_c3_options_.nominal_ee_accel;
-  for (int i = 0; i < n_ee_; i++) {
+  for (int i = start; i < start + size; i++) {
     x_lcs_curr[i] = std::clamp(
         x_pred_curr_plan_[i],
         x_lcs_curr[i] - nominal_accel * approx_loop_dt * approx_loop_dt,
@@ -1296,15 +1330,21 @@ void LLMC3Controller::UpdateCostMatrices(
 vector<SortedPair<GeometryId>> LLMC3Controller::GetClosestPairsOnePerObjectGeometry(
     const MultibodyPlant<double>& plant, const Context<double>& context,
     const vector<SortedPair<GeometryId>>& pairs, int num_to_select) {
+  return ClosestContactPairsOnePerObjectGeometry(plant, context, pairs,
+                                                 num_to_select);
+}
+
+vector<SortedPair<GeometryId>> LLMC3Controller::GetClosestPairsOnePerBodyPair(
+    const MultibodyPlant<double>& plant, const Context<double>& context,
+    const vector<SortedPair<GeometryId>>& pairs, int num_to_select) {
   if (num_to_select == 0) return {};
   DRAKE_DEMAND(num_to_select <= static_cast<int>(pairs.size()));
   const auto& inspector =
       plant.get_geometry_query_input_port()
           .Eval<drake::geometry::QueryObject<double>>(context)
           .inspector();
-  const auto on_free_body = [&](GeometryId id) {
-    return !plant.IsAnchored(
-        *plant.GetBodyFromFrameId(inspector.GetFrameId(id)));
+  const auto body_of = [&](GeometryId id) {
+    return plant.GetBodyFromFrameId(inspector.GetFrameId(id))->index();
   };
   vector<std::pair<double, int>> order;
   for (int k = 0; k < static_cast<int>(pairs.size()); ++k) {
@@ -1312,28 +1352,20 @@ vector<SortedPair<GeometryId>> LLMC3Controller::GetClosestPairsOnePerObjectGeome
     order.emplace_back(collider.GetGeometryQueryResult(context).distance, k);
   }
   std::sort(order.begin(), order.end());
-  // The object geometry is the pair's geometry on an unanchored body; pairs
-  // with zero or two such geometries are never treated as duplicates.
   vector<SortedPair<GeometryId>> selected;
-  vector<GeometryId> used;
+  vector<SortedPair<drake::multibody::BodyIndex>> used;
   vector<int> skipped;
   for (const auto& [distance, k] : order) {
     if (static_cast<int>(selected.size()) == num_to_select) break;
-    const bool free_first = on_free_body(pairs[k].first());
-    const bool free_second = on_free_body(pairs[k].second());
-    if (free_first != free_second) {
-      const GeometryId object = free_first ? pairs[k].first()
-                                           : pairs[k].second();
-      if (std::find(used.begin(), used.end(), object) != used.end()) {
-        skipped.push_back(k);
-        continue;
-      }
-      used.push_back(object);
+    const SortedPair<drake::multibody::BodyIndex> bodies(
+        body_of(pairs[k].first()), body_of(pairs[k].second()));
+    if (std::find(used.begin(), used.end(), bodies) != used.end()) {
+      skipped.push_back(k);
+      continue;
     }
+    used.push_back(bodies);
     selected.push_back(pairs[k]);
   }
-  // Fewer distinct object geometries than contacts: fill with the closest
-  // remaining pairs so the LCS keeps its size.
   for (int k : skipped) {
     if (static_cast<int>(selected.size()) == num_to_select) break;
     selected.push_back(pairs[k]);
@@ -1359,11 +1391,19 @@ vector<SortedPair<GeometryId>> LLMC3Controller::GetResolvedContactPairs(
         std::find(one_contact_per_object_geometry_groups_.begin(),
                   one_contact_per_object_geometry_groups_.end(),
                   i) != one_contact_per_object_geometry_groups_.end();
+    const bool one_per_body_pair =
+        std::find(one_contact_per_body_pair_groups_.begin(),
+                  one_contact_per_body_pair_groups_.end(),
+                  i) != one_contact_per_body_pair_groups_.end();
+    DRAKE_DEMAND(!(one_per_object_geometry && one_per_body_pair));
     auto active_contacts =
         one_per_object_geometry
             ? GetClosestPairsOnePerObjectGeometry(plant, context,
                                                   contact_geoms[i],
                                                   num_to_select)
+        : one_per_body_pair
+            ? GetClosestPairsOnePerBodyPair(plant, context, contact_geoms[i],
+                                            num_to_select)
             : LCSFactory::GetNClosestContactPairs(plant, context,
                                                   contact_geoms[i],
                                                   num_to_select);
@@ -1402,11 +1442,15 @@ void LLMC3Controller::UpdateC3ExecutionTrajectory(
 
   for (int i = 0; i < N_; i++) {
     knots.col(i) = x_sol[i];
-    // Joint-space x_sol[0] is the measured state at t_context, not a state
-    // predicted at the solver's arrival time. Retain that measurement clock
-    // so OSC consumes the appropriate future knot when the plan arrives.
+    // Without use_predicted_x0_c3, joint-space x_sol[0] is the measured
+    // state at t_context, not a state predicted at the solver's arrival time:
+    // keep that measurement clock so the executor consumes the appropriate
+    // future knot when the plan arrives. With it (as the Franka), x_sol[0] is
+    // the previous plan's state one solve later: the plan starts then.
+    const bool predicted = sampling_c3_options_.use_predicted_x0_c3 && is_doing_c3_;
     timestamps[i] =
-        t_context + (joint_space_ || measurement_clock_ ? 0. : filtered_solve_time_) +
+        t_context +
+        (!predicted && (joint_space_ || measurement_clock_) ? 0. : filtered_solve_time_) +
         i * dt_;
   }
 
@@ -1706,7 +1750,7 @@ void LLMC3Controller::IncludeEEOrientationTargetIfEnabled(
       // only the ball can touch it.
       const Vector3d object = x_from_last_control_loop_.segment<3>(n_ee_ + 4);
       Quaterniond q = TiltEndEffectorToward(
-          ee_position - object,
+          TiltLeanAway(ee_position, object, tilt_footprint_),
           reposition_params_.max_tilt_angle * M_PI / 180.0);
       if (!TiltAllowedAtRadius(ee_position,
                                controller_params_.tilt_ee_radius_limits)) {
@@ -2165,7 +2209,8 @@ void LLMC3Controller::OutputDebug(
   debug_msg->is_forced_into_c3 = radio_out->channel[12];
   debug_msg->in_pose_tracking_mode = crossed_cost_switching_threshold_;
   debug_msg->llm_sample_is_valid = llm_sample_is_valid_;
-  debug_msg->mode_switch_reason = mode_switch_reason_;
+  debug_msg->mode_switch_reason = reposition_timed_out_ && !is_doing_c3_
+                                      ? kRepositionTimeout : mode_switch_reason_;
   debug_msg->source_of_pursued_target = pursued_target_source_;
   debug_msg->detected_goal_changes = detected_goal_changes_;
   debug_msg->best_progress_steps_ago = best_progress_steps_ago_;

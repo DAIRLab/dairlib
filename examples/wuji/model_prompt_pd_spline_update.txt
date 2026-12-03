@@ -1,76 +1,87 @@
-Plan the next substantial executable stage using the geometry, joint limits, controller description, planning rules, and output contract established at the start of this context.
+TASK
 
-The poses below are the CURRENT observed poses. They supersede previous observations and predicted endpoints. Previously returned subgoals are not evidence that those poses were reached.
+Select the next intermediate pose per object, the next joint sample (twenty-joint hand posture), and a fixed joint trajectory starting exactly at that joint sample. Apply the initial message's completion rule, geometry conventions, joint limits, clearances, collision-free reset, spline checks, and output contract.
 
-## Updated state
+Choose a credible executable transition on a route to the labeled goal. Predict the intermediate pose from the chosen trajectory. Do not assume the previous milestone was reached or that its planned route remains feasible.
 
-Current cube pose:
-{object current poses}
+CURRENT INPUT
 
-Final cube goal:
-{object final poses}
+Configured object count: {num_objects}
+Observed object poses: {object current poses}
+Final object poses: {object final poses}
+Hand joint model, limits and measured state: {wuji joint model and limits}
+Trajectory timing and JSON schema: {trajectory specification}
+Execution history: {execution history}
 
-Hand:
-- Start mode: the hand first opens flat (fingers parallel to the palm), then moves all twenty joints simultaneously and linearly to your joint sample; playback starts once the hand has settled there.
-- Measured joint state, previous joint sample, joint limits, and palm geometry:
-{wuji joint model and limits}
+Use supplied joint states, object velocities, contacts, tracking errors, saturation, reset status, and elapsed execution time. Missing measurements remain unknown. Use available commands and observations as history; do not assume private notes from a prior call persist.
 
-Previous command and observed outcome: supplied in the surrounding messages.
+EXECUTION REMINDER
 
-All unchanged geometry and limits remain in force.
+After the reset, the trajectory is played back without object-level replanning. Per joint the PD torque is
+Kp * (planned_position - measured_position)
++ Kd * (planned_velocity - measured_velocity)
+plus gravity compensation, with the gains listed below; the reference follows the plan at most at the listed reference speed limit. Planned torques beyond gravity compensation are zero. Do not equate this command with a known contact force without the runtime mapping and dynamics.
 
-Already at goal: Ignore the cube when its current position is within 0.02 m AND its orientation is within 0.1 rad of its final goal. Leave it untouched and set its intermediate goal to its current pose. Use Euclidean position distance and quaternion angular distance.
+Joint PD parameters (joint_names order) and, at the measured posture, each joint's effective inertia:
+{osc tracking parameters}
 
-## Select and extend the next stage
+The trajectory has 20 knots at 0.25 s spacing, with zero endpoint tangents and interior tangents (position[k+1] - position[k-1]) / 0.5. The controller tracks the resulting piecewise cubic positions and velocities. Knot zero equals the returned joint sample. These knots span 4.75 s; count a terminal hold toward the stated 5 s window only if the runtime specifies it. All phases must fit the actual timing and be encoded without event-triggered branching.
 
-Evaluate the useful manipulation available from the current arrangement before changing strategies or choosing a nearby subgoal.
+1. UPDATE THE PHYSICAL STATE AND EXECUTION RECORD
 
-If the previous manipulation worked and its continuation remains useful, prefer continuing that manipulation. Do not introduce another small subgoal merely because a new prompt has arrived.
+Compare the new observation with both the previous observation and the previous predicted endpoint. Reconstruct changes in labeled orientation, supporting features, XY position, height, motion, and contact access. Preserve actual tilt and motion. Freeze completed objects at their observed poses and keep them undisturbed.
 
-If the previous command produced little actual cube motion, identify a plausible contact, geometric, or execution cause (see how the trajectory is executed) and adjust the approach or strategy. Do not assume that increasing commanded travel alone resolves ineffective contact.
+Separate three outcomes: progress along the intended route, a useful unexpected arrangement, or no demonstrated progress. Little pose change can still reflect useful access change, but require evidence of that change. Conversely, reduced pose error does not establish that the intended transition occurred.
 
-Compare direct continuation/progress with one purposeful alternative addressing a concrete difficulty. Keep the continuation to the final goal qualitative.
+For each relevant past attempt, associate the starting arrangement and available access, commanded action, intended change, and observed result. Identify revisits to essentially the same labeled arrangement and access condition, including alternating between earlier states. Use supplied measurement resolution or uncertainty when judging whether a change is meaningful; do not invent precision.
 
-For the selected candidate:
-1. Choose the joint sample and intended contact.
-2. Estimate approach time and the remaining useful manipulation time.
-3. Extend the manipulation until a meaningful enabling/final arrangement, a concrete restriction, a necessary strategy change, or the execution horizon is reached.
-4. Derive the cube subgoal from the predicted endpoint of that extended trajectory.
+2. IDENTIFY THE EARLIEST UNSUPPORTED EXECUTION STEP
 
-Do not choose a tiny subgoal first and then pad the trajectory to five seconds.
+Check in order: reset completion and its effect on the object; arrival at the joint sample; closure of the free gap; first physical contact feature; availability of required reactions; initial object-motion direction; sustained useful contact as the object moved; endpoint settling or release.
 
-Before accepting the endpoint, test whether the same joint sample and contact sequence permit substantially more useful progress within the remaining time. If they do, extend the motion. Do not stop at an arbitrary displacement, add unnecessary holds, or select artificially low velocities to make a short motion occupy the horizon.
+Locate the earliest mismatch supported by measurements. Distinguish an action that never acquired its intended contact from one that acquired contact but did not produce the intended motion, and from one that began correctly but lost effectiveness later. Object pose alone may not distinguish them. Do not diagnose weak pushing, slipping, tracking failure, or insufficient duration without supporting evidence.
 
-A small stage is justified only by a specific nearby event requiring it. Preserve access to subsequent manipulation and avoid overshooting a useful arrangement merely to increase travel.
+Use this diagnosis to constrain the next proposal. After a stall, a retry needs a specific changed condition or correction tied to the earliest plausible failure. A different numerical sample, smaller subgoal, or longer push is not a correction unless it changes the relevant acquisition or contact mechanism. Do not simply increase reference penetration or repeat an ineffective action with cosmetic changes.
 
-## Trajectory and checks
+If evidence cannot distinguish causes, prefer a useful action robust across the plausible causes. If none is credible, consider a low-risk information-gathering action only when the next available measurements can distinguish the outcomes and the action preserves a route to the goal. Do not spend a stage probing an uncertainty that the supplied observations cannot resolve.
 
-Return a best-effort trajectory reference. A dynamics rollout or exhaustive collision proof is not required.
+3. RECONNECT THE OBSERVATION TO THE LABELED GOAL
 
-Use exactly 20 explicit knots:
-- knot_dt = 0.25.
-- t_k = k × 0.25, k = 0, ..., 19.
-- Positions only, twenty joint angles each, in joint_names order; no velocities.
-- position[0] equals the joint sample within 1e-5 rad.
-- Hold the last knot from 4.75 through 5.00 s.
-- The controller interpolates the knots with the established MuJoCo MPC-style cubic spline: zero velocity at the first and last knot, interior knot velocity (position[k+1] − position[k−1]) / 0.5. The path can bulge slightly past a knot where the direction changes, and speed between knots can reach 1.5 × |position[k+1] − position[k]| / 0.25. The motion rests only at the final knot; repeat a position on consecutive knots to slow down or wait.
+Re-evaluate continuing the productive route and a genuinely different way of addressing its blocking condition. Reconstruct the route from available commands and observations when no explicit route state is supplied.
 
-Check the serialized numbers, and all joint position and velocity limits along the whole spline. Apply the established rule for the motion from the flat hand to the joint sample.
+For each candidate, connect the observed arrangement to the final labeled pose using a short sequence of physically meaningful transitions. Work forward from the current state and backward from the goal. Check the last transition into the goal as well as the immediate one. A future orientation or position correction is not free: identify its contacts, reactions, workspace, and access requirements.
 
-Assess the intended first contact, hand self collision, anticipated cube contacts, the palm-supported cube subgoal, and accessibility of the next required contact side. Preserve model-origin coordinates and normalized quaternions.
+Verify the ordered pose composition in a consistent frame, including the final labeled orientation. Matching support labels or adding nominal rotation angles is insufficient. Distinguish this geometric consistency check from evidence that the transitions can actually execute.
 
-Confirm that an earlier endpoint or stationary padding is justified by a specific event or restriction. Otherwise extend the useful motion before returning.
+Check that each transition establishes the next one's prerequisites. Compare remaining execution time, support changes, reacquisitions, and resets. Preserve a productive incomplete stage when its mechanism remains feasible. Revise the route when new evidence invalidates a transition or reveals a better continuation; do not switch solely because another quaternion appears closer.
 
-Do not claim dynamic validation unless performed. Lack of rollout tools or uncertainty in predicted contact motion is not a reason to return failure.
+Use observed failures to downgrade the specific transition/contact mechanism under the conditions in which it failed, not every action from that pose. Reject repeated cycles with unchanged access or conditions. Reversing a productive transition requires a concrete newly discovered obstruction or a necessary prerequisite for a different continuation.
 
-## Output
+4. BUILD AND CHECK THE NEXT EXECUTABLE STAGE
 
-Return one JSON code block containing a single object with:
-- `joint sample`: twenty joint angles in joint_names order.
-- `object 0 goal orientation`: [w, x, y, z] and `object 0 goal position`: [x, y, z], the cube's intermediate goal.
-- `knot_dt`: 0.25.
-- `knots`: exactly 20 explicit records with `t` and `position` (no `velocity`).
+Define its observable success condition and the next action it enables. Derive the first required object motion, then the contact features and the joint sample that can generate it. For each active finger, sweep its physical approach from the exact joint sample and identify the first surface hit, acquisition distance/time, compressive direction, and moment. Include clearance of the whole hand, not only the fingertips.
 
-The joint sample must match the first knot position. The cube goal must match the estimated outcome of this trajectory.
+Evaluate acquisition order: which reactions exist when the first finger pushes, and what happens before the others arrive? For tipping, check the current support boundary, signed applied moment, gravity, and sliding. Check initial motion against the stage's mechanism, allowing a necessary transient but rejecting motion that defeats it.
 
-No planning narrative.
+Construct the entire fixed contact schedule. As the object moves, update anticipated feature locations, normals, and lever arms. Check that the remaining trajectory sustains useful contact or releases appropriately; do not extrapolate a valid initial push indefinitely. Assess plausible timing and response variation without assuming unprovided feedback or force capacity.
+
+Fit acquisition, productive motion, and any needed settling/release into the actual execution window. Derive the returned pose from the predicted outcome. If only a prefix is credible, use it only when it has a viable handoff and continuation. A farther milestone is preferable only when its complete execution is similarly credible.
+
+5. VALIDATE THE ROUNDED COMMAND AND HANDOFF
+
+Apply all initial-message checks. In particular:
+- Check that no hand link is more than 0.003 m inside the cube at the joint sample, and no finger inside another.
+- Check that the reset from the measured posture to the joint sample can avoid the cube and the other fingers with the cube left in place, including idle fingers, and any cube motion it can cause.
+- Check all twenty joint values, exact knot-zero/joint-sample agreement, and the entire interpolated trajectory against the joint limits, with every joint velocity within the supplied joint velocity cap. Check interior spline extrema, hand self collision, and unintended contact.
+- Check endpoint support height, quaternion normalization, preserved completed objects, and access to the next required contact side.
+- The endpoint must stay supported without fingertip forces: the cube rests on the palm and the fingers' first links, as it does now, with zero roll and pitch, its center height within 0.005 m of the current center height, and its center within 0.02 m of the current center in x and y. Do not return a transient pose as though it were a stable reset starting state.
+
+Return the most credible useful proposal supported by the models and observations. Do not claim unperformed numerical checks or guaranteed dynamics. Keep route evaluation and diagnosis out of the required output.
+
+OUTPUT
+
+Return the trajectory JSON in one code block using the supplied schema, then exactly {response line count} lines matching the format below. Include one intermediate pose for every configured object, completed objects at their observed current poses, and the joint sample (twenty joint angles in joint_names order). Include no explanation or extra fields.
+
+{subgoal output format}
+
+Output length: your whole response, including your private reasoning, is limited to 10,000 tokens. Anything past that limit is cut off, and a cut-off response cannot be used. Keep your reasoning brief and leave room to write the complete required output.

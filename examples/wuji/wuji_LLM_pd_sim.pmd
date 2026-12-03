@@ -1,36 +1,36 @@
 group "simulations" {
     cmd "wuji_sim" {
-        exec = "bazel-bin/examples/wuji/wuji_sim --hand=right";
+        exec = "bazel-bin/examples/wuji/wuji_sim --hand=right --yaw_mpc --tip_standoff=0.005 --object=cube --publish_rate=1000 --grasp=shelf_user_yaw0 --cube_drop_height=0.002 --cube_yaw_degrees=0 --realtime_rate=1";
         host = "localhost";
     }
 }
 
 group "operator" {
     cmd "visualizer" {
-        exec = "bazel-bin/examples/wuji/wuji_visualizer --hand=right";
+        exec = "bazel-bin/examples/wuji/wuji_visualizer --hand=right --meshcat_port=0";
         host = "localhost";
     }
     cmd "query_wuji_pd" {
-        exec = "bazel-bin/examples/wuji/query_wuji_pd --hand=right";
+        exec = "bazel-bin/examples/wuji/query_wuji_pd --hand=right --grasp=shelf_user_yaw0";
         host = "localhost";
     }
     cmd "query_wuji_pd_spline" {
-        exec = "bazel-bin/examples/wuji/query_wuji_pd --hand=right --spline";
+        exec = "bazel-bin/examples/wuji/query_wuji_pd --hand=right --grasp=shelf_user_yaw0 --spline";
         host = "localhost";
     }
 }
 
 group "controllers" {
     cmd "wuji_osc" {
-        exec = "bazel-bin/examples/wuji/wuji_osc_controller --trajectory_playback --force_tracking=false --hand=right";
+        exec = "bazel-bin/examples/wuji/wuji_osc_controller --hand=right --yaw_grasp --force_tracking=false --grasp=shelf_user_yaw0 --torque_feedforward --joint_pd --controller_reposition --controller_frequency=1000";
         host = "localhost";
     }
     cmd "wuji_LLM_pd" {
-        exec = "bazel-bin/examples/wuji/wuji_LLM_pd_controller --hand=right";
+        exec = "bazel-bin/examples/wuji/wuji_LLM_pd_controller --hand=right --grasp=shelf_user_yaw0 --controller_reposition";
         host = "localhost";
     }
     cmd "wuji_LLM_pd_spline" {
-        exec = "bazel-bin/examples/wuji/wuji_LLM_pd_controller --hand=right --spline";
+        exec = "bazel-bin/examples/wuji/wuji_LLM_pd_controller --hand=right --grasp=shelf_user_yaw0 --controller_reposition --spline";
         host = "localhost";
     }
 }
@@ -103,6 +103,4 @@ script "end_experiment" {
     stop cmd "wuji_sim";
     stop cmd "query_wuji_pd";
     stop cmd "query_wuji_pd_spline";
-    wait ms 10;
-    stop cmd "visualizer";
 }

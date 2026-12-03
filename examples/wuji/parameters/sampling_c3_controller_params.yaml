@@ -10,7 +10,7 @@ goal_params_file: examples/wuji/parameters/goal_params.yaml
 sim_params_file: examples/wuji/parameters/sim_params.yaml
 vis_params_file: examples/wuji/parameters/vis_params.yaml
 osc_params_file: examples/wuji/parameters/osc_params.yaml
-osqp_settings_file: examples/sampling_c3/shared_parameters/sampling_c3_qp_settings.yaml
+osqp_settings_file: solvers/osqp_options_default.yaml
 osc_qp_settings_file: examples/sampling_c3/shared_parameters/osc_qp_settings.yaml
 franka_driver_channels_file: common/parameters/franka_drake_lcm_driver_channels.yaml
 lcm_channels_hardware_file: examples/wuji/parameters/lcm_channels_simulation.yaml
@@ -21,3 +21,6 @@ base_names: [cube]
 
 include_end_effector_orientation: false
 control_loop_delay_ms: 0
+
+# Controller measurement noise: std 5 mm xy, 2 mm z, 3 deg RPY (Gaussian).
+enable_object_pose_noise: false

@@ -1,3 +1,4 @@
+#include <chrono>
 #include <math.h>
 
 #include <vector>
@@ -179,6 +180,17 @@ int DoMain(int argc, char* argv[]) {
   VectorXd v = VectorXd::Zero(nv);
   plant.SetVelocities(&plant_context, v);
 
+  // A frozen experiment (SIGSTOP from the figure pmds' freeze_experiment.py)
+  // must resume in real time, not fast-forward to catch up with the wall
+  // clock: re-baseline the real-time pacing after a wall-clock gap.
+  auto last_step_wall_time = std::chrono::steady_clock::now();
+  simulator.set_monitor([&](const drake::systems::Context<double>&) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last_step_wall_time > std::chrono::milliseconds(250))
+      simulator.ResetStatistics();
+    last_step_wall_time = now;
+    return drake::systems::EventStatus::Succeeded();
+  });
   simulator.Initialize();
   simulator.AdvanceTo(std::numeric_limits<double>::infinity());
 

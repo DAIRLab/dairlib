@@ -1,7 +1,8 @@
 # Any object: each fingertip against the object's 10 convex pieces, resolved to
 # the closest piece, and the object's ground-contact spheres against the ground,
-# resolved to the eight closest (11 contacts, 44 rays). Starting values are the
-# jack task's, with every per-contact weight kept uniform per contact type.
+# resolved to the eight closest (11 contacts, 44 rays). Tuning matches jack;
+# fingertip ray weights are preserved exactly and ground-contact weight blocks
+# are repeated for this task's eight ground contacts.
 ### C3 options
 admm_iter: 5
 # rho: 0  #This isn't used anywhere!
@@ -91,12 +92,12 @@ Kd_for_ee_pd_rollout: [0.5, 0.5, 0.5]
 ### Pose tracking cost parameters
 # Matrix scaling
 w_Q: 5
-w_R: 5
-w_G: 0.8
+w_R: 30
+w_G: 0.1
 w_U: 1
 
 # State: three XYZ tips, object WXYZ/XYZ, three tip velocities, object angular/linear velocity.
-q_vector: [30, 30, 30, 30, 30, 30, 30, 30, 30, 1, 1, 1, 1, 1000, 1000, 1000, 30, 30, 30, 30, 30, 30, 30, 30, 30, 1, 1, 1, 1, 1, 1]
+q_vector: [30, 30, 30, 30, 30, 30, 30, 30, 30, 1, 1, 1, 1, 5000, 5000, 1000, 50, 50, 50, 50, 50, 50, 50, 50, 50, 1, 1, 1, 1, 1, 1]
 r_vector: [1, 1, 1, 1, 1, 1, 1, 1, 1]
 
 # Penalty on matching projected variables
@@ -108,7 +109,7 @@ g_lambda_t_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
 g_eta_slack_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
 g_eta_n_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
 g_eta_t_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
-g_lambda_list: [[10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20]]
+g_lambda_list: [[40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20]]
 g_eta_list: [[25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35]]
 
 # Penalty on matching the QP variables. In C3+, we only match \eta and \lambda
@@ -122,8 +123,8 @@ u_eta_n_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
 u_eta_t_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
 
 # C3+ uses both lambda and eta weights in its complementarity projections.
-u_lambda_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
-u_eta_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10]]
+u_lambda_list: [[3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+u_eta_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5]]
 
 ### Position tracking cost parameters
 # Matrix scaling
@@ -136,7 +137,7 @@ q_vector_position: [100, 100, 100, 100, 100, 100, 100, 100, 100, 1, 1, 1, 1, 801
 r_vector_position: [1, 1, 1, 1, 1, 1, 1, 1, 1]
 
 # Penalty on matching projected variables
-g_x_position: [80, 80, 80, 80, 80, 80, 80, 80, 80, 130, 130, 130, 130, 130, 130, 130, 10, 10, 10, 10, 10, 10, 10, 10, 10, 1, 1, 1, 1, 1, 1]
+g_x_position: [80, 80, 80, 80, 80, 80, 80, 80, 80, 150, 150, 130, 130, 130, 130, 130, 10, 10, 10, 10, 10, 10, 10, 10, 10, 1, 1, 1, 1, 1, 1]
 g_u_position: [120, 120, 120, 120, 120, 120, 120, 120, 120]
 g_gamma_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
 g_lambda_n_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]

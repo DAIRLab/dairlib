@@ -8,6 +8,7 @@
 #include <drake/common/yaml/yaml_io.h>
 
 #include "c3/core/c3.h"
+#include "systems/controllers/end_effector_tilt.h"
 #include "c3/core/c3_options.h"
 #include "c3/core/lcs.h"
 #include "c3/core/solver_options_io.h"
@@ -25,6 +26,7 @@
 #include "examples/sampling_c3/parameter_headers/sampling_c3_controller_params.h"
 #include "examples/sampling_c3/parameter_headers/sampling_c3_options.h"
 #include "examples/sampling_c3/parameter_headers/sampling_params.h"
+#include "examples/sampling_c3/reposition.h"
 #include "lcm/lcm_trajectory.h"
 #include "systems/framework/timestamped_vector.h"
 
@@ -52,7 +54,8 @@ enum ModeSwitchReason {
   kToC3ReachedReposTarget,
   kToReposCost,
   kToReposUnproductive,
-  kToC3Xbox
+  kToC3Xbox,
+  kRepositionTimeout
 };
 
 enum PursuedTargetSource { kNoTarget, kPrevious, kNewSample, kFromBuffer };
@@ -100,6 +103,13 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
 
   // Disable aborts on measured/sample workspace excursions for wrappers that
   // project C3 execution references. Planning constraints remain enabled.
+  // With a connected reposition_ready input, let it alone decide when
+  // repositioning is complete (e.g. a joint-space repositioner that settles
+  // within its own tolerance, short of the sample where a link rests on the
+  // object), instead of also requiring every actor coordinate within 5 mm/rad.
+  void set_reposition_ready_decides(bool enabled) {
+    reposition_ready_decides_ = enabled;
+  }
   void set_workspace_checks_enabled(bool enabled) {
     workspace_checks_enabled_ = enabled;
   }
@@ -111,6 +121,11 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
     position_constraints_enabled_ = enabled;
   }
   // Disable C3's end-effector velocity constraints (ee_velocity_limits).
+  // Joint-space C3: the joint position limits as state constraints at every
+  // knot (off: the executor clamps the plan to them instead).
+  void set_joint_limit_constraints_enabled(bool enabled) {
+    joint_limit_constraints_enabled_ = enabled;
+  }
   void set_velocity_constraints_enabled(bool enabled) {
     velocity_constraints_enabled_ = enabled;
   }
@@ -156,8 +171,36 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
       const drake::multibody::MultibodyPlant<double>& plant,
       const drake::systems::Context<double>& context,
       const std::vector<SortedPair<GeometryId>>& pairs, int num_to_select);
+  // Flange also leans away from this environment footprint (e.g. the
+  // block_ramp ramp) when near it; with tilt_ee_away_from_object only.
+  void set_tilt_footprint(const TiltFootprint& footprint) {
+    tilt_footprint_ = footprint;
+  }
+  // Sample evaluation (e.g. trifinger sampling C3): the latest C3 plan and
+  // the cost matrices it was solved with.
+  std::shared_ptr<c3::C3> current_plan() const { return c3_curr_plan_; }
+  c3::C3::CostMatrices cost_matrices() const {
+    return c3::C3::CostMatrices(Q_, R_, G_, U_);
+  }
+  // Leave C3 mode at the next update (sampling C3: a lower-cost sample),
+  // with mode switch reason kToReposCost.
+  void RequestReposition() const { reposition_requested_ = true; }
   void set_one_contact_per_object_geometry_groups(std::vector<int> groups) {
     one_contact_per_object_geometry_groups_ = std::move(groups);
+  }
+  // The num_to_select closest pairs, at most one per pair of bodies (the
+  // bodies of the pair's two geometries): e.g. one contact per finger link
+  // when every pair is a link's contact sphere against the object. If too few
+  // distinct body pairs exist, the closest skipped pairs fill the remaining
+  // slots.
+  static std::vector<SortedPair<GeometryId>> GetClosestPairsOnePerBodyPair(
+      const drake::multibody::MultibodyPlant<double>& plant,
+      const drake::systems::Context<double>& context,
+      const std::vector<SortedPair<GeometryId>>& pairs, int num_to_select);
+  // Contact-pair groups that resolve at most one contact per body pair
+  // (GetClosestPairsOnePerBodyPair); exclusive with the groups above.
+  void set_one_contact_per_body_pair_groups(std::vector<int> groups) {
+    one_contact_per_body_pair_groups_ = std::move(groups);
   }
   void set_remove_actor_gravity_from_force_target(bool on) {
     DRAKE_THROW_UNLESS(!on || !joint_space_);
@@ -183,6 +226,15 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
 
   /// Optional readiness signal from a full-order repositioning controller.
   /// An unconnected port defaults to ready for existing single-actor demos.
+  // Cancel a stalled external reposition without pretending C3 was entered.
+  void AbortReposition() const {
+    llm_sample_is_valid_ = false;
+    finished_reposition_flag_ = false;
+    holding_ = false;
+    reposition_timed_out_ = true;
+    descent_timer_.Reset();
+  }
+
   const drake::systems::InputPort<double>& get_input_port_reposition_ready() const {
     return this->get_input_port(reposition_ready_input_port_);
   }
@@ -284,7 +336,10 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
   void ResolvePredictedEEState(const bool& is_teleop,
                                drake::VectorX<double>& x_lcs_curr) const;
 
-  void ClampEndEffectorAcceleration(drake::VectorX<double>& x_lcs_curr) const;
+  // Clamps actor coordinates [start, start + size) of x_lcs_curr (and their
+  // velocities) toward x_pred_curr_plan_.
+  void ClampEndEffectorAcceleration(drake::VectorX<double>& x_lcs_curr,
+                                    int start, int size) const;
 
   void CheckForWorkspaceLimitViolations(
       const TimestampedVector<double>* lcs_x_curr) const;
@@ -406,9 +461,14 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
   bool measurement_clock_ = false;
   bool remove_actor_gravity_ = false;
   std::vector<int> one_contact_per_object_geometry_groups_;
+  std::optional<TiltFootprint> tilt_footprint_;
+  mutable bool reposition_requested_ = false;
+  std::vector<int> one_contact_per_body_pair_groups_;
   bool workspace_checks_enabled_{true};
+  bool reposition_ready_decides_{false};
   bool position_constraints_enabled_{true};
   bool velocity_constraints_enabled_{true};
+  bool joint_limit_constraints_enabled_{true};
   drake::solvers::SolverOptions solver_options_;
 
   const bool verbose_;
@@ -484,6 +544,8 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
   mutable bool finished_reposition_flag_ = false;
   mutable bool crossed_cost_switching_threshold_ = false;
   mutable bool llm_sample_is_valid_ = false;
+  mutable RepositionTimer descent_timer_;
+  mutable bool reposition_timed_out_ = false;
   // Repositioning mode without a valid sample (waiting for the LLM): the
   // actor positions latched when the wait began, held until a sample arrives.
   mutable bool holding_ = false;

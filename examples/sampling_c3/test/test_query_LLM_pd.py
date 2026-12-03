@@ -185,6 +185,152 @@ class QueryLLMPDTest(unittest.TestCase):
         self.assertIn("collision OBJ", update["conversation_history"][0]["content"])
         self.assertNotIn("OBJ Geometry", update["system_context"])
 
+    def test_anthropic_never_resets_context_at_token_limit(self):
+        # Anthropic's per-token cost does not grow as the window fills, so the
+        # token-based reset is disabled: history keeps growing past the limit.
+        controller = self.controller()
+        controller._lock = threading.Lock()
+        controller.broadcaster = mock.Mock()
+        controller.lc = mock.Mock()
+        controller.sample_channel = "LLM_SAMPLE"
+        controller.latest_actual_msg = base.create_subgoal_message(
+            objects_pos=[[0.5, 0, 0.05], [0.6, 0, 0.05]],
+            objects_quat=[[1, 0, 0, 0]] * 2,
+        )
+        controller.latest_final_target_msg = None
+        controller.args = SimpleNamespace(max_tokens=16384, max_reprompts=1)
+        controller.provider = "anthropic"
+        controller.anthropic_client = mock.Mock()
+        controller.model = "test-model"
+        controller.service_tier = "standard"
+        controller.reasoning_effort = "low"
+        controller.prompt_type = "anything"
+        controller.num_objects = 2
+        controller.min_sample_clearance = 0.03
+        controller.object_meshes = {}
+        controller.object_contexts = [{
+            "object_index": 0, "object_name": "test", "sdf_path": "test.sdf",
+            "sdf_content": "<sdf/>", "obj_path": "test.obj", "obj_content": "primary OBJ",
+        }]
+        controller.prompt_base_template = "PD base prompt"
+        controller.prompt_update_template = "PD update prompt"
+        controller.conversation_history = []
+        controller.last_response_id = None
+        controller.context_token_count = 0
+        controller.active_context_tokens = 0
+        controller.context_start_session_tokens = 0
+        controller.context_limit_tokens = 260000
+        controller.event_count = 0
+        controller.token_logger = SimpleNamespace(
+            session_total_tokens=0, session_cost_usd=0, session_cached_tokens=0,
+            session_prompt_tokens=0, session_completion_tokens=0, query_count=0,
+        )
+        controller.build_prompt = mock.Mock(side_effect=lambda template, *_: template)
+        controller.load_c3_limits = mock.Mock(return_value=(None, None))
+        controller.load_sample_clearance = mock.Mock(return_value=0.03)
+        controller.load_sampling_z_height = mock.Mock(return_value=0.05)
+        controller.publish_llm_messages = mock.Mock()
+
+        def query(**kwargs):
+            history = list(kwargs["conversation_history"]) or [
+                {"role": "system", "content": kwargs["system_context"]}]
+            history.append({"role": "user", "content": kwargs["user_prompt"]})
+            # Far past the limit, both cumulatively and per prompt.
+            controller.token_logger.session_total_tokens += 10 * 260000
+            controller.token_logger.query_count += 1
+            return dict(self.controller().parse_response(stage_response()),
+                        updated_history=history, response_id=None,
+                        token_usage={"prompt_tokens": 10 * 260000})
+
+        with mock.patch.object(base, "query_anthropic_with_reprompt", side_effect=query) as provider, \
+                mock.patch.object(base.time, "sleep"), redirect_stdout(io.StringIO()):
+            for _ in range(3):
+                controller.handle_repositioning_event()
+        calls = [call.kwargs for call in provider.call_args_list]
+        self.assertEqual([c["user_prompt"] for c in calls],
+                         ["PD base prompt", "PD update prompt", "PD update prompt"])
+        self.assertEqual([len(c["conversation_history"]) for c in calls], [0, 2, 3])
+        self.assertFalse(calls[2]["include_obj"])
+        self.assertEqual(len(controller.conversation_history), 4)
+
+    def test_clearance_uses_the_prompt_state_not_the_current_state(self):
+        # The sample clearance check must use the (noisy) object state given
+        # to the LLM, as printed in the prompt, even though C3_ACTUAL keeps
+        # arriving while the LLM answers.
+        controller = self.controller()
+        controller._lock = threading.Lock()
+        controller.broadcaster = mock.Mock()
+        controller.lc = mock.Mock()
+        controller.sample_channel = "LLM_SAMPLE"
+        prompt_pos = [[0.50004, 0.02, 0.05], [0.6, 0, 0.05]]
+        controller.latest_actual_msg = base.create_subgoal_message(
+            objects_pos=prompt_pos, objects_quat=[[1, 0, 0, 0]] * 2)
+        controller.latest_final_target_msg = None
+        controller.args = SimpleNamespace(max_tokens=16384, max_reprompts=1)
+        controller.provider = "anthropic"
+        controller.anthropic_client = mock.Mock()
+        controller.model = "test-model"
+        controller.service_tier = "standard"
+        controller.reasoning_effort = "low"
+        controller.prompt_type = "anything"
+        controller.num_objects = 2
+        controller.fallback_goals = None
+        controller.object_meshes = {0: {"name": "tri", "v0": np.array([[-0.01, -0.01, 0.0]]),
+                                        "v1": np.array([[0.01, -0.01, 0.0]]),
+                                        "v2": np.array([[0.0, 0.01, 0.0]])}}
+        controller.object_contexts = [{
+            "object_index": i, "object_name": f"object{i}", "sdf_path": "test.sdf",
+            "sdf_content": "<sdf/>", "obj_path": "test.obj", "obj_content": "OBJ",
+        } for i in range(2)]
+        controller.prompt_base_template = "pose: {object 0 position} {object 0 orientation}"
+        controller.prompt_update_template = controller.prompt_base_template
+        controller.conversation_history = []
+        controller.last_response_id = None
+        controller.context_token_count = 0
+        controller.active_context_tokens = 0
+        controller.context_start_session_tokens = 0
+        controller.context_limit_tokens = 260000
+        controller.event_count = 0
+        controller.token_logger = SimpleNamespace(
+            session_total_tokens=0, session_cost_usd=0, session_cached_tokens=0,
+            session_prompt_tokens=0, session_completion_tokens=0, query_count=0,
+        )
+        controller.build_prompt = lambda template, actual, final: base.LLMQueryController.build_prompt(
+            controller, template, actual, final)
+        controller.load_c3_limits = mock.Mock(return_value=(None, None))
+        controller.load_sample_clearance = mock.Mock(return_value=0.03)
+        controller.load_sampling_z_height = mock.Mock(return_value=0.05)
+        controller.publish_llm_messages = mock.Mock()
+        checks = []
+
+        def query(**kwargs):
+            self.assertIn("pose: [0.5000, 0.0200, 0.0500]", kwargs["user_prompt"])
+            # A newer measurement arrives during generation: the object moved
+            # 1 cm toward the sample, which would now be too close.
+            with controller._lock:
+                controller.latest_actual_msg = base.create_subgoal_message(
+                    objects_pos=[[0.5, 0.0, 0.05], [0.6, 0, 0.05]], objects_quat=[[1, 0, 0, 0]] * 2)
+            checks.append(base.validate_sample_clearance(
+                [0.5, -0.0255, 0.05], kwargs["object_poses"], kwargs["object_meshes"],
+                min_clearance=kwargs["min_sample_clearance"]))
+            checks.append(kwargs["object_poses"])
+            return dict(self.controller().parse_response(stage_response()),
+                        updated_history=[], response_id=None, token_usage={"prompt_tokens": 1})
+
+        with mock.patch.object(base, "query_anthropic_with_reprompt", side_effect=query), \
+                mock.patch.object(base.time, "sleep"), redirect_stdout(io.StringIO()):
+            controller.handle_repositioning_event()
+        (valid, reason, distance), poses = checks
+        # Exactly the printed pose (0.50004 -> 0.5000), not the live one.
+        self.assertEqual(poses[0]["position_xyz"], [0.5, 0.02, 0.05])
+        self.assertEqual(poses[0]["quaternion_wxyz"], [1.0, 0.0, 0.0, 0.0])
+        self.assertTrue(valid, reason)
+        self.assertGreater(distance, 0.03)
+        # Against the live pose the same sample would have been rejected.
+        live = [{"object_index": 0, "position_xyz": [0.5, 0.0, 0.05], "quaternion_wxyz": [1, 0, 0, 0]}]
+        self.assertFalse(base.validate_sample_clearance(
+            [0.5, -0.0255, 0.05], live, controller.object_meshes, min_clearance=0.03)[0])
+
     def test_new_prompt_json_and_five_text_lines(self):
         parsed = self.controller().parse_response(stage_response(), num_objects=2)
         self.assertEqual(parsed["sample_xy"], [0.4, 0.1])

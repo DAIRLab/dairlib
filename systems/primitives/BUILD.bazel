@@ -93,3 +93,15 @@ cc_test(
         "@drake//systems/framework/test_utilities",
     ],
 )
+
+cc_library(
+    name = "object_pose_noise",
+    hdrs = ["object_pose_noise.h"],
+    deps = ["//lcmtypes:lcmt_robot", "@drake//:drake_shared_library"],
+)
+
+cc_test(
+    name = "object_pose_noise_test",
+    srcs = ["test/object_pose_noise_test.cc"],
+    deps = [":object_pose_noise", "@googletest//:gtest_main"],
+)

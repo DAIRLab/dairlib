@@ -159,7 +159,7 @@ def body_up(rotation):
     return np.asarray(rotation).T @ [0, 0, 1]
 
 
-def settle(diagram, plant, body, rotation, height):
+def settle(diagram, plant, body, rotation, height, duration=None):
     """Drop the object 1 mm above a predicted rest and simulate it to rest.
 
     Returns (at_rest_near_prediction, tilt, settled rotation, settled height).
@@ -169,7 +169,7 @@ def settle(diagram, plant, body, rotation, height):
     simulator = Simulator(diagram)
     context = plant.GetMyMutableContextFromRoot(simulator.get_mutable_context())
     plant.SetFreeBodyPose(context, body, RigidTransform(RotationMatrix(rotation), [0, 0, height + 1e-3]))
-    simulator.AdvanceTo(SETTLE_TIME)
+    simulator.AdvanceTo(SETTLE_TIME if duration is None else duration)
     final = plant.EvalBodyPoseInWorld(context, body)
     velocity = plant.EvalBodySpatialVelocityInWorld(context, body)
     tilt = np.arccos(np.clip(body_up(rotation) @ body_up(final.rotation().matrix()), -1, 1))
@@ -366,18 +366,104 @@ def write_controller_sdf(name, out_dir, pieces, spheres):
     (out_dir / f"{name}_controller.sdf").write_text(text)
 
 
-def write_stable_poses(path, name, poses):
+def side_goals(mesh, sim_sdf, poses, name):
+    """Keep the physical rest catalogue, but permit only +/-body-Y side goals.
+
+    An opposite-side rest can be missed by the default short drop tests. Check
+    missing sides with an eight-second drop, using actual settled transforms.
+    """
+    # Bunny side rests lean about 28 degrees; exclude its diagonal/back rests.
+    threshold = .9 if name == "elephant" else .8
+    added = False
+    for sign in (1, -1):
+        if any(sign * body_up(p["rotation"])[1] > threshold for p in poses):
+            continue
+        candidates = sorted((c for c in candidate_rests(mesh)
+                             if sign * body_up(c[0])[1] > threshold), key=lambda c: -c[2])
+        diagram, plant, body = build_drop_test(sim_sdf)
+        for rotation, _, probability in candidates:
+            height = -np.min((mesh.convex_hull.vertices @ rotation.T)[:, 2])
+            ok, _, settled, height = settle(diagram, plant, body, rotation, height, duration=8.)
+            if ok and sign * body_up(settled)[1] > threshold:
+                poses.append({"rotation": settled, "height": height,
+                              "probability": float(probability)})
+                added = True
+                break
+        else:
+            raise RuntimeError(f"{name} side {sign:+d} did not settle into a verified side pose")
+    # Preserve the original starting rest and both side poses if a future
+    # regeneration finds more supports than the ground-sphere budget permits.
+    while len(poses) > MAX_STABLE_POSES:
+        removable = [i for i, p in enumerate(poses)
+                     if i != 0 and abs(body_up(p["rotation"])[1]) <= threshold]
+        if not removable:
+            raise RuntimeError(f"Too many {name} supports for the ground-sphere budget")
+        del poses[min(removable, key=lambda i: poses[i]["probability"])]
+    if added:
+        total = sum(p["probability"] for p in poses)
+        for pose in poses:
+            pose["probability"] /= total
+    indices = [max(range(len(poses)), key=lambda i: sign * body_up(poses[i]["rotation"])[1])
+               for sign in (1, -1)]
+    return poses, indices, added
+
+
+SIDE_GOAL_OBJECTS = {"rubber_duck", "bunny", "elephant"}
+NON_YAW_GOAL_OBJECTS = {"rubber_duck", "bunny", "binoculars"}
+
+
+def non_yaw_goal_indices(poses):
+    """World yaw preserves body-frame up; exclude the initial support tilt."""
+    initial_up = body_up(poses[0]["rotation"])
+    indices = [i for i, pose in enumerate(poses)
+               if np.linalg.norm(body_up(pose["rotation"]) - initial_up) >= 2 * np.sin(.1 / 2)]
+    if not indices:
+        raise RuntimeError("No stable goal requires changing the initial support tilt")
+    return indices
+
+
+def ensure_non_yaw_goal_policy(name):
+    """Keep cached catalogues and the query client's fallback goal consistent."""
+    path = URDF / name / f"{name}_stable_poses.yaml"
+    data = load_yaml(path)
+    poses = [{"rotation": rotation_from_wxyz(q)} for q in data["orientations"]]
+    indices = non_yaw_goal_indices(poses)
+    if list(data.get("goal_pose_indices", [])) != indices:
+        data["goal_pose_indices"] = flow(indices)
+        save_yaml(path, data)
+
+
+def ensure_side_goal_policy(name):
+    """Apply the goal restriction even when reusing already generated models."""
+    out_dir = URDF / name
+    path = out_dir / f"{name}_stable_poses.yaml"
+    data = load_yaml(path)
+    poses = [{"rotation": rotation_from_wxyz(q), "height": float(h), "probability": float(p)}
+             for q, h, p in zip(data["orientations"], data["heights"], data["probabilities"])]
+    mesh = trimesh.load(out_dir / f"{name}.obj", force="mesh")
+    poses, indices, added = side_goals(mesh, out_dir / f"{name}.sdf", poses, name)
+    if added or list(data.get("goal_pose_indices", [])) != indices:
+        write_stable_poses(path, name, poses, indices)
+    if added:
+        spheres = ground_spheres(mesh, poses)
+        report_coverage(name, poses, spheres)
+        write_controller_sdf(name, out_dir, convex_pieces(out_dir, name), spheres)
+
+
+def write_stable_poses(path, name, poses, goal_pose_indices=None):
     lines = [
         f"# Autogenerated by examples/trifinger_LLM/anything/object_rewrite.py for {name}.",
         "# Stable resting orientations [w,x,y,z] (any world yaw is also stable), the",
         "# object-origin height above the ground when resting in each, and each pose's",
-        "# static resting probability. Every pose came to rest nearby in a "
-        f"{SETTLE_TIME:g} s Drake drop test.",
+        "# normalized catalogue weight. Poses are verified by Drake drop tests.",
         "orientations: [" + ", ".join(
             "[" + ", ".join(f"{v:.12g}" for v in quaternion_wxyz(p["rotation"])) + "]" for p in poses) + "]",
         "heights: [" + ", ".join(f"{p['height']:.12g}" for p in poses) + "]",
         "probabilities: [" + ", ".join(f"{p['probability']:.6g}" for p in poses) + "]",
     ]
+    if goal_pose_indices is not None:
+        lines += ["# Only these catalogue entries are final goals, with arbitrary world yaw.",
+                  "goal_pose_indices: [" + ", ".join(str(i) for i in goal_pose_indices) + "]"]
     Path(path).write_text("\n".join(lines) + "\n")
 
 
@@ -401,15 +487,24 @@ def process_object(name, force=False):
         print(f"[warn] {name}: VHACD returned {len(pieces)} convex pieces")
     mesh = trimesh.load(obj, force="mesh")
     poses = stable_poses(mesh, out_dir / f"{name}.sdf")
+    goal_indices = None
+    if name in SIDE_GOAL_OBJECTS:
+        poses, goal_indices, _ = side_goals(mesh, out_dir / f"{name}.sdf", poses, name)
+    elif name in NON_YAW_GOAL_OBJECTS:
+        goal_indices = non_yaw_goal_indices(poses)
     spheres = ground_spheres(mesh, poses)
     report_coverage(name, poses, spheres)
     write_controller_sdf(name, out_dir, pieces, spheres)
-    write_stable_poses(out_dir / f"{name}_stable_poses.yaml", name, poses)
+    write_stable_poses(out_dir / f"{name}_stable_poses.yaml", name, poses, goal_indices)
     print(f"{name}: {len(pieces)} convex pieces, {len(spheres)} ground spheres, {len(poses)} stable poses")
 
 
 def select_object(name):
     """Point every task parameter file at NAME."""
+    if name in SIDE_GOAL_OBJECTS:
+        ensure_side_goal_policy(name)
+    elif name in NON_YAW_GOAL_OBJECTS:
+        ensure_non_yaw_goal_policy(name)
     out_dir = URDF / name
     sim_sdf, controller_sdf = rel(out_dir / f"{name}.sdf"), rel(out_dir / f"{name}_controller.sdf")
     stable = load_yaml(out_dir / f"{name}_stable_poses.yaml")
@@ -429,11 +524,13 @@ def select_object(name):
     vis["object_vis_models"] = flow([sim_sdf])
     save_yaml(PARAMS / "vis_params.yaml", vis)
     # The fixed target is only the query client's fallback before the
-    # controller publishes its random final goal: the start yawed 180 degrees.
-    yawed = rotation_from_wxyz([0, 0, 0, 1]) @ rotation_from_wxyz(q0)
+    # controller publishes its random final goal: an allowed rest yawed 180 degrees.
+    fallback_index = stable.get("goal_pose_indices", [0])[0]
+    fallback_height = float(stable["heights"][fallback_index])
+    yawed = rotation_from_wxyz([0, 0, 0, 1]) @ rotation_from_wxyz(stable["orientations"][fallback_index])
     goal = load_yaml(PARAMS / "goal_params.yaml")
-    goal["resting_object_heights"] = flow([h0])
-    goal["fixed_target_positions"] = flow([flow([0.0, 0.0, h0])])
+    goal["resting_object_heights"] = flow([fallback_height])
+    goal["fixed_target_positions"] = flow([flow([0.0, 0.0, fallback_height])])
     goal["fixed_target_orientations"] = flow([flow([float(v) for v in quaternion_wxyz(yawed)])])
     save_yaml(PARAMS / "goal_params.yaml", goal)
     shutil.copyfile(out_dir / f"{name}_stable_poses.yaml", PARAMS / "stable_poses.yaml")

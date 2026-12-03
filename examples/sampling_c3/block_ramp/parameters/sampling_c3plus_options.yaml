@@ -1,5 +1,5 @@
 ### C3 options
-admm_iter: 3
+admm_iter: 4
 # rho: 0  #This isn't used anywhere!
 rho_scale: 3
 num_threads: 5
@@ -27,10 +27,10 @@ qp_projection_scaling: 1
 ### Limits
 # Workspace limits specified as linear constraints [x, y, z, lb, ub]
 workspace_limits: [[1, 0, 0, 0.23, 0.75],
-                   [0, 1, 0, -0.52, 0.52],
+                   [0, 1, 0, -0.55, 0.55],
                    [0, 0, 1, -0.02, 0.50]]
 
-robot_radius_limits: [0.23, 0.75]
+robot_radius_limits: [0.23, 0.78]
 workspace_margins: 0.002
 
 # Franka limits for the cube-on-ramp task.
@@ -84,7 +84,7 @@ include_fixed_environment: true
 ### If list of lists, then index into them with num_contact_index(_for_cost).
 # Set 4x4 portion of Q for quaternion based on current and desired quaternion.
 use_quaternion_dependent_cost: true
-q_quaternion_dependent_weight: 3000
+q_quaternion_dependent_weight: 1000
 q_quaternion_dependent_regularizer_fraction: 0
 
 Kp_for_ee_pd_rollout: [100, 100, 50]
@@ -97,9 +97,9 @@ w_R: 0.1
 w_G: 0.001
 w_U: 1 # Doesn't affect projection
 
-q_vector: [0.01, 0.01, 0.01,    # EE position
+q_vector: [10, 10, 0.1,    # EE position
            0.1, 0.1, 0.1, 0.1,  # object orientation
-           1000, 1000, 200,       # object position
+           500, 500, 200,       # object position
            5, 5, 5,             # EE linear velocity
            0.05, 0.05, 0.05,    # object angular velocity
            3.333, 3.333, 3.333]    # object linear velocity
@@ -121,8 +121,8 @@ g_lambda_t_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
 g_eta_slack_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1]]
 g_eta_n_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1]]
 g_eta_t_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
-g_lambda_list: [[20, 20, 20, 20, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000]]
-g_eta_list: [[20, 20, 20, 20, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10]]
+g_lambda_list: [[10, 10, 10, 10, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000]]
+g_eta_list: [[40, 40, 40, 40, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10]]
 
 # Penalty on matching the QP variables. In C3+, we only match \eta and \lambda
 u_x: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
@@ -134,7 +134,7 @@ u_lambda_t_list: [[10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 1
 u_eta_slack_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1]]
 u_eta_n_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1]]
 u_eta_t_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
-u_lambda_list: [[10, 10, 10, 10, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+u_lambda_list: [[20, 20, 20, 20, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
 u_eta_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
 
 ### Position tracking cost parameters

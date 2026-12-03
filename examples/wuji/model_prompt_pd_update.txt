@@ -1,77 +1,30 @@
-Plan the next substantial executable stage using the geometry, joint limits, controller description, planning rules, and output contract established at the start of this context.
+Select the next intermediate pose per object, the next joint sample (twenty-joint hand posture), and a joint trajectory that starts at it. Use the supplied URDF and the initial message's completion rule, clearances, joint limits, collision-free reset and output contract. The trajectory is played back from the returned joint sample. It is sent to a joint-space PD controller: per joint, the torque is Kp (planned joint position - measured joint position) + Kd (planned joint velocity - measured joint velocity) plus gravity compensation, with the gains listed below; the reference follows the plan at most at the listed reference speed limit. The planned torques beyond gravity compensation are zero. The trajectory is 100 knots, 0.05 s apart (5 s). The knots are tracked directly: the controller follows the straight segments between consecutive knots and the planned knot velocities.
 
-The poses below are the CURRENT observed poses. They supersede previous observations and predicted endpoints. Previously returned subgoals are not evidence that those poses were reached.
+Joint PD parameters (joint_names order) and, at the measured posture, each joint's effective inertia:
+{osc tracking parameters}
 
-## Updated state
+CURRENT INPUT
+Configured object count: {num_objects}
+Observed object poses: {object current poses}
+Final object poses: {object final poses}
+Hand joint model, limits and measured state: {wuji joint model and limits}
 
-Current cube pose:
-{object current poses}
+Use the previous command as a prediction to compare with the new observation. Use joint states, velocities, contact data, elapsed time and controller limits when supplied.
 
-Final cube goal:
-{object final poses}
+1. Reconstruct what actually changed. Compare the observed supporting features, labeled heading and position with both the previous observation and the intended milestone. Identify any useful change in contact access even if pose error barely changed. If the object is tilted, use its actual height and support rather than rounding it to a stable pose. Freeze each completed object at its observed pose.
 
-Hand:
-- Start mode: the hand first opens flat (fingers parallel to the palm), then moves all twenty joints simultaneously and linearly to your joint sample; playback starts once the hand has settled there.
-- Measured joint state, previous joint sample, joint limits, and palm geometry:
-{wuji joint model and limits}
+2. Locate the first point at which the previous proposal may have failed: reaching the joint sample, closing the free gap, reaching the intended collision feature first, producing the intended object motion, or continuing after motion began. Use measured finger displacement, contacts or saturation when available. Object pose alone cannot distinguish these cases. If evidence is limited, retain the uncertainty and choose an adjustment that remains useful across plausible causes. Retain a productive incomplete milestone when justified. After a stall, repeat a proposal only if an observed change or a specific correction makes its initiation more credible.
 
-Previous command and observed outcome: supplied in the surrounding messages.
+3. Re-evaluate two continuations from the observation: continuing direct progress and addressing the main obstacle differently. Compare the remaining labeled support changes, heading and translation, accessible contact sides, and resets needed to finish. For each proposed milestone, identify the next action it enables. If the same access problem will still block that action, revise the milestone. Do not inherit an assumed route from the previous command.
 
-All unchanged geometry and limits remain in force.
+4. Select the milestone and joint sample as one proposal. For each active finger trace its planned motion from the proposed joint sample to its first physical contact on the transformed object. Check the first collision feature encountered, travel required, available compressive direction and moment, and what the object can do while the other fingers are still acquiring contact. Use supplied limits. If tipping is intended, check support-edge moment, gravity and sliding. Choose the farthest milestone the 5 s trajectory can reach without another strategic decision or external reset. Account for the hand's entire collision geometry when choosing the joint sample. Avoid joint samples that lead to unintentional contact by links other than the intended ones. 
 
-Already at goal: Ignore the cube when its current position is within 0.02 m AND its orientation is within 0.1 rad of its final goal. Leave it untouched and set its intermediate goal to its current pose. Use Euclidean position distance and quaternion angular distance.
+5. Validate the actual rounded numbers using the initial message's checks. In particular, check that no hand link is more than 0.003 m inside the cube at the joint sample. Check that the reset from the measured posture to the joint sample can avoid the cube and the other fingers with the cube left in place, including idle fingers. Check all twenty joint values and every trajectory position, including the motion between knots, against the joint limits, keep every joint velocity within the supplied joint velocity cap, and check intermediate support height, quaternion normalization, and access at the next handoff. Keep every finger feasible, including idle fingers.
 
-## Select and extend the next stage
+OUTPUT
+Return one intermediate pose per configured object, including completed objects at their current poses, and the joint sample (twenty joint angles in joint_names order). Return the trajectory JSON in one code block, then exactly {response line count} lines matching the format below. Include no explanation.
+"""
+{subgoal output format}
+"""
 
-Evaluate the useful manipulation available from the current arrangement before changing strategies or choosing a nearby subgoal.
-
-If the previous manipulation worked and its continuation remains useful, prefer continuing that manipulation. Do not introduce another small subgoal merely because a new prompt has arrived.
-
-If the previous command produced little actual cube motion, identify a plausible contact, geometric, or execution cause (see how the trajectory is executed) and adjust the approach or strategy. Do not assume that increasing commanded travel alone resolves ineffective contact.
-
-Compare direct continuation/progress with one purposeful alternative addressing a concrete difficulty. Keep the continuation to the final goal qualitative.
-
-For the selected candidate:
-1. Choose the joint sample and intended contact.
-2. Estimate approach time and the remaining useful manipulation time.
-3. Extend the manipulation until a meaningful enabling/final arrangement, a concrete restriction, a necessary strategy change, or the execution horizon is reached.
-4. Derive the cube subgoal from the predicted endpoint of that extended trajectory.
-
-Do not choose a tiny subgoal first and then pad the trajectory to five seconds.
-
-Before accepting the endpoint, test whether the same joint sample and contact sequence permit substantially more useful progress within the remaining time. If they do, extend the motion. Do not stop at an arbitrary displacement, add unnecessary holds, or select artificially low velocities to make a short motion occupy the horizon.
-
-A small stage is justified only by a specific nearby event requiring it. Preserve access to subsequent manipulation and avoid overshooting a useful arrangement merely to increase travel.
-
-## Trajectory and checks
-
-Return a best-effort trajectory reference. A dynamics rollout or exhaustive collision proof is not required.
-
-Use exactly 100 explicit records:
-- dt = 0.05.
-- t_k = k × 0.05, k = 0, ..., 99.
-- Piecewise-linear positions, twenty joint angles each, in joint_names order.
-- position[0] equals the joint sample within 1e-5 rad.
-- velocity[k] = (position[k+1] − position[k]) / 0.05 for k < 99.
-- Final velocity: twenty zeros.
-- Hold the last position from 4.95 through 5.00 s.
-
-Check the serialized numbers, all joint position and velocity limits, and the interpolated segments. Apply the established rule for the motion from the flat hand to the joint sample.
-
-Assess the intended first contact, hand self collision, anticipated cube contacts, the palm-supported cube subgoal, and accessibility of the next required contact side. Preserve model-origin coordinates and normalized quaternions.
-
-Confirm that an earlier endpoint or stationary padding is justified by a specific event or restriction. Otherwise extend the useful motion before returning.
-
-Do not claim dynamic validation unless performed. Lack of rollout tools or uncertainty in predicted contact motion is not a reason to return failure.
-
-## Output
-
-Return one JSON code block containing a single object with:
-- `joint sample`: twenty joint angles in joint_names order.
-- `object 0 goal orientation`: [w, x, y, z] and `object 0 goal position`: [x, y, z], the cube's intermediate goal.
-- `dt`: 0.05.
-- `trajectory`: exactly 100 explicit records with `t`, `position`, and `velocity`.
-
-The joint sample must match the first trajectory position. The cube goal must match the estimated outcome of this trajectory.
-
-No planning narrative.
+Output length: your whole response, including your private reasoning, is limited to 10,000 tokens. Anything past that limit is cut off, and a cut-off response cannot be used. Keep your reasoning brief and leave room to write the complete required output.

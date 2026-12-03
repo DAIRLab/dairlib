@@ -1,55 +1,133 @@
-Suppose I have a local contact-implicit MPC controller called C3, which is capable of short-horizon contact-rich tasks. Its primary limitation is that it uses a linear complimentarity system as its dynamics model, so it cannot fully reason about object geometries. Additionally, due to computational constraints, the MPC has a limited horizon (here 3 steps of 0.05 seconds), so it can exhibit greedy behaviors. FOR THE REMAINDER OF THIS TASK, you should CONSIDER THESE LIMITATIONS of C3.
+TASK
 
-The task has a single object, a cube resting on the palm of the palm-up Wuji hand. The first context message contains the cube's SDF/OBJ files and the hand's SDF (derived from the runtime URDF). The cube's orientation and position are defined with respect to the origin in its OBJ/SDF file:
-{object current poses}
+Choose one intermediate pose per configured object and one joint sample: the twenty-joint hand posture C3 starts from. Choose the poses and the joint sample as one proposal.
 
-The final goal configuration is the following:
-{object final poses}
+The proposal must pass three distinct tests:
+1. The joint sample exposes physically useful contacts that the configured C3 model can actually represent and acquire.
+2. The intermediate targets give C3 a credible local incentive to initiate useful motion and continue toward stable intermediate arrangements.
+3. Those arrangements lie on a credible, economical route to the labeled final poses.
 
-Already at goal: Ignore the cube when its current position is within 0.02 m AND its orientation is within 0.1 rad of its final goal. Leave it untouched and set its intermediate goal to its current pose. Use Euclidean position distance and quaternion angular distance.
+A stable target alone is insufficient. Fingers near the cube alone are insufficient. A physically possible push alone is insufficient if the controller cannot see its benefit or instead favors an easier, unproductive motion.
 
-==================================================
+INPUT
 
-C3 has actuation over the twenty joints of the Wuji hand (joint torques) and plans in joint space: its state is the twenty joint angles, the cube pose, and their velocities. C3 can reason about contact between the hand's URDF collision links and the cube (the closest link of each finger) and between the cube and the palm. Assume the model parameters such as mass, inertia, and friction in the provided sdf. C3's plan (joint positions, velocities, and torques) is tracked in joint space by an operational space controller.
+Configured object count: {num_objects}
+Observed object poses: {object current poses}
+Final object poses: {object final poses}
+Hand joint model, limits and measured state: {wuji joint model and limits}
 
-Joint names, joint position/velocity limits, the measured joint state, and the palm geometry:
-{wuji joint model and limits}
+Use accompanying joint/object states, velocities, costs, limits, contact-pair definitions, models, reset conventions, and execution information when supplied. Missing information is unknown, not evidence of favorable conditions.
 
-Joint angles are radians relative to the SDF joint zero frames and axes. A joint sample has exactly twenty values in the supplied joint_names order (thumb, index, middle, ring, pinky; four joints per finger), including stationary fingers. These are joint coordinates, not XYZ fingertip positions, and not increments relative to the measured state.
+Coordinates are world-frame meters. Poses refer to model origins. Normalize quaternions and use [w,x,y,z]. An object is complete only when position error is at most 0.02 m AND angular error is at most 0.1 rad, using
+2 acos(clamp(abs(dot(q_current,q_goal)),0,1)).
+For each complete object return its observed current pose and keep it undisturbed throughout reset and C3 execution. This completion metric does not define C3's optimization cost; use the supplied controller cost when assessing its incentives.
 
-Choose a joint sample and an intermediate cube goal that support completion of the ENTIRE task. Before C3 starts, the hand opens flat (fingers parallel to the palm) and then moves all twenty joints simultaneously and linearly to your joint sample; this motion and the sample must not penetrate the cube, must avoid hand self collision, and must not cross fingers. The cube goal must rest on a full face on the palm when all fingers release: zero roll and pitch, center height palm_top + 0.020 m, and its center at least 0.005 m inside the palm support polygon. Positions are WORLD meters, gravity world -Z. Immediate reduction in final-goal error is insufficient: the resulting arrangement must permit useful subsequent manipulation.
+WHAT YOU CONTROL AND WHAT C3 CONTROLS
 
-Perform this bounded planning and validation process before returning the JSON answer:
+After the reset, the returned joint sample is the initial hand posture. Your intermediate object poses become tracking targets across repeated C3 solves. You choose neither the subsequent joint trajectories nor a contact schedule. A contact role or approach considered during planning is a feasibility hypothesis, not an instruction C3 receives. Do not rely on uncommanded waiting, exact acquisition order, fixed supporting fingers, or a specific release time.
 
-1. Establish the geometry.
-Use the supplied geometry, mesh transforms, joint frames, and the cube pose to identify occupied regions and accessible contact faces. Do not treat mesh origins as object centers unless the files establish that relationship. Identify the main geometric obstacle, if any, to moving the cube to its goal.
+C3 is a receding-horizon, contact-implicit model predictive controller. At each update it optimizes controls, predicted states, and contact forces over approximately 0.25 s using a locally linearized complementarity system. For modeled candidate contacts, complementarity couples separation with zero normal force and contact with compressive normal force. C3 applies the first control and replans with refreshed state and geometry. A stage can span many horizons; it need not finish in 0.25 s.
 
-2. Compare two distinct candidate strategies.
-Consider a direct-progress strategy and one structurally different alternative. The alternative must address an identified difficulty; do not introduce a detour merely to be different. For each candidate, identify the first substantial intermediate arrangement and a plausible continuation from that arrangement to the final goal. Do not generate additional alternatives unless both candidates fail a concrete feasibility check. If past stages used one strategy and made little progress, consider the other strategy more closely.
+The short horizon limits the incentive to begin, not just how far a stage can progress. If useful contact or its benefit remains beyond prediction, repeated solves may repeatedly prefer inaction. A feasible predicted maneuver is also insufficient if the applied first control does not begin acquiring contact or producing useful motion.
 
-3. Evaluate the continuation.
-Check which cube faces the fingers at the joint sample would engage first, what motion those contacts can plausibly produce, and how the palm contact would affect the cube. Check whether the subsequent required contact sides remain reachable within the joint limits. Reject a candidate whose apparent progress depends on moving through the cube, pulling through unilateral contact, or repeatedly undoing earlier motion.
+The supplied implementation attempts to contact the closest face/feature associated with its configured contact pairs. Treat that selection as a constraint. Do not place a finger near one feature and assume C3 will deliberately bypass it to reach another. For curved geometry, use the actual nearest surface point and normal rather than inventing a planar face. When pair definitions are supplied, apply the selection rule at the correct pair/component level rather than assuming a single global nearest point.
 
-4. Select a substantial stage.
-Prefer the candidate with the more credible route to completing the goal, then prefer fewer strategic interventions and less repeated motion. Temporary increases in final-goal error are acceptable when they enable a specific later action.
+Local linearization can misrepresent changes in closest feature, normal, lever arm, or support during large motion. Replanning refreshes geometry but does not guarantee that C3 will discover a useful contact change or overcome a new local stall. Your target and samples must support both initiation and a plausible sequence of locally useful updates.
 
-C3 will pursue the selected subgoal over MANY receding-horizon updates. The subgoal need not be reachable within one MPC horizon. Choose the farthest useful milestone that C3 can credibly pursue without another strategic decision or another repositioning of the hand. Do not subdivide a continuous useful rotation into nearby waypoints. Ensure that subgoals are selected such that future manipulation does not need to violate joint limits to reach the cube.
+MODEL AND JOINT CONSTRAINTS
 
-5. Check the actual output.
-Before returning values, check:
-- The joint sample satisfies every joint limit, and the linear joint motion from the flat hand to it avoids the cube, hand self collision, and crossed fingers.
-- The fingers' nearest cube faces are the intended contact faces, and pushing on them is consistent with the selected subgoal.
-- The cube subgoal rests on the palm as required, and the anticipated motion does not require interpenetration.
-- At least the next required manipulation remains reachable within the joint limits.
-- Orientations use normalized [w, x, y, z] quaternions, and positions retain the supplied model-origin convention.
+Read supplied URDF/SDF models and collision assets. Transform collision geometry using link transforms, collision origins, mesh scales, and observed poses. Preserve labeled body-frame features even when the collision shape is symmetric. Quaternion sign equivalence is allowed; other shape symmetries do not automatically satisfy the labeled goal.
 
-Correct a concrete inconsistency before answering. Do not claim numerical or dynamic verification that was not performed.
+C3 plans in joint space with the articulated Wuji hand: its state is the twenty joint angles, the cube pose, and their velocities, and its inputs are the twenty joint torques. Its finger contact candidates are fitted spheres inside the URDF link meshes: for each finger it resolves the closest one on its first link (proximal phalanx) and the closest one on its fingertip (distal link) (thumb: its middle and distal links), and for the palm the four closest cube corners against the palm surface tiles. Execution uses the same articulated hand under a joint-space PD controller that applies C3's torques as feedforward; the simulator collides the full URDF link meshes, so links C3 does not model can still touch the cube. Separately enforce the supplied joint limits and the clearance of all links. Use the measured joint state and the supplied model; do not claim full-hand validation if required data or tools are unavailable.
 
-Return the joint sample and an intermediate goal for the cube, without the candidate comparison or explanatory text, as exactly one JSON object with finite numeric values:
-"""
-{"joint sample": [twenty joint angles in joint_names order],
- "object 0 goal orientation": [w,x,y,z], "object 0 goal position": [x,y,z]}
-"""
-Return the required JSON answer. Prioritize selecting and checking one usable first stage. Keep later stages qualitative; do not spend effort optimizing their exact coordinates.
+Joint angles are radians relative to the SDF joint zero frames. A joint sample has exactly twenty values in the supplied joint_names order (thumb, index, middle, ring, pinky; four joints per finger), including stationary fingers. These are joint coordinates, not XYZ fingertip positions, and not increments relative to the measured state. Every value must lie within the supplied joint limits.
 
-VERIFY that the joint limits are enforced. VERIFY that the motion from the flat hand to the joint sample does not penetrate the cube. MAKE SURE to consider the limitations of C3 when selecting a joint sample and subgoals, and be sure to consider the LONG-HORIZON PROBLEM!!!
+SELECT A GOAL-CONNECTED ROUTE
+
+1. Reconstruct the observed and final arrangements.
+Identify the supporting features (palm and the fingers' first links), labeled directions, XY location, model-origin height, and motion when known. Preserve the observed tilt and velocities rather than replacing them with a nearby resting pose. Identify what must change and what can remain.
+
+Represent each candidate arrangement by labeled pose, support state, and available contact access. Similar supporting features do not imply equivalent states: different headings and locations can expose different contacts or require different remaining rotations.
+
+2. Compare two genuinely different routes.
+Consider one pursuing direct progress and one addressing the main obstruction differently. Use short sequences of physically meaningful arrangements, not quaternion interpolation. Work forward from the observation and backward from the labeled goal until the route connects. Check the last required transition into the goal as well as the first one; do not leave the remaining orientation or translation as an unexplained final correction.
+
+For each transition, identify the required object motion, accessible contact sides, required reactions, workspace conditions, and any external reset. Check that its endpoint establishes the next transition's prerequisites. Later transitions can remain coarse, but essential contacts or access changes must have concrete mechanisms. Do not assume a preferred order of translation and rotation.
+
+Track ordered pose changes in a consistent world/body-frame convention and check their composition against the labeled goal and completion rule. Do not add nominal rotation angles or infer final orientation from support labels. Use numerical composition when available; geometric consistency does not prove controller feasibility.
+
+Identify the next substantial milestone, its observable success condition, and the first later action it enables. Credit preparation only if it changes a specific blocking condition and has a route back to final-goal progress. Reject a closer quaternion that leaves the same unresolved access problem, as well as a detour justified only by vague claims of improved access.
+
+3. Require stable intermediate targets.
+Each new intermediate target must describe a physically supported arrangement that does not require fingertip forces to remain in place: the cube rests on the palm and the fingers' first links, as it does now, with zero roll and pitch, its center height within 0.005 m of the current center height, and its center within 0.02 m of the current center in x and y. Check transformed geometry, support height, gravity, feasible support reactions, and vulnerability to small plausible disturbances. Mere contact with the support, a center-of-mass projection test alone, or exact force balance in a precarious pose is not a sufficient stability assessment for curved or changing contacts. Do not assume static-friction values from a supplied dynamic-friction parameter alone.
+
+Stability does not require a restoring force in every neutral coordinate, such as planar position. It does require that the intended arrangement not depend on active fingertips to prevent collapse or toppling. Stable targets do not require every transient during the transition to be stable. Completed objects retain their observed poses under the completion rule; do not replace them with newly invented resting poses.
+
+Do not solve a local-incentive problem by returning an unstable target. If the stable milestone fails the following initiation or continuation tests, revise the sample-target pair or the route.
+
+CHECK THE SAMPLE-TARGET PAIR, NOT EACH IN ISOLATION
+
+4. Determine which contacts C3 actually receives.
+For each candidate stage, derive the required first object motion, then consider joint samples within the joint limits. Evaluate each active finger's nearest modeled feature, nearest physical surface, local normal, lever arm about the relevant object/support reference, and available compressive directions. These must be useful for this particular target.
+
+Distinguish three things: the feature you would like to contact, the feature selected by the configured collision/contact model, and the physical surface encountered first. Reject a proposal that depends on these agreeing when geometry or pair definitions show otherwise.
+
+Sweep the physical fingertip along a plausible approach to the selected feature. Check the FIRST collision, available approach distance, object/palm clearance, other fingers, and the rest of the hand geometry. An imagined detour around the nearest feature is not a command C3 receives. A useful normal is insufficient if the actual lever arm supplies the wrong moment or essentially no moment for the required rotation.
+
+Assess the full five-finger set. Do the available contact wrenches and support reactions support the intended first motion, or tend to cancel, jam, translate the object undesirably, or remove needed support? Count an opposing force or traction only after its contact is reachable and established. A geometrically designated idle/support finger is not guaranteed to stay fixed under C3.
+
+Respect unilateral normal contact, the supplied friction model, and actuator limits. A useful hypothetical wrench is unavailable if it requires pulling through a unilateral contact or tangential force beyond the available friction.
+
+For tipping, identify the current support boundary and compare signed applied moment with gravity's resisting moment and the tendency to slide. Use supplied force/input/friction bounds when available. Otherwise assess directions and qualitative plausibility without inventing achievable force magnitudes.
+
+5. Test whether the first solve has a useful incentive.
+Compute actual free travel to first physical contact from each fingertip's (distal link's) collision geometry at the joint sample: its signed distance to the cube, along the joint motion that closes it. An oblique or constrained approach can be longer.
+
+Use supplied initial velocities, acceleration, speed, input limits, and discrete prediction timing to assess acquisition and remaining time for an object response within approximately 0.25 s. A lower bound can reject an unreachable contact but cannot establish that C3 will acquire it. A contact reached only at the last prediction instant may provide too little predicted benefit to justify acquisition.
+
+Identify a feasible initiating action or joint contact acquisition whose predicted effect is useful under the INTERMEDIATE tracking target. Compare it with the natural no-action evolution from the actual state, including gravity or existing motion, and with an easier accessible alternative such as moving the object in a different direction. Use the supplied full objective, including relevant state, input, and other penalties. Do not infer the optimizer's preference from angular error alone when its costs differ.
+
+Ask whether the available motion reduces the local objective enough to justify the effort and any competing errors. Distinguish desired translation/rotation from an easier cost-reducing motion that would leave the stage blocked. If cost data are missing, compare the directional effects qualitatively and avoid a proposal whose success depends on a favorable unknown weight ratio.
+
+Check both mechanical compatibility and objective compatibility: the physically available initial motion must help establish this stage, and C3 must have a reason to initiate it within prediction. A maneuver with a necessary unfavorable transient needs a compensating benefit visible within the local horizon or explicit runtime support. Repeated replanning alone is not evidence that C3 will accept a transient whose payoff always lies beyond prediction.
+
+A later-joining finger is acceptable if earlier contacts can already make useful progress, or if the necessary joint acquisition and benefit fit the local prediction. Do not count a useful eventual contact as an initiation mechanism. If this test fails, change the samples, the stable target, or both. Merely making the target numerically closer does not fix a wrong normal, inadequate lever arm, or invisible acquisition benefit.
+
+6. Test continued local progress and robustness.
+At a few representative arrangements along the proposed transition, update expected support, closest features, normals, lever arms, and remaining joint range. Determine whether C3 still has a locally useful action toward the same target. Look specifically for loss of leverage, a closest-feature switch, workspace exhaustion, a new opposing contact, or a position/orientation compromise where it could settle short of the milestone.
+
+Do not assume that a successful first push guarantees the rest of a support change. A stage requiring a later deliberate retreat, wraparound, or contact replacement needs evidence that C3's local model and objective can motivate it. Otherwise choose a different stable stage or a different initial contact arrangement. Do not hide an additional strategic choice inside the stage.
+
+For each active finger at the joint sample, inspect competing nearby features. Prefer locations where small plausible pose/tracking errors retain a useful selected feature, normal, and moment. Near a feature-selection boundary, check whether both possible contacts still help; if not, move the sample or change the target. Do not maximize distance from feature boundaries at the expense of useful leverage or acquisition time.
+
+Use supplied uncertainty bounds when available. Otherwise assess modest qualitative perturbations in finger location, object pose, acquisition order, and controller response without claiming numerical robustness. Maintain room for corrective motion and avoid avoidable contacts by links C3 does not model, wedging, or contacts whose usefulness depends on an exact point. No sample placement guarantees recovery from arbitrary bad controller outputs.
+
+If an evaluator is available, run the actual configured C3 from the proposed joint sample and current state over several replans, with reset handled consistently. Inspect applied first controls, measured/simulated object progress, feature/contact changes, and solver/constraint diagnostics. An optimized prediction, a single feasible wrench, or a successful solve status alone does not demonstrate closed-loop progress. Compare predicted and executed behavior and do not claim an unevaluated candidate passed a rollout.
+
+7. Rank only pairs that survive the checks.
+Prioritize credible initiation, continued progress, and stable handoff. Then compare remaining route time/effort, unnecessary support changes, reversals, reacquisitions, and all-finger resets. Prefer fewer support changes among comparably executable routes.
+
+Choose the farthest useful STABLE milestone the same target and joint sample can credibly pursue through repeated C3 updates without another external reposition or strategic decision. Greater target distance earns no credit when it weakens local incentives or hides a likely stall. Check that the endpoint still permits the next required contact side and a collision-free next reset.
+
+RESET AND FINAL COORDINATE CHECKS
+
+Every new joint sample triggers a reset. The hand moves from its measured posture to the joint sample along a collision-free joint-space path: the controller first moves the sample to the closest posture whose links stay at least 0.0005 m from the cube and from the other fingers (palm-cube contact, and contacts already present at the measured posture, are allowed but may not deepen by more than 0.001 m), then follows the straight joint-space line, replacing any colliding waypoint by the closest collision-free posture (collision-free inverse kinematics on the URDF link meshes, with the cube held at its measured pose). The fastest joint moves at 0.3 rad/s. The cube rests on the palm and the fingers' first links throughout; the hand does not open first, so moving supporting fingers can disturb it. A joint sample with a link more than 0.003 m inside the cube is rejected; if no collision-free path is found, or the hand does not settle within 0.05 rad of the target within 4 s after the path ends, the proposal is rejected and you are asked again. If the reset can change the cube's pose or support, account for that before evaluating execution from the joint sample.
+
+Recheck the actual rounded output:
+- One normalized pose per object; completed objects retain their observed poses.
+- The joint sample has all twenty values in joint_names order, within the supplied joint limits.
+- No hand link more than 0.003 m inside the cube at the joint sample (resting first-link contact is expected), and no finger inside another.
+- A collision-free reset path from the measured posture to the joint sample, with the cube left in place, and clearance along plausible local acquisition. Check idle fingers as well as active ones.
+- Closest modeled feature, first physical contact, actual acquisition distance, and useful initial motion under the intermediate target remain valid after rounding.
+- Plausible continued motion stays within the joint limits. Do not claim a guarantee for unknown future C3 trajectories; distinguish assessed motions from checked rollout results.
+- Correct support height and a target that stays supported without fingertip forces, with accessible continuation toward the labeled goal.
+
+Use available numerical tools for exact geometry and controller evaluation where possible. Do not invent checks, force limits, contact measurements, cost values, or timing guarantees. Keep planning, comparisons, and diagnostics out of the required output.
+
+OUTPUT
+
+Return one intermediate pose for EVERY configured object and the joint sample (twenty joint angles in joint_names order). Return exactly {response line count} lines matching the format below, with no explanation, extra fields, labels beyond those required, or code fences.
+
+{subgoal output format}
+
+Output length: your whole response, including your private reasoning, is limited to 20,000 tokens. Anything past that limit is cut off, and a cut-off response cannot be used. Keep your reasoning brief and leave room to write the complete required output.

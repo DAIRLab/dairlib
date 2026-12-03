@@ -25,3 +25,6 @@ tilt_ee_away_from_object: true
 # the robot base; nearer or farther it stays vertical.
 tilt_ee_radius_limits: [0.35, 0.65]
 control_loop_delay_ms: 0
+
+# Controller measurement noise: std 5 mm xy, 2 mm z, 3 deg RPY (Gaussian).
+enable_object_pose_noise: false

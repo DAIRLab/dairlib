@@ -83,7 +83,6 @@ script "start_experiment_text_llm" {
     wait ms 1000;
     restart cmd "wuji_fingertip_osc";
     restart cmd "wuji_sim";
-    restart cmd "visualizer";
     wait ms 5000;
     restart cmd "wuji_fingertip_LLM_pd";
     restart cmd "query_wuji";
@@ -96,7 +95,6 @@ script "start_experiment_text_llm_spline" {
     wait ms 1000;
     restart cmd "wuji_fingertip_osc";
     restart cmd "wuji_sim";
-    restart cmd "visualizer";
     wait ms 5000;
     restart cmd "wuji_fingertip_LLM_pd_spline";
     restart cmd "query_wuji_spline";
@@ -109,6 +107,4 @@ script "end_experiment" {
     stop cmd "wuji_sim";
     stop cmd "query_wuji";
     stop cmd "query_wuji_spline";
-    wait ms 10;
-    stop cmd "visualizer";
 }

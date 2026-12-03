@@ -31,3 +31,54 @@ cc_library(
         "@drake//:drake_shared_library",
     ],
 )
+
+cc_library(
+    name = "meshcat_hide",
+    hdrs = ["meshcat_hide.h"],
+    deps = ["@drake//:drake_shared_library"],
+)
+
+cc_library(
+    name = "noisy_object_state_visualizer",
+    hdrs = ["noisy_object_state_visualizer.h"],
+    deps = [
+        ":meshcat_hide",
+        "//lcmtypes:lcmt_robot",
+        "//multibody:multipose_visualizer",
+        "@drake//:drake_shared_library",
+    ],
+)
+
+cc_test(
+    name = "noisy_object_state_visualizer_test",
+    srcs = ["test/noisy_object_state_visualizer_test.cc"],
+    data = ["test/noisy_object.sdf"],
+    deps = [":noisy_object_state_visualizer", ":object_state_triad", "@googletest//:gtest_main"],
+)
+
+cc_library(
+    name = "goal_object_ghost",
+    srcs = ["goal_object_ghost.cc"],
+    hdrs = ["goal_object_ghost.h"],
+    deps = [":meshcat_hide", "//lcmtypes:lcmt_robot", "@drake//:drake_shared_library"],
+)
+
+cc_library(
+    name = "meshcat_figure_controls",
+    srcs = ["meshcat_figure_controls.cc"],
+    hdrs = ["meshcat_figure_controls.h"],
+    data = [
+        "meshcat_figure_browser.py",
+        "freeze_experiment.py",
+    ],
+    deps = [
+        "@drake//:drake_shared_library",
+        "@gflags",
+    ],
+)
+
+cc_library(
+    name = "object_state_triad",
+    hdrs = ["object_state_triad.h"],
+    deps = [":meshcat_hide", "//lcmtypes:lcmt_robot", "@drake//:drake_shared_library"],
+)

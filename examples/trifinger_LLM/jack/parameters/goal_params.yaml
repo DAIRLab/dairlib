@@ -5,7 +5,8 @@
 #   2. kFixedGoal:            keep the same goal.
 # kRandom draws one final goal per controller launch (trifinger_utils.h's
 # RandomizeFinalGoal): one of sampling_c3's eight stable jack orientations, each
-# resting on three capsule ends, with a random world yaw, at a random XY.
+# resting on three capsule ends, excluding the initial support stance. Every
+# random goal requires tilt, with unrestricted world yaw and random XY.
 goal_mode: 0
 
 ### Parameters used for multiple goal modes.
@@ -19,7 +20,7 @@ resting_object_heights: [0.04072292788290108]   # in world frame
 ee_target_z_offset_above_object: 0.12   # defines EE goal w.r.t. object position
 
 # Lookahead parameters to define a sub-goal for C3.
-lookahead_step_size: 0.1   # meters
+lookahead_step_size: 0.15  # meters, matches sampling_c3/jacktoy
 lookahead_angle: 2.0          # rad
 
 # Apply hysteresis on the lookahead angle so the sub-goal orientation doesn't
@@ -41,6 +42,7 @@ fixed_target_orientations: [[0.115916895959295, 0.36470519963100, 0.279848142333
 
 # Random-specific parameters.
 # Kept near the arena center so every finger can reach around the jack.
+# The XY box fits inside the 0.05 m goal radius about world XY [0, 0].
 random_goal_x_limits: [-0.03, 0.03]
 random_goal_y_limits: [-0.03, 0.03]
 random_goal_radius_limits: [0, 0.15]

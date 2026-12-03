@@ -89,3 +89,5 @@ object 0 goal position: [x, y, z]
 The sample must match knots[0].position. The object subgoal must describe the estimated outcome of this trajectory, using model-origin coordinates and a normalized quaternion.
 
 No planning narrative. If file creation is unavailable, return one JSON code block followed by the three lines.
+
+Output length: your whole response, including your private reasoning, is limited to 10,000 tokens. Anything past that limit is cut off, and a cut-off response cannot be used. Keep your reasoning brief and leave room to write the complete required output.

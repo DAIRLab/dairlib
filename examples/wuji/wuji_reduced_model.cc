@@ -25,9 +25,14 @@ Settings YawGraspSettings(const std::string& side) {
 }
 void UseGrasp(const std::string& grasp, Settings* settings) {
   if (grasp == "designed") return;
-  DRAKE_THROW_UNLESS(grasp == "shelf");
-  const auto shelf = Load<ShelfGrasp>("examples/wuji/calibration/" +
-                                      settings->hand + "_shelf_grasp.json");
+  // "shelf<suffix>": calibration/<hand>_shelf_grasp<suffix>.json, e.g.
+  // shelf_yaw<deg> (fitted to the cube turned by <deg>; the sim turns the
+  // cube with --cube_yaw_degrees) or shelf_<tag>_yaw<deg> (fit_shelf_grasp.py
+  // --tag, another finger layout).
+  DRAKE_THROW_UNLESS(grasp.rfind("shelf", 0) == 0);
+  const std::string suffix = grasp.substr(5);
+  const auto shelf = Load<ShelfGrasp>("examples/wuji/calibration/" + settings->hand +
+                                      "_shelf_grasp" + suffix + ".json");
   DRAKE_THROW_UNLESS(shelf.joint_positions.size() == 20 &&
                      shelf.joint_positions.allFinite() &&
                      shelf.cube_center.allFinite());

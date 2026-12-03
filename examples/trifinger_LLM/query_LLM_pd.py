@@ -18,8 +18,9 @@ sys.modules["query_LLM"] = local_adapter
 class TrifingerPDQuery(TrifingerMixin, pd.LLMPDQueryController):
     reasoning_trace_filename = "test/results/query_LLM_pd_reasoning_trace.txt"
 
-    def parse_response(self, text, num_objects=None, prompt_type=None):
-        result = super().parse_response(text, num_objects, prompt_type)
+    def parse_response(self, text, num_objects=None, prompt_type=None, *, request_state=None):
+        result = super().parse_response(text, num_objects, prompt_type,
+                                        request_state=request_state)
         if result is None:
             return None
         _, positions, velocities, _ = pd.validate_end_effector_states(
@@ -45,7 +46,7 @@ def configure_parser(parser):
     parser.set_defaults(prompt_base_file=str(root / "model_prompt_pd_base.txt"),
                         prompt_update_file=str(root / "model_prompt_pd_update.txt"),
                         trajectory_json_file=str(root / "test/results/first_stage_trajectory.json"),
-                        max_tokens=20000)
+                        max_tokens=10000)
 
 
 if __name__ == "__main__":

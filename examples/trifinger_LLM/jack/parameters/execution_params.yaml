@@ -3,5 +3,5 @@ max_plan_age: 0.5
 # Lookahead for articulated joint stops; Cartesian bounds are enforced by C3.
 workspace_horizon: 0.08
 # Fingertip-object surface distance below which C3 forces are tracked (m).
-force_contact_distance: 0.003
+force_contact_distance: 0.005
 force_tracking: true

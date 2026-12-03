@@ -3,8 +3,10 @@
 #include "dairlib/lcmt_radio_out.hpp"
 #include "examples/wuji/wuji_utils.h"
 #include "examples/wuji/wuji_reduced_model.h"
+#include "examples/wuji/wuji_reposition.h"
 #include "lcm/lcm_trajectory.h"
 #include "systems/framework/lcm_driven_loop.h"
+#include "systems/primitives/object_pose_noise.h"
 #include "systems/robot_lcm_systems.h"
 
 #include "drake/common/trajectories/piecewise_polynomial.h"
@@ -29,29 +31,36 @@ WujiC3Controller::WujiC3Controller(const Settings& settings)
   drake::systems::DiagramBuilder<double> builder;
   auto [plant, scene_graph] =
       drake::multibody::AddMultibodyPlantSceneGraph(&builder, 0.0);
-  // The URDF collision meshes (convex hulls): C3 resolves the closest
-  // link/cube contacts on the true geometry.
-  const auto hand = AddHand(&plant, &scene_graph, settings.hand, "", false);
+  // The URDF collision meshes (convex hulls), or the fitted contact spheres
+  // inside them (settings.joint_contact_spheres): C3 resolves the closest
+  // link/cube contacts per finger, among the configured links.
+  const auto hand = AddHand(&plant, &scene_graph, settings.hand, "",
+                            settings.joint_contact_spheres);
   const auto cube = drake::multibody::Parser(&plant)
                         .AddModels(params.object_models.at(0))
                         .at(0);
   const auto palm_contacts = AddLcsPalmContacts(&plant, &scene_graph, cube, settings);
   pairs_ = HandCubeContactPairs(plant, hand, cube, settings.hand, palm_contacts);
+  FilterFingerContactLinks(plant, scene_graph, settings.hand,
+                           settings.joint_contact_links,
+                           settings.joint_thumb_contact_links, &pairs_);
   // Selection is refreshed by GetNClosestContactPairs at every C3 solve and
-  // contact/cost query, independently for each finger (1 or 2 closest links)
-  // and the palm.
+  // contact/cost query, independently for each finger (one to four closest
+  // links) and the palm.
   {
     const auto& lists = options.resolve_contacts_to_lists;
     DRAKE_THROW_UNLESS(lists.size() == 1 && lists[0].size() == 6);
     for (int f = 0; f < 5; ++f)
-      DRAKE_THROW_UNLESS(lists[0][f] == lists[0][0] &&
-                         (lists[0][f] == 1 || lists[0][f] == 2));
+      DRAKE_THROW_UNLESS(lists[0][f] == lists[0][0] && lists[0][f] >= 1 &&
+                         lists[0][f] <= 4);
     DRAKE_THROW_UNLESS(lists[0][5] > 0);
   }
   plant.Finalize();
   DRAKE_THROW_UNLESS(plant.num_positions() == 27 &&
                      plant.num_velocities() == 26 &&
                      plant.num_actuators() == 20);
+  lower_ = plant.GetPositionLowerLimits().head(20);
+  upper_ = plant.GetPositionUpperLimits().head(20);
   plant_ad_ = drake::systems::System<double>::ToAutoDiffXd(plant);
   diagram_ = builder.Build();
   model_context_ = diagram_->CreateDefaultContext();
@@ -60,6 +69,15 @@ WujiC3Controller::WujiC3Controller(const Settings& settings)
   controller_ = std::make_unique<dairlib::systems::LLMC3Controller>(
       plant, &pc, *plant_ad_, autodiff_context_.get(), pairs_, params,
       systems::LLMC3Controller::JointSpaceActor{20, 5});
+  // The tuned joint model (contact spheres), as wuji_fingertip_c3_controller
+  // --model=joint: the palm group resolves distinct cube corner spheres; each
+  // finger group its closest pair on distinct links. Plans are timed from the
+  // measurement they were solved from (--plan_clock=measurement).
+  if (settings.joint_contact_spheres) {
+    controller_->set_one_contact_per_object_geometry_groups({5});
+    controller_->set_one_contact_per_body_pair_groups({0, 1, 2, 3, 4});
+    controller_->set_measurement_clock(true);
+  }
   context_ = controller_->CreateDefaultContext();
 }
 void WujiC3Controller::Update(const VectorXd& measured, const VectorXd& sample,
@@ -76,7 +94,11 @@ void WujiC3Controller::Update(const VectorXd& measured, const VectorXd& sample,
   controller.get_input_port_lcs_state().FixValue(context, state);
   controller.get_input_port_target().FixValue(context, subgoal);
   controller.get_input_port_final_target().FixValue(context, final);
-  controller.get_input_port_sample().FixValue(context, sample);
+  // LCM carries the sample as float32: a joint set exactly at its limit can
+  // round just past it, which LLMC3Controller's limit check rejects.
+  controller.get_input_port_sample().FixValue(
+      context, sample.isZero(1e-8) ? sample
+                                   : VectorXd(sample.cwiseMax(lower_).cwiseMin(upper_)));
   controller.get_input_port_reposition_ready().FixValue(
       context, VectorXd::Constant(1, ready));
   auto discrete = controller.AllocateDiscreteVariables();
@@ -174,7 +196,7 @@ WujiC3System::WujiC3System(const Settings& settings, bool continuous,
     planner_ = std::make_unique<WujiC3Controller>(settings);
   set_name("wuji_c3");
   DeclareVectorInputPort("lcs_state", systems::TimestampedVector<double>(53));
-  for (const std::string name : {"sample", "subgoal", "reposition_ready"})
+  for (const std::string name : {"sample", "subgoal", "reposition_ready", "sim_edit"})
     DeclareAbstractInputPort(name, drake::Value<lcmt_c3_state>{});
   Output initial;
   initial.goal.head(20) = settings.initial_q;
@@ -213,6 +235,14 @@ WujiC3System::WujiC3System(const Settings& settings, bool continuous,
               i == 0 ? cached.actual : (i == 1 ? cached.target : cached.final);
         });
 }
+void WujiC3System::EnableReposition(const RepositionParams& params) {
+  DRAKE_THROW_UNLESS(!continuous_c3_ && !reduced_model_);
+  reposition_params_ = std::make_shared<RepositionParams>(params);
+  repositioner_ = std::make_shared<JointRepositioner>(settings_, params);
+  // The repositioner settles within its own tolerance; a finger resting on
+  // the cube stops short of the 5 mrad LLMC3Controller otherwise requires.
+  planner_->controller().set_reposition_ready_decides(true);
+}
 drake::systems::EventStatus WujiC3System::Update(
     const Context& context, drake::systems::State<double>* state) const {
   const auto* input = EvalVectorInput<systems::TimestampedVector>(context, 0);
@@ -231,6 +261,12 @@ drake::systems::EventStatus WujiC3System::Update(
           settings_, Load<ReducedOptions>(settings_.reduced_c3_options_file));
     else
       planner_ = std::make_unique<WujiC3Controller>(settings_);
+    if (repositioner_) {
+      repositioner_ = std::make_shared<JointRepositioner>(settings_, *reposition_params_);
+      planner_->controller().set_reposition_ready_decides(true);
+    }
+    out.consumed.resize(0);
+    out.aborted = false;
     out.stamp = -1;
     out.accepted_subgoal_stamp = -1;
     out.llm_active = false;
@@ -315,9 +351,33 @@ drake::systems::EventStatus WujiC3System::Update(
     out.stamp = t;
     return drake::systems::EventStatus::Succeeded();
   }
-  planner_->Update(measured, sample, target, out.goal, ready, t,
+  const bool was_active = out.debug.is_c3_mode;
+  VectorXd request = sample;
+  bool reposition_ready = ready;
+  if (get_input_port_sim_edit().HasValue(context)) {
+    const auto& edit = get_input_port_sim_edit().Eval<lcmt_c3_state>(context);
+    if (edit.num_states >= 1 && !edit.state.empty() && edit.state[0] != out.edit_count) {
+      out.edit_count = edit.state[0];
+      // C3 replans from the measured state anyway; a reposition path from
+      // the old posture must be planned again.
+      if (repositioner_ && !was_active) repositioner_->Restart(measured.head(20), t);
+    }
+  }
+  if (repositioner_) {
+    // The sample a finished stage started from stays on its channel until the
+    // query publishes the next one; it must not restart repositioning.
+    if (out.consumed.size() == 20 &&
+        (request - out.consumed).cwiseAbs().maxCoeff() < 1e-6)
+      request.setZero();
+    if (!was_active) repositioner_->Update(request, measured, t);
+    reposition_ready = repositioner_->ready();
+    if (repositioner_->aborted()) request.setZero();
+  }
+  planner_->Update(measured, request, target, out.goal, reposition_ready, t,
                    continuous_c3_);
   auto& controller = planner_->controller();
+  if (repositioner_ && repositioner_->aborted() && !out.aborted)
+    controller.AbortReposition();
   const auto& c = planner_->context();
   const std::array<const drake::systems::OutputPort<double>*, kNumTrajectories>
       ports{&controller.get_output_port_traj_execute_actor(),
@@ -332,6 +392,20 @@ drake::systems::EventStatus WujiC3System::Update(
     out.trajectories[i] = ports[i]->Eval<lcmt_timestamped_saved_traj>(c);
   out.debug =
       controller.get_output_port_debug().Eval<lcmt_sampling_c3_debug>(c);
+  if (repositioner_) {
+    const bool active = out.debug.is_c3_mode;
+    if (was_active && !active) {
+      out.consumed = sample;
+      repositioner_->Reset(measured.head(20), t);
+    }
+    if (!active) out.trajectories[kTracking] = repositioner_->reference();
+    out.aborted = repositioner_->aborted();
+    if (out.aborted && !active) {
+      // The shared query asks the LLM for a new proposal on this reason.
+      out.debug.mode_switch_reason = systems::kRepositionTimeout;
+      out.debug.llm_sample_is_valid = false;
+    }
+  }
   out.actual = StateMessage(measured, t);
   out.target = StateMessage(target, t);
   out.final = StateMessage(out.goal, t);
@@ -362,6 +436,32 @@ DEFINE_bool(llm_subgoals, false,
             "reduced_model)");
 DEFINE_string(c3_options_file, "",
               "Override C3 options with a private trial YAML");
+DEFINE_string(grasp, "",
+              "Start grasp, as wuji_sim/wuji_osc_controller --grasp (e.g. "
+              "shelf_user_yaw0): initial joints and cube center; the final "
+              "goal keeps that center");
+DEFINE_string(lcs_palm, "box", "LCS palm geometry: box, boxes, tiles or urdf");
+DEFINE_bool(joint_contact_spheres, false,
+            "Finger contacts on the fitted contact spheres instead of the URDF "
+            "collision meshes");
+DEFINE_string(joint_contact_links, "",
+              "Comma-separated links (proximal, proximal_abd, middle, distal) "
+              "whose geometry may be an index-pinky contact (empty: all)");
+DEFINE_string(joint_thumb_contact_links, "",
+              "As --joint_contact_links, for the thumb");
+DEFINE_string(osqp_settings_file, "",
+              "OSQP settings for C3 (empty: the controller params file's)");
+DEFINE_bool(controller_reposition, false,
+            "LLM mode: plan collision-free joint paths to LLM samples here and "
+            "publish them for the joint-PD executor (wuji_osc_controller "
+            "--controller_reposition), instead of the OSC's flatten-then-move");
+DEFINE_double(reposition_speed, .3, "Reposition path speed (rad/s, fastest joint)");
+DEFINE_double(reposition_clearance, -.0005,
+              "Reposition path: minimum hand-cube/finger signed distance (m)");
+DEFINE_double(reposition_tolerance, .05,
+              "Reposition ready: largest joint error at the target (rad)");
+DEFINE_double(reposition_timeout, 4,
+              "Reposition abort: seconds past the path's end without settling");
 
 namespace dairlib::wuji {
 namespace {
@@ -425,6 +525,18 @@ int DoMain(int argc, char** argv) {
   if (!FLAGS_optuna_scenario && !FLAGS_c3_options_file.empty())
     settings.controller.sampling_c3_options =
         Load<SamplingC3Options>(FLAGS_c3_options_file);
+  settings.lcs_palm = FLAGS_lcs_palm;
+  settings.joint_contact_spheres = FLAGS_joint_contact_spheres;
+  settings.joint_contact_links = FLAGS_joint_contact_links;
+  settings.joint_thumb_contact_links = FLAGS_joint_thumb_contact_links;
+  if (!FLAGS_osqp_settings_file.empty())
+    settings.controller.osqp_settings_file = FLAGS_osqp_settings_file;
+  if (!FLAGS_grasp.empty()) {
+    UseGrasp(FLAGS_grasp, &settings);
+    // The task: the same cube center, turned to the goal orientation.
+    settings.controller.goal_params.fixed_target_positions.at(0) =
+        settings.initial_cube.tail<3>();
+  }
   if (FLAGS_steps > 0) return Synthetic(settings);
   Plant hand_plant(0), object_plant(0);
   AddHand(&hand_plant, nullptr, settings.hand);
@@ -454,7 +566,28 @@ int DoMain(int argc, char** argv) {
                                              : scenario.goal_yaw,
       FLAGS_reduced_model, FLAGS_llm_subgoals, FLAGS_roll_mpc,
       FLAGS_roll_degrees * M_PI / 180.);
-  builder.Connect(cube_sub->get_output_port(), cube_receiver->get_input_port());
+  if (FLAGS_controller_reposition) {
+    RepositionParams reposition;
+    reposition.speed = FLAGS_reposition_speed;
+    reposition.clearance = FLAGS_reposition_clearance;
+    reposition.tolerance = FLAGS_reposition_tolerance;
+    reposition.settled_velocity = settings.osc.settled_joint_velocity;
+    reposition.timeout_margin = FLAGS_reposition_timeout;
+    controller->EnableReposition(reposition);
+  }
+  auto* noise = builder.AddSystem<systems::ObjectPoseNoise>(
+      settings.controller.enable_object_pose_noise.value_or(false));
+  builder.Connect(cube_sub->get_output_port(), noise->get_input_port());
+  builder.Connect(noise->get_output_port(), cube_receiver->get_input_port());
+  if (settings.controller.enable_object_pose_noise.value_or(false)) {
+    auto* noisy_publisher = builder.AddSystem(
+        LcmPublisherSystem::Make<lcmt_object_state>(
+            systems::NoisyObjectStateChannel(
+                settings.channels.object_state_channels.at(0)),
+            &lcm, drake::systems::TriggerTypeSet{
+                      drake::systems::TriggerType::kForced}));
+    builder.Connect(noise->get_output_port(), noisy_publisher->get_input_port());
+  }
   builder.Connect(hand_receiver->get_output_port(),
                   kinematics->get_input_port_hand_state());
   builder.Connect(cube_receiver->get_output_port(),
@@ -467,7 +600,8 @@ int DoMain(int argc, char** argv) {
            {settings.channels.LLM_subgoal,
             &controller->get_input_port_subgoal()},
            {settings.channels.reposition_ready_channel,
-            &controller->get_input_port_ready()}}) {
+            &controller->get_input_port_ready()},
+           {std::string(kSimEditChannel), &controller->get_input_port_sim_edit()}}) {
     auto* sub = builder.AddSystem(
         LcmSubscriberSystem::Make<lcmt_c3_state>(channel, &lcm));
     builder.Connect(sub->get_output_port(), *port);

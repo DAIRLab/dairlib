@@ -14,7 +14,7 @@ mu: 0.4615
 
 # Gains and weights below match the iC3 trifinger OSC (eric/iC3_tracking).
 W_accel: [0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01]
-W_input_reg: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+W_input_reg: [0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001]
 W_lambda_c_reg: [0.001, 0.001, 0.01, 0.001, 0.001, 0.01, 0.001, 0.001, 0.01]
 W_lambda_h_reg: []
 
@@ -60,4 +60,4 @@ EndEffectorRotKd:
 # The end effector forces in the OSC are called lambdas but are really tracking
 # the forces at the end effector or the u_sol we get in c3.
 LambdaEndEffectorW:
-  [1, 0, 0, 0, 1, 0, 0, 0, 1]
+  [100, 0, 0, 0, 100, 0, 0, 0, 100]

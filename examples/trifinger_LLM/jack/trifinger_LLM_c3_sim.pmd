@@ -14,6 +14,10 @@ group "operator" {
         exec = "bazel-bin/director/drake-director";
         host = "localhost";
     }
+    cmd "start_logging" {
+        exec = "python3 examples/sampling_c3/start_logging.py sim trifinger_LLM/jack /home/ericcui/logs";
+        host = "localhost";
+    }
     cmd "query_LLM" {
         exec = "python3 examples/trifinger_LLM/query_LLM.py --task=jack";
         host = "localhost";
@@ -60,9 +64,30 @@ script "start_experiment_no_logs" {
     restart cmd "query_LLM";
 }
 
+# Logged run: the logger starts before the simulator, so the log covers the
+# whole run from sim time 0. Extract metrics with
+#   python3 examples/sampling_c3/extract_llm_metrics.py <log folder>
+script "start_experiment_logs" {
+    stop cmd "query_LLM";
+    stop cmd "LLM_c3";
+    stop cmd "trifinger_osc";
+    stop cmd "trifinger_sim";
+    stop cmd "start_logging";
+    wait ms 1000;
+    start cmd "start_logging";
+    wait ms 1000;
+    start cmd "trifinger_sim";
+    start cmd "trifinger_osc";
+    wait ms 50;
+    start cmd "LLM_c3";
+    start cmd "query_LLM";
+}
+
 script "end_experiment" {
     stop cmd "LLM_c3";
     stop cmd "trifinger_osc";
     stop cmd "trifinger_sim";
     stop cmd "query_LLM";
+    wait ms 10;
+    stop cmd "start_logging";
 }

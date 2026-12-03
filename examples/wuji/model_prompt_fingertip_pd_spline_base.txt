@@ -185,3 +185,5 @@ Return one JSON code block containing a single object with:
 The fingertip sample must equal the first knot position. The cube goal must describe the estimated arrangement at the trajectory endpoint. An unaffected cube's goal may remain its current pose.
 
 Do not include strategy comparisons or planning narrative.
+
+Output length: your whole response, including your private reasoning, is limited to 20,000 tokens. Anything past that limit is cut off, and a cut-off response cannot be used. Keep your reasoning brief and leave room to write the complete required output.

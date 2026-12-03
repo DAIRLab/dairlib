@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Three-finger adapter for the shared systems/llm provider/retry/context/LCM pipeline."""
+import copy
 import importlib.util
 from pathlib import Path
 import sys
 import json
 
 from model import ROOT, TASKS, RobotModel, parameters, sample_clearance, task_root, validate_proposal
+from prompt_geometry import compact_object_contexts, compact_robot_urdf
 
 # Load the shared client by filename: this adapter intentionally has the same
 # conventional executable name as the shared systems/llm/query_LLM.py.
@@ -20,6 +22,9 @@ class TrifingerMixin:
 
     def __init__(self, args):
         self.task = getattr(args, "task", "yaw_180")
+        self.airborne_goals = getattr(args, "airborne_goals", False)
+        if self.airborne_goals and self.task != "jack":
+            raise ValueError("--airborne-goals is supported for the jack task only")
         self.robot = RobotModel(self.task)
         # A generated object's collision geometry is its convex pieces; send
         # those rather than its (up to 5000-face) visual mesh.
@@ -46,23 +51,100 @@ class TrifingerMixin:
             "Order: fingertip_1, fingertip_2, fingertip_3."
         )
 
+    def default_max_repositions(self):
+        return 15 if self.task == "jack" else 20
+
+    def default_stop_tolerance(self):
+        # Tight tolerance: block_ramp's 2 cm scaled by the jack's 2/3 size
+        # relative to sampling_c3's Franka jack; 0.1 rad unchanged.
+        if self.task == "jack":
+            return {"position": 0.02 * 2.0 / 3.0, "orientation": 0.1}
+        return None
+
+    def load_sample_clearance(self, prompt_text=None):
+        # Match validate_proposal's per-task geometry threshold. Generic prompt
+        # number extraction can mistake goal tolerances or finger separation
+        # for sample-to-object clearance in free-form planning instructions.
+        return sample_clearance(self.task)
+
+    def trajectory_specification(self):
+        if not hasattr(self, "trajectory_json_file"):
+            return ("C3 mode: return only the three sample/subgoal lines; no trajectory JSON. "
+                    "C3 generates and replans the fingertip trajectory toward the subgoal. "
+                    "This runtime contract overrides template descriptions of fixed PD/spline playback.")
+        duration = self.trajectory_duration
+        if self.spline:
+            count, dt = int(round(duration / .25)), .25
+            return (f"Return one JSON code block with knot_dt=0.25 and exactly {count} spline knots "
+                    "{t,position}; each position is nine flat XYZ values in fingertip order, no velocities. "
+                    f"t[k]=k*0.25; the last knot at {(count-1)*dt:g} s is held until {duration:g} s. "
+                    "The first position equals the three flattened samples. Endpoint tangents are zero; "
+                    "interior tangents are (position[k+1]-position[k-1])/0.5. "
+                    "The OSC tracks this cubic interpolation, including between-knot extrema.")
+        count, dt = int(round(duration / .05)), .05
+        return (f"Return one JSON code block with dt=0.05 and exactly {count} trajectory records "
+                "{t,position,velocity}; positions and velocities are nine flat XYZ values in fingertip order. "
+                f"t[k]=k*0.05; the last state at {(count-1)*dt:g} s is held until {duration:g} s. "
+                "The first position equals the three flattened samples; nonfinal velocities are "
+                "(position[k+1]-position[k])/0.05 and the final velocity is nine zeros. "
+                "The OSC uses piecewise linear playback, not a cubic spline.")
+
+    def publish_llm_messages(self, parsed_llm, sample_msg, subgoal_msg):
+        super().publish_llm_messages(parsed_llm, sample_msg, subgoal_msg)
+        self.previous_sample = list(sample_msg.state)
+        record = {
+            "observed_before_request": copy.deepcopy(getattr(self, "_prompt_actual_state", {})),
+            "published_samples_xyz": copy.deepcopy(parsed_llm["samples_xyz"]),
+            "predicted_object_positions": copy.deepcopy(parsed_llm["objects_pos"]),
+            "predicted_object_quaternions_wxyz": copy.deepcopy(parsed_llm["objects_quat"]),
+            "status": "published proposal; execution and success are not confirmed",
+        }
+        trajectory = parsed_llm.get("end_effector_trajectory")
+        if trajectory:
+            records = trajectory.get("knots", trajectory.get(
+                "trajectory", trajectory.get("end_effector_states", [])))
+            record["trajectory_summary"] = {
+                "mode": "spline" if self.spline else "dense PD",
+                "duration_s": self.trajectory_duration,
+                "first": records[0], "last": records[-1],
+            }
+        self._execution_history = (getattr(self, "_execution_history", []) + [record])[-3:]
+
     def build_prompt(self, template_or_actual, actual_or_final=None, final_parsed=None):
         # The shared PD method injects Franka-specific environment constants;
         # fill this example's environment explicitly from its SDF/URDF instead.
+        if isinstance(template_or_actual, str):
+            template_or_actual = base.prepare_anything_prompt(template_or_actual, self.num_objects)
         prompt = base.LLMQueryController.build_prompt(
             self, template_or_actual, actual_or_final, final_parsed)
         actual = actual_or_final if isinstance(template_or_actual, str) else template_or_actual
         actual = actual or {}
+        # LCM keeps receiving while the LLM answers. Freeze the same measured
+        # (possibly noisy) pose and fingertips embedded in this request, so
+        # response/retry clearance checks cannot switch to a newer measurement.
+        self._prompt_actual_state = copy.deepcopy(actual)
         limits = [{"finger": name, "initial": p.tolist(), "lower": lo.tolist(), "upper": hi.tolist()}
                   for name, p, lo, hi in zip(("fingertip_1", "fingertip_2", "fingertip_3"),
                       self.robot.initial, self.robot.sample_lower, self.robot.sample_upper)]
+        execution_limits = [{"finger": name, "lower": lo.tolist(), "upper": hi.tolist()}
+                            for name, lo, hi in zip(("fingertip_1", "fingertip_2", "fingertip_3"),
+                                self.robot.lower, self.robot.upper)]
+        intervals = "\n".join(
+            f"{sample['finger']} sample XYZ: {json.dumps(list(zip(sample['lower'], sample['upper'])))}; "
+            f"execution XYZ: {json.dumps(list(zip(execution['lower'], execution['upper'])))}"
+            for sample, execution in zip(limits, execution_limits))
+        specification = self.trajectory_specification()
+        history = getattr(self, "_execution_history", [])
         replacements = {
+            "{trajectory specification}": specification,
+            "{execution history}": json.dumps(history) if history else "No previous published proposals in this query process.",
             "{trifinger workspaces}": json.dumps(limits),
+            "{trifinger workspace intervals}": intervals,
             "sample location: [x, y]": "sample locations: [[x1,y1,z1],[x2,y2,z2],[x3,y3,z3]]",
             "{position and velocity}": json.dumps(actual),
             "{state}": json.dumps(actual),
             "{sample or none}": json.dumps(getattr(self, "previous_sample", None)),
-            "{reset to selected sample / start from current state}": "outward withdrawal of all fingers, then approach all samples before playback",
+            "{reset to selected sample / start from current state}": "three-leg reset of all fingers (out from the object, along the offset current-to-sample segment, back in to the samples) before playback",
             "{table geometry and pose}": (
                 "horizontal ground at world z=0; jack center z=0.0407 m when resting on three capsule ends; "
                 "ground-supported center height is 0.0417*max(abs(world-Z row of rotation matrix))+0.0167 m"
@@ -80,6 +162,10 @@ class TrifingerMixin:
         }
         for old, new in replacements.items():
             prompt = prompt.replace(old, new)
+        prompt += ("\nExecution workspace limits (world XYZ meters, fingertip centers): " + json.dumps(execution_limits) +
+                   "\nThe Z ceiling is 4 cm above the top of the resting jack. "
+                   "Reposition waypoints and swept reposition paths bypass these boxes; "
+                   "check their articulated reachability and collision clearance separately.")
         prompt += ("\nHard sample workspace limits (world XYZ meters, inclusive): " + json.dumps(limits) +
                    "\nFor sample i, check lower[i][j] <= sample[i][j] <= upper[i][j] for "
                    "EVERY x, y, z coordinate of ALL three fingers, including unused fingers. "
@@ -96,44 +182,76 @@ class TrifingerMixin:
                        json.dumps(poses) + ". An object resting on the ground has origin "
                        "z = -min over its convex-piece vertices v of (R v)_z for rotation R; every "
                        "returned object position must satisfy this within 0.003 m.")
-        if hasattr(self, "trajectory_json_file") and getattr(self, "spline", False):
-            prompt += ("\nReturn one JSON code block: knot_dt=0.25 and exactly 20 spline knots "
-                       "{t,position}; flat nine-value positions in fingertip order, no velocities. "
-                       "t[k]=k*0.25; the final knot is held until 5 s. First position equals all "
-                       "three flattened samples. The controller interpolates the knots with a cubic "
-                       "spline at rest at the first and last knot; every point of it must obey the "
-                       "bounds and the +/-0.12 m/s componentwise velocity limit.")
-        elif hasattr(self, "trajectory_json_file"):
-            prompt += ("\nReturn one JSON code block: dt=0.05 and exactly 100 trajectory records "
-                       "{t,position,velocity}; flat nine-value arrays in fingertip order. "
-                       "t[k]=k*0.05; nonfinal velocities are forward differences /0.05; "
-                       "final velocity is nine zeros. First position equals all three flattened samples.")
+        if self.stable_poses is not None and "goal_pose_indices" in self.stable_poses:
+            allowed = [{"orientation_wxyz": self.stable_poses["orientations"][i],
+                        "origin_height": self.stable_poses["heights"][i]}
+                       for i in self.stable_poses["goal_pose_indices"]]
+            prompt += ("\nFinal-goal sampling is restricted to these support poses with arbitrary "
+                       "world yaw: " + json.dumps(allowed) +
+                       ". Other stable poses may be intermediate stages; retain the live final target.")
+        prompt += ("\nMeasured controller state for this request (possibly noisy; use these "
+                   "fingertip centers and object poses for reset/clearance checks): " + json.dumps(actual))
+        prompt += "\nRuntime trajectory/output contract: " + specification
+        if self.airborne_goals:
+            prompt += (
+                "\nAirborne jack task: use the live final object pose above, whose model-origin "
+                "world z is 0.08 m. This overrides any template requirement that intermediate "
+                "or final goals rest on the ground. Intermediate jack poses may be airborne "
+                "or ground-supported but must not penetrate the ground. Plan lifting and "
+                "sustained finger support as needed; account for loss of support during reset "
+                "and handoff. Do not replace the live goal orientation with a resting stance.")
         return prompt
 
     def build_system_context(self, include_obj=True):
-        context = super().build_system_context(include_obj)
         if not include_obj:
-            return context
+            return super().build_system_context(include_obj)
+        context = base.format_object_files_context_str(
+            compact_object_contexts(self.object_contexts), include_obj=True,
+            env_contexts=getattr(self, "env_contexts", None))
+        context += ("\nOBJ text is geometry-only: duplicate/unused vertices, normals, UVs, "
+                    "colors and materials are omitted; face topology is preserved. "
+                    "Coordinates use nine significant digits. URDF mesh references "
+                    "retain their original scale and collision transforms.")
         # The first prompt in a context also gets the robot: C3 plans with the
         # floating fingertips, but the articulated Trifinger executes the plan.
         robot = [
-            ("Trifinger robot that executes the plan (URDF; base_link welded at "
-             "the world origin; meshes are referenced by file)", "urdf/trifinger.urdf"),
+            ("Trifinger robot that executes the plan (compact collision URDF; visuals "
+             "omitted; base_link welded at the world origin; meshes referenced by file)",
+             "urdf/trifinger.urdf"),
             ("Fingertip pads welded to finger_tip_link_0/120/240 of the robot (SDF)",
              "urdf/fingertips.sdf"),
             ("C3's fingertip model: three translating spheres (SDF)", "urdf/fingertips_lcs.sdf"),
         ]
-        return context + "\n\n" + "\n\n".join(
-            f"[{title}: examples/trifinger_LLM/{path}]\n{(ROOT / path).read_text().strip()}"
-            for title, path in robot)
+        sections = []
+        for title, path in robot:
+            text = (ROOT / path).read_text().strip()
+            if path.endswith(".urdf"):
+                text = compact_robot_urdf(text)
+            sections.append(f"[{title}: examples/trifinger_LLM/{path}]\n{text}")
+        return context + "\n\n" + "\n\n".join(sections)
 
-    def parse_response(self, text, num_objects=None, prompt_type=None):
+    def request_object_poses(self, actual_parsed):
+        # The prompt carries the full-precision state as JSON; check samples
+        # against exactly that, not the 4-decimal placeholders.
+        return copy.deepcopy((actual_parsed or {}).get("objects", []))
+
+    def response_parser_for_request(self, actual_state):
+        # Bind the observation to this callback, independent of later messages
+        # or even another prompt being built while a response is pending.
+        snapshot = copy.deepcopy(actual_state)
+
+        def parse(text, num_objects=None, prompt_type=None):
+            return self.parse_response(text, num_objects, prompt_type,
+                                       request_state=snapshot)
+        return parse
+
+    def parse_response(self, text, num_objects=None, prompt_type=None, *, request_state=None):
         result = super().parse_response(text, num_objects, prompt_type)
         if result is None:
             return None
-        message = getattr(self, "latest_actual_msg", None)
-        actual = self.parse_controller_state(message.state) if message is not None else None
-        return validate_proposal(result, self.robot, actual)
+        actual = (request_state if request_state is not None
+                  else getattr(self, "_prompt_actual_state", None))
+        return validate_proposal(result, self.robot, actual, allow_airborne=self.airborne_goals)
 
 
 class TrifingerC3Query(TrifingerMixin, base.LLMQueryController):
@@ -142,6 +260,8 @@ class TrifingerC3Query(TrifingerMixin, base.LLMQueryController):
 
 def configure_parser(parser):
     parser.add_argument("--task", choices=TASKS, default="yaw_180")
+    parser.add_argument("--airborne-goals", action="store_true",
+                        help="Jack lifting example: allow airborne subgoals, using the live final target")
     selected, _ = parser.parse_known_args()
     root = task_root(selected.task)
     parser.set_defaults(demo_name="trifinger_LLM", demo_dir=str(root), prompt_type="anything",

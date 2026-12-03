@@ -1,6 +1,10 @@
-# Offsets from each measured initial fingertip XYZ, in finger order.
-lower_offsets: [-0.06, -0.06, -0.01, -0.06, -0.06, -0.01, -0.06, -0.06, -0.01]
-upper_offsets: [0.06, 0.06, 0.01, 0.06, 0.06, 0.01, 0.06, 0.06, 0.01]
+# Each finger has its own XY box centered on its reference initial position:
+# +/-0.14 m independently in X and Y (0.28 m side length).
+# Z remains [0.015, 0.121445855766] m in world coordinates: the top of the
+# resting jack plus 0.04 m clearance. Offsets below are relative to initial tips.
+# Simultaneous articulated IK still validates sample targets.
+lower_offsets: [-0.14, -0.14, -0.0350000000019, -0.14, -0.14, -0.0350000000064, -0.14, -0.14, -0.035]
+upper_offsets: [0.14, 0.14, 0.0714458557639, 0.14, 0.14, 0.0714458557594, 0.14, 0.14, 0.0714458557658]
 # C3's fingertip position constraints extend the workspace by this much (XYZ, m).
 c3_workspace_expansion: [0.02, 0.02, 0.01]
 c3_position_constraints: true

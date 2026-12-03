@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Wuji LLM samples/subgoals using the shared query_LLM retry/LCM pipeline."""
 from pathlib import Path
+import copy
 import json
 import re
 import sys
@@ -12,9 +13,14 @@ from model import ROOT, CUBE_SIZE, HandModel
 from parameters import load_parameters
 from hand_context import hand_sdf_context
 
-JOINT_SAMPLE_FORMAT = ('Return one JSON object with "joint sample": twenty joint angles in radians '
-                       'in the supplied joint_names order, "object 0 goal orientation": [w,x,y,z], '
-                       'and "object 0 goal position": [x,y,z].')
+# The trifinger_LLM output contract with a joint sample in place of the
+# fingertip sample locations: one sample line, then each object's goal lines.
+JOINT_OUTPUT_LINES = ("joint sample: [q1, q2, ..., q20]\n"
+                      "object 0 goal orientation: [w0, x0, y0, z0]\n"
+                      "object 0 goal position: [x0, y0, z0]")
+JOINT_SAMPLE_FORMAT = ("Return exactly 3 lines:\n" + JOINT_OUTPUT_LINES +
+                       "\nThe joint sample is twenty joint angles in radians in the supplied joint_names order.")
+RESPONSE_KEYS = ("joint sample", "object 0 goal orientation", "object 0 goal position")
 
 
 def joint_vector(values, label="Joint sample"):
@@ -28,19 +34,49 @@ def joint_vector(values, label="Joint sample"):
 
 
 def decode_joint_response(text):
+    """The response's joint sample, cube goal, and (PD) trajectory fields.
+    Lines `joint sample: [...]`, `object 0 goal orientation: [...]` and
+    `object 0 goal position: [...]` (the trifinger_LLM contract), after an
+    optional trajectory JSON code block; a single JSON object with those keys
+    (the reduced-model prompts) is also accepted."""
     cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
     decoder = json.JSONDecoder()
-    for match in re.finditer(r"\{", cleaned):
+    data = {}
+    position = 0
+    while (start := cleaned.find("{", position)) >= 0:
         try:
-            data, _ = decoder.raw_decode(cleaned[match.start():])
+            value, end = decoder.raw_decode(cleaned[start:])
         except json.JSONDecodeError:
+            position = start + 1
             continue
-        if isinstance(data, dict) and "joint sample" in data:
-            return data
-    raise ValueError(JOINT_SAMPLE_FORMAT)
+        position = start + end
+        if isinstance(value, dict) and (set(RESPONSE_KEYS) & value.keys() or
+                                        {"trajectory", "knots", "dt", "knot_dt"} & value.keys()):
+            data.update(value)
+    for key in RESPONSE_KEYS:
+        found = re.findall(r'"?' + re.escape(key) + r'"?\s*:\s*(\[[^\[\]]*\])', cleaned, flags=re.I)
+        if found:
+            try:
+                data[key] = json.loads(found[-1])
+            except json.JSONDecodeError as error:
+                raise ValueError(f"{key} must be a list of numbers. " + JOINT_SAMPLE_FORMAT) from error
+    if not all(key in data for key in RESPONSE_KEYS):
+        raise ValueError(JOINT_SAMPLE_FORMAT)
+    return data
 
 
-def parse_joint_proposal(text, hand_model, actual_msg=None, reposition=True):
+# The controller moves the hand to the sample along a collision-free path and
+# projects a slightly penetrating sample out of the cube; reject only samples
+# deep inside it (the LLM gets the reason and retries).
+MAX_SAMPLE_PENETRATION = .003
+
+
+def parse_joint_proposal(text, hand_model, actual_msg=None, reposition=True,
+                         request_state=None):
+    """request_state: the 53-entry measured state the prompt was built from
+    (else the latest message's). reposition: the full model, where the
+    controller plans collision-free joint paths with the cube resting in the
+    fingers; False: the reduced model's palm-supported subgoal rules."""
     if not text:
         return None
     data = decode_joint_response(text)
@@ -50,16 +86,24 @@ def parse_joint_proposal(text, hand_model, actual_msg=None, reposition=True):
                   "objects_pos": [data["object 0 goal position"]]}
     except KeyError as error:
         raise ValueError(JOINT_SAMPLE_FORMAT) from error
-    validate_stable_subgoal(parsed, hand_model.config)
+    state = (np.asarray(request_state, dtype=float) if request_state is not None
+             else np.asarray(actual_msg.state, dtype=float) if actual_msg is not None else None)
+    if reposition and state is not None:
+        validate_supported_subgoal(parsed, state)
+    else:
+        validate_stable_subgoal(parsed, hand_model.config)
     q = joint_vector(parsed["joint_sample"])
-    if np.any(q < hand_model.lower) or np.any(q > hand_model.upper):
+    if np.any(q < hand_model.lower-1e-9) or np.any(q > hand_model.upper+1e-9):
         raise ValueError("Joint sample violates URDF joint limits")
-    if actual_msg is not None:
-        actual = parse_joint_state(actual_msg.state, hand_model)
-        cube = actual["objects"][0]
-        hand_model.set_cube([*cube["quaternion_wxyz"], *cube["position_xyz"]])
+    if state is not None:
+        hand_model.set_cube(state[20:27])
     if reposition:
-        validate_joint_path(hand_model, hand_model.config["flat_q"], q, check_cube=True)
+        hand_model.set_state(q)
+        worst = min(((pair.distance, body.name()) for pair, body in hand_model.non_tip_distances()),
+                    default=(1., ""))
+        if state is not None and worst[0] < -MAX_SAMPLE_PENETRATION:
+            raise ValueError(f"Joint sample penetrates the cube by {-1e3*worst[0]:.1f} mm at "
+                             f"{worst[1]}; at most {1e3*MAX_SAMPLE_PENETRATION:g} mm is projected out")
     else:
         hand_model.set_state(q)
         if not hand_model.self_collision_free():
@@ -91,6 +135,30 @@ def parse_reduced_subgoal(text, hand_model, actual_msg, max_yaw_degrees):
     if np.any(state[:20] < hand_model.lower-.001) or np.any(state[:20] > hand_model.upper+.001):
         raise ValueError("Measured hand is outside its hardware joint ranges")
     return parsed
+
+
+def validate_supported_subgoal(parsed, state):
+    """The cube stays supported as measured (half on the palm, half on the
+    fingers' first links): zero roll and pitch, center within 5 mm of the
+    measured height and 2 cm of the measured center in x and y."""
+    if len(parsed["objects_pos"]) != 1 or len(parsed["objects_quat"]) != 1:
+        raise ValueError("Wuji requires exactly one cube subgoal")
+    q = np.asarray(parsed["objects_quat"][0], dtype=float)
+    xyz = np.asarray(parsed["objects_pos"][0], dtype=float)
+    if q.shape != (4,) or xyz.shape != (3,) or not np.isfinite(np.r_[q, xyz]).all():
+        raise ValueError("Cube subgoal must contain a finite WXYZ quaternion and XYZ center")
+    if abs(np.linalg.norm(q)-1) > .02:
+        raise ValueError("Cube subgoal quaternion must be normalized")
+    q = q / np.linalg.norm(q)
+    if np.linalg.norm(q[1:3]) > .01:
+        raise ValueError("A stable yaw stage must have zero cube roll and pitch")
+    current = np.asarray(state[24:27], dtype=float)
+    if abs(xyz[2]-current[2]) > .005:
+        raise ValueError(f"Cube subgoal center height must be within 0.005 m of the measured {current[2]:.4f} m")
+    if np.linalg.norm(xyz[:2]-current[:2]) > .02:
+        raise ValueError("Cube subgoal center must be within 0.02 m of the measured center in x and y "
+                         f"({current[0]:.4f}, {current[1]:.4f})")
+    parsed["objects_quat"][0] = q.tolist()
 
 
 def validate_stable_subgoal(parsed, config):
@@ -151,22 +219,48 @@ def parse_joint_state(state, hand_model):
     return parsed
 
 
-def validate_joint_path(model, start, goal, check_cube=False, knots=31):
+def self_penetration(model):
+    """Deepest hand self-penetration (m) at the model's current posture (URDF
+    link meshes; the legacy IK sphere patches are ignored)."""
+    from pydrake.geometry import Sphere
+    query = model.scene_graph.get_query_output_port().Eval(
+        model.scene_graph.GetMyContextFromRoot(model.context))
+    inspector = query.inspector()
+    deepest = 0.
+    for pair in query.ComputePointPairPenetration():
+        if any(isinstance(inspector.GetShape(g), Sphere) for g in (pair.id_A, pair.id_B)):
+            continue
+        bodies = [model.plant.GetBodyFromFrameId(inspector.GetFrameId(g)) for g in (pair.id_A, pair.id_B)]
+        if all(b.model_instance() == model.hand_index for b in bodies):
+            deepest = max(deepest, pair.depth)
+    return deepest
+
+
+def validate_joint_path(model, start, goal, check_cube=False, knots=31, self_allowance=None):
+    """Joint limits and hand self collision along the straight joint path.
+    Overlaps already present at `start` (hand-set grasps can have touching
+    fingertips) may deepen by at most 1 mm, as in the controller's planner;
+    self_allowance (m) overrides that start depth."""
+    if self_allowance is None:
+        model.set_state(np.asarray(start, dtype=float))
+        self_allowance = self_penetration(model)
     for fraction in np.linspace(0, 1, knots):
         q = (1-fraction)*np.asarray(start) + fraction*np.asarray(goal)
-        if np.any(q < model.lower) or np.any(q > model.upper):
+        if np.any(q < model.lower-1e-9) or np.any(q > model.upper+1e-9):
             raise ValueError("Joint path violates URDF joint limits")
         model.set_state(q)
-        if not model.self_collision_free():
-            raise ValueError("Joint path has a hand self collision")
+        depth = self_penetration(model)
+        if depth > self_allowance + .001:
+            raise ValueError(f"Joint path has a hand self collision ({1e3*depth:.1f} mm deep)")
         if check_cube and any(pair.distance < -.0002 for pair, _ in model.non_tip_distances()):
             raise ValueError("Joint reposition path penetrates the cube")
 
 
 
 def osc_tracking_details(model, actual):
-    """The joint OSC's tracking parameters (osc_params) and, at the measured
-    posture, each joint's effective inertia and what the gains mean in torque."""
+    """The joint-PD executor's parameters (osc_params: joint_pd_kp/kd, the
+    reference speed limit) and, at the measured posture, each joint's
+    effective inertia."""
     osc = load_parameters("osc_params_file")
     q = actual.get("joint_positions") or model.config["initial_q"]
     model.set_state(np.asarray(q, dtype=float))
@@ -175,18 +269,26 @@ def osc_tracking_details(model, actual):
             if model.plant.get_joint(i).num_velocities() == 1]
     inertia = np.array([mass[j.velocity_start(), j.velocity_start()] for j in
                         sorted(hand, key=lambda j: j.position_start())])
-    kp, kd = np.asarray(osc["JointSpaceKp"], float), np.asarray(osc["JointSpaceKd"], float)
-    acceleration = float(osc["joint_acceleration"])
     round3 = lambda values: [float(f"{v:.3g}") for v in values]
     return {
         "control_rate_hz": osc["controller_frequency"],
-        "joint_kp_per_s2": round3(kp), "joint_kd_per_s": round3(kd),
-        "commanded_acceleration_bound_rad_per_s2": acceleration,
+        "joint_kp_nm_per_rad": round3(osc["joint_pd_kp"]),
+        "joint_kd_nm_s_per_rad": round3(osc["joint_pd_kd"]),
+        "reference_speed_limit_rad_per_s": osc["joint_pd_reference_speed"],
         "joint_velocity_cap_rad_per_s": round3(np.minimum(model.velocity_limits, osc["joint_velocity"])),
         "effective_joint_inertia_kg_m2": round3(inertia),
-        "joint_stiffness_nm_per_rad (inertia x kp)": round3(inertia*kp),
-        "largest_pd_joint_torque_nm (inertia x acceleration bound)": round3(inertia*acceleration),
     }
+
+
+def grasp_fallback_goals(hand_model, grasp):
+    """Final goal when the controller's final-target channel is silent: the
+    start grasp's cube center (calibration/<hand>_<grasp>.json, as the
+    controllers' --grasp), turned 180 degrees in yaw."""
+    center = hand_model.config["cube_position"]
+    if grasp:
+        name = grasp.replace("shelf", f"{hand_model.hand}_shelf_grasp", 1)
+        center = json.loads((ROOT/"calibration"/f"{name}.json").read_text())["cube_center"]
+    return {"positions": [list(center)], "orientations": [[0, 0, 0, 1]]}
 
 
 class WujiJointQueryMixin:
@@ -205,6 +307,36 @@ class WujiJointQueryMixin:
     def load_c3_limits(self, prompt_text=None):
         return None, None
 
+    def trajectory_specification(self):
+        if not hasattr(self, "trajectory_json_file"):
+            return ("C3 mode: return only the three lines (joint sample and cube subgoal); no trajectory "
+                    "JSON. C3 plans and replans the joint torques toward the subgoal.")
+        return self.response_format
+
+    def response_parser_for_request(self, actual_state):
+        # Bind validation to the measured state this request's prompt used,
+        # not to a later LCM message that arrives while the LLM answers.
+        snapshot = copy.deepcopy(actual_state.get("joint_state_vector")) if actual_state else None
+
+        def parse(text, num_objects=None, prompt_type=None):
+            return self.parse_response(text, num_objects, prompt_type, request_state=snapshot)
+        return parse
+
+    def record_execution(self, parsed_llm):
+        actual = getattr(self, "_prompt_actual_state", None) or {}
+        state = actual.get("joint_state_vector")
+        record = {
+            "observed_before_request": None if state is None else {
+                "joint_positions": [round(v, 4) for v in state[:20]],
+                "cube_quaternion_wxyz": [round(v, 4) for v in state[20:24]],
+                "cube_position_xyz": [round(v, 4) for v in state[24:27]]},
+            "published_joint_sample": [round(v, 4) for v in parsed_llm["joint_sample"]],
+            "predicted_cube_quaternion_wxyz": parsed_llm["objects_quat"][0],
+            "predicted_cube_position_xyz": parsed_llm["objects_pos"][0],
+            "status": "published proposal; execution and success are not confirmed",
+        }
+        self._execution_history = (getattr(self, "_execution_history", []) + [record])[-3:]
+
     def build_system_context(self, include_obj=True):
         context = super().build_system_context(include_obj=include_obj)
         if include_obj:
@@ -212,11 +344,22 @@ class WujiJointQueryMixin:
         return context
 
     def build_prompt(self, template_or_actual, actual_or_final=None, final_parsed=None):
+        # The trifinger_LLM template placeholders, with the joint-space output.
+        # As trifinger_LLM: expand the object-count sections (current/final
+        # pose blocks, output lines), then make the sample line a joint sample.
+        if isinstance(template_or_actual, str):
+            template_or_actual = base.prepare_anything_prompt(template_or_actual, 1).replace(
+                "sample location: [x, y]", JOINT_OUTPUT_LINES.split("\n")[0])
         # Use the shared pose expansion with the Wuji joint response contract.
         prompt = base.LLMQueryController.build_prompt(
             self, template_or_actual, actual_or_final, final_parsed)
         actual = actual_or_final if isinstance(template_or_actual, str) else template_or_actual
         actual = actual or {}
+        self._prompt_actual_state = copy.deepcopy(actual)
+        history = getattr(self, "_execution_history", [])
+        prompt = prompt.replace("{execution history}", json.dumps(history) if history else
+                                "No previous published proposals in this query process.")
+        prompt = prompt.replace("{trajectory specification}", self.trajectory_specification())
         model = self.hand_model
         state = actual.get("joint_state_vector", [])
         details = {
@@ -240,6 +383,7 @@ class WujiJointQueryMixin:
         if "{osc tracking parameters}" in prompt:
             prompt = prompt.replace("{osc tracking parameters}",
                                     json.dumps(osc_tracking_details(model, actual), indent=2))
+        prompt += "\nRuntime output contract: " + self.trajectory_specification()
         return prompt
 
     def parse_controller_state(self, state):
@@ -257,6 +401,7 @@ class WujiJointQueryMixin:
     def publish_llm_messages(self, parsed_llm, sample_msg, subgoal_msg):
         sample, subgoal = self.joint_messages(parsed_llm, sample_msg.utime)
         self.previous_sample = parsed_llm["joint_sample"]
+        self.record_execution(parsed_llm)
         self.broadcaster.start_broadcasting(sample, subgoal)
 
 
@@ -274,8 +419,7 @@ class WujiQueryController(WujiJointQueryMixin, base.LLMQueryController):
         self.hand_model = HandModel(args.hand, with_cube=True)
         super().__init__(args)
         self.configure_joint_query()
-        self.fallback_goals = {"positions": [self.hand_model.config["cube_position"]],
-                               "orientations": [[0, 0, 0, 1]]}
+        self.fallback_goals = grasp_fallback_goals(self.hand_model, getattr(args, "grasp", ""))
         if self.reduced_model:
             angle=np.deg2rad(self.reduced_llm["goal_yaw_degrees"])*(1 if args.hand == "right" else -1)
             center=np.mean(self.hand_model.config["palm_support_polygon"],axis=0)
@@ -284,16 +428,20 @@ class WujiQueryController(WujiJointQueryMixin, base.LLMQueryController):
         if self.num_end_effectors != 5:
             raise ValueError("Wuji requires all five fingertips")
 
-    def parse_response(self, text, num_objects=None, prompt_type=None):
+    def parse_response(self, text, num_objects=None, prompt_type=None, *, request_state=None):
         if getattr(self, "reduced_model", False):
             return parse_reduced_subgoal(text, self.hand_model,
                 getattr(self, "latest_actual_msg", None), self.reduced_llm["max_subgoal_yaw_degrees"])
         return parse_joint_proposal(
-            text, self.hand_model, getattr(self, "latest_actual_msg", None))
+            text, self.hand_model, getattr(self, "latest_actual_msg", None),
+            request_state=request_state)
 
 
 def configure_parser(parser):
     parser.add_argument("--hand", choices=("left", "right"), default="right")
+    parser.add_argument("--grasp", default="",
+                        help="Start grasp, as the controllers' --grasp (e.g. shelf_user_yaw0): "
+                             "the fallback final goal keeps its cube center")
     parser.add_argument("--reduced-model", "--reduced_model", action="store_true",
                         help="Choose joint posture samples and supported cube yaw subgoals for reduced C3")
     parser.set_defaults(demo_name="wuji", demo_dir=str(ROOT), num_end_effectors=5,

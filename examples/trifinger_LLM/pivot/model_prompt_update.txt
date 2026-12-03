@@ -1,3 +1,6 @@
+Workspace convention: each finger has its own XY box centered on its reference initial fingertip position, extending 0.14 m independently in X and Y (a 0.28 m square). World Z remains [0.015, 0.121445855766] m. Supplied sample bounds already include the 0.003 m inward margin. Reposition paths bypass these boxes.
+Choose sample locations that leave at least 5 mm of clearance between each finger stalk and every object, measured between the closest points on their collision surfaces.
+
 Select the next three-fingertip sample set and intermediate object goals for the same task. Apply the initial message’s geometry, execution model, clearance requirements, workspace bounds, completion tolerances, and output contract.
 
 C3 uses a locally linearized complementarity model and a 0.09 s prediction horizon. The returned samples are its actual starting fingertip positions. Assess what it can initiate from those positions, not only what would be possible after intended contacts have already been established.
@@ -56,7 +59,7 @@ An unused finger need not make contact, but must satisfy all bounds and clearanc
 
 Reject candidates requiring penetration, pulling through unilateral contact, inaccessible later contact sides, or repeated reversal of prior progress.
 
-Account for the fact that every new sample set moves ALL fingers to individual intermediate waypoints, waits for all three, and then approaches the new samples. Each waypoint is the midpoint of the current-to-sample segment plus a 0.075 m XY perpendicular offset on the side opposite the current cube center. Evaluate the cost of this reset together with the subsequent C3 execution.
+Account for the fact that every new sample set repositions ALL fingers along a three-leg path. For each finger, the current-to-sample segment is translated in XY by 0.075 m along its perpendicular, toward the side of the segment's line opposite the current cube center (the left side, looking from the current center toward the sample, if the cube center is on that line; radially away from the cube center if the XY endpoints coincide). The translation is horizontal: each translated endpoint keeps its z. Each finger moves out from its current center to the translated current point, along the translated segment to the translated sample point (z changing linearly), then back in to its sample: three sides of a rectangle. The controller staggers moves when needed so every pair of fingers keeps fingertip clearance and their lower links (from the elbow, the joint closest to the tip, down to the fingertip) never touch. Waiting fingers hold their current path corner. Evaluate the cost of this reset together with the subsequent C3 execution.
 
 Among candidates with credible initiation and a feasible continuation, prefer lower total time and control effort to complete the task, including contact acquisition and future resets. Do not rank candidates solely by intermediate or final pose error.
 
@@ -66,11 +69,11 @@ Choose the farthest useful intermediate goal that C3 can pursue over repeated up
 
 Return all three samples in fixed order: fingertip_1, fingertip_2, fingertip_3.
 
-Check all nine coordinates against each finger’s supplied lower/upper sample bounds. The inward sample margin limits offsets from each reference initial position to +/-0.077 m in x/y for finger 1, +/-0.057 m in x/y for fingers 2/3, and [-0.007, +0.047] m in z. Do not apply an already included margin twice.
+Check all nine coordinates against each finger’s supplied lower/upper sample bounds. The supplied sample bounds already include the 0.003 m inward margin. Do not apply it twice.
 
 Every sample center must be outside every object and at least 0.015 m from its transformed occupied geometry. Use Euclidean distance to the actual solid, including finite faces, edges, and vertices. Subsequent intended contact is allowed.
 
-Check withdrawal and outward-to-sample paths for unintended object and finger collisions. Do not rely on precisely timed path crossings unless the timing is supplied.
+Check all three reset legs for unintended object and finger collisions. Do not rely on precisely timed path crossings unless the timing is supplied.
 
 Check intended first-contact surfaces, compatibility of the resulting contact motions with the subgoal, nonpenetrating intermediate object poses, and workspace access for at least the next required action.
 
@@ -89,3 +92,5 @@ Return only the required {response line count} lines:
 
 Do not include the candidate comparison or explanatory text. Prioritize selecting and checking one usable next stage; keep the continuation qualitative.
 Pivot task: reach final WXYZ [0,1,0,0] at center [0,0,0.052]. Tip the cube over its ground edges; tilted intermediate orientations are allowed. For rotation matrix R, a ground-supported center has z = 0.05*(abs(R[2,0])+abs(R[2,1])+abs(R[2,2]))+0.002 m. Do not hold z=0.052 through the tip: the center must rise over each edge. The original top corners become ground supports. Preserve labeled orientation despite cube symmetry.
+
+Output length: your whole response, including your private reasoning, is limited to 10,000 tokens. Anything past that limit is cut off, and a cut-off response cannot be used. Keep your reasoning brief and leave room to write the complete required output.

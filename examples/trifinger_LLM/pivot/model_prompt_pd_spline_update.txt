@@ -1,3 +1,6 @@
+Workspace convention: each finger has its own XY box centered on its reference initial fingertip position, extending 0.14 m independently in X and Y (a 0.28 m square). World Z remains [0.015, 0.121445855766] m. Supplied sample bounds already include the 0.003 m inward margin. Reposition paths bypass these boxes.
+Choose sample locations that leave at least 5 mm of clearance between each finger stalk and every object, measured between the closest points on their collision surfaces.
+
 Plan the next substantial executable stage using the geometry, end-effector limits, planning rules, and output contract established at the start of this context.
 
 The poses below are the CURRENT observed poses. They supersede previous observations and predicted endpoints. Previously returned subgoals are not evidence that those poses were reached.
@@ -71,7 +74,7 @@ Do not claim dynamic validation unless performed. Lack of rollout tools or uncer
 
 ## Output
 
-Every selected sample, including an unused finger's sample, MUST satisfy that finger's supplied lower/upper XYZ bounds. These sample bounds include the 0.003 m inward sample margin: +/-0.077 m in x/y for finger 1, +/-0.057 m in x/y for fingers 2/3, and [-0.007, +0.047] m in z from its reference initial position. Check all nine coordinates, all knot positions, and the interpolated spline between knots before returning.
+Every selected sample, including an unused finger's sample, MUST satisfy that finger's supplied lower/upper XYZ bounds. These sample bounds already include the 0.003 m inward sample margin; do not apply it twice. Check all nine coordinates, all knot positions, and the interpolated spline between knots before returning.
 
 Return one intermediate subgoal for EVERY configured object, including objects to leave untouched.
 
@@ -89,3 +92,5 @@ No planning narrative. If file creation is unavailable, return one JSON code blo
 
 
 Pivot task: reach final WXYZ [0,1,0,0] at center [0,0,0.052]. Tip the cube over its ground edges; tilted intermediate orientations are allowed. For rotation matrix R, a ground-supported center has z = 0.05*(abs(R[2,0])+abs(R[2,1])+abs(R[2,2]))+0.002 m. Do not hold z=0.052 through the tip: the center must rise over each edge. The original top corners become ground supports. Preserve labeled orientation despite cube symmetry.
+
+Output length: your whole response, including your private reasoning, is limited to 10,000 tokens. Anything past that limit is cut off, and a cut-off response cannot be used. Keep your reasoning brief and leave room to write the complete required output.

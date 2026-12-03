@@ -4,6 +4,7 @@
 #include <cmath>
 #include <fstream>
 #include <regex>
+#include <sstream>
 
 #include <Eigen/SVD>
 
@@ -48,27 +49,23 @@ Settings::Settings(const std::string& side) : hand(side) {
   DRAKE_THROW_UNLESS(osc.controller_frequency > 0 && sim.dt > 0 &&
                      sim.command_timeout > 0);
   DRAKE_THROW_UNLESS(osc.JointSpaceKp.size() == 20 &&
-                     osc.JointSpaceKd.size() == 20);
+                     osc.JointSpaceKd.size() == 20 &&
+                     osc.joint_pd_kp.size() == 20 &&
+                     osc.joint_pd_kd.size() == 20 &&
+                     osc.joint_pd_damping_limit >= 0 &&
+                     osc.joint_pd_reference_speed >= 0);
   DRAKE_THROW_UNLESS(osc.W_posture.size() == 20 &&
                      osc.W_reposition.size() == 20);
   DRAKE_THROW_UNLESS(osc.max_plan_age > 0);
   DRAKE_THROW_UNLESS(osc.contact_torque_compensation >= 0 &&
                      osc.contact_torque_compensation < 1);
-  DRAKE_THROW_UNLESS(!osc.cancel_gravity_compensation &&
-                     !osc.track_end_effector_orientation);
   DRAKE_THROW_UNLESS(sim.wuji_publish_rate >= osc.controller_frequency &&
                      sim.object_publish_rate <= sim.wuji_publish_rate);
   DRAKE_THROW_UNLESS(sim.actuator_delay >= 0 &&
                      sim.command_timeout > sim.actuator_delay);
-  DRAKE_THROW_UNLESS(!osc.teleop_neutral_position &&
-                     osc.neutral_position.size() == 0);
   // w_elbow/elbow_kp/elbow_kd: the fingertip OSC's last-joint (curl) task.
   DRAKE_THROW_UNLESS(osc.w_elbow >= 0 && osc.elbow_kp >= 0 &&
-                     osc.elbow_kd >= 0 && osc.x_scale == 0 &&
-                     osc.y_scale == 0 && osc.z_scale == 0);
-  DRAKE_THROW_UNLESS(osc.w_soft_constraint == 0 && osc.w_lambda == 0 &&
-                     osc.impact_threshold == 0 && osc.impact_tau == 0);
-  DRAKE_THROW_UNLESS(osc.W_lambda_c_reg.empty() && osc.W_lambda_h_reg.empty());
+                     osc.elbow_kd >= 0);
   DRAKE_THROW_UNLESS(
       osc.W_posture.allFinite() && (osc.W_posture.array() >= 0).all() &&
       osc.W_reposition.allFinite() && (osc.W_reposition.array() >= 0).all());
@@ -377,6 +374,30 @@ VectorXd ImplicitJointServo(const Plant& plant, Context* pc, const VectorXd& q,
     torque[j] = std::clamp(torque[j], -effort, effort);
   }
   return torque;
+}
+void FilterFingerContactLinks(const Plant& plant, const SceneGraph& scene_graph,
+                              const std::string& hand, const std::string& finger_links,
+                              const std::string& thumb_links, ContactGroups* pairs) {
+  const auto& inspector = scene_graph.model_inspector();
+  for (int f = 0; f < kFingers; ++f) {
+    const std::string& list = f == 0 ? thumb_links : finger_links;
+    if (list.empty()) continue;
+    std::vector<std::string> bodies;
+    std::stringstream stream(list);
+    for (std::string link; std::getline(stream, link, ',');)
+      bodies.push_back(hand.substr(0, 1) + "_" + kFingerNames[f] + "_" + link);
+    ContactPairs kept;
+    for (const auto& pair : pairs->at(f))
+      for (const auto id : {pair.first(), pair.second()})
+        if (std::find(bodies.begin(), bodies.end(),
+                      plant.GetBodyFromFrameId(inspector.GetFrameId(id))->name()) !=
+            bodies.end()) {
+          kept.push_back(pair);
+          break;
+        }
+    DRAKE_THROW_UNLESS(!kept.empty());
+    pairs->at(f) = kept;
+  }
 }
 ContactGroups HandCubeContactPairs(
     const Plant& plant, Index hand, Index cube, const std::string& side,

@@ -21,8 +21,9 @@ python3 examples/trifinger_LLM/anything/object_rewrite.py --all --force   # rege
 ```
 
 `--object` also rewrites `base_names`. The procman scripts run it before every
-experiment and restart the visualizer, so editing `base_names` is enough to
-switch objects. To add an object, put `NAME.obj` (meters) in `urdf/`.
+experiment, leaving the visualizer running. After changing `base_names`, restart
+the visualizer manually to load the selected object's geometry. To add an object,
+put `NAME.obj` (meters) in `urdf/`.
 
 For each object, `urdf/NAME/` contains:
 
@@ -47,11 +48,29 @@ same support are merged, and at most 5 are kept:
 | Object | Stable poses |
 | --- | --- |
 | binoculars | 3 |
-| bunny | 5 |
-| elephant | 4 |
-| rubber_duck | 2 |
+| bunny | 5 (only the two side poses are final goals) |
+| elephant | 5 (only the two side poses are final goals) |
+| rubber_duck | 4 (only the two side poses are final goals) |
 
 The object starts in its most probable stable pose at the arena center.
+For rubber_duck, bunny, and binoculars, final goals exclude every rest obtainable
+from the initial orientation by world yaw alone (with a 0.1 rad tilt tolerance
+for settling). The duck and bunny are further restricted to their left/right side-lying rests:
+body-frame up must have a lateral Y component greater than 0.8 in magnitude
+(the bunny's sides lean rather than lying exactly horizontal). Their goal
+catalogue indices are `[2, 3]` and `[3, 1]`; binoculars retain `[1, 2]`.
+Yaw of each allowed rest remains unrestricted. Selection and model
+regeneration preserve this policy, and both controllers check the configured
+initial orientation again when sampling a goal.
+
+For the elephant, `goal_pose_indices: [1, 4]` selects the two verified left/right
+side-lying rests for **final goals**, with unrestricted random world yaw. Upright,
+upside-down, and sitting-back rests remain available as intermediate geometry
+references but are never sampled as final goals. The starting pose stays upright.
+The opposite-side rest is confirmed with an eight-second Drake drop test, and
+both sides have ground-contact sphere coverage. `object_rewrite.py` preserves
+this restriction when selecting the elephant or regenerating its models.
+
 
 ### Ground-contact spheres
 
@@ -98,3 +117,28 @@ pieces (13 mm center clearance, as for the jack) and requires every subgoal to
 rest on the ground within 3 mm.
 
 There is no manual-start variant: `--manual` is jack-only.
+
+
+## Shared jack behavior
+
+This task uses the same C3/PD runtime and query adapters as jack:
+
+- `enable_object_pose_noise` defaults to false. When enabled, Gaussian standard
+  deviations are 2.5 mm in x/y, 1 mm in z, and 3 degrees in roll/pitch/yaw.
+- The translucent noisy object keeps the selected object's original colors.
+  `c3_state/c3_actual_object` follows the simulator; `c3_actual_object_noisy`
+  follows the exact controller measurement and starts hidden. Manual visibility
+  choices, including `c3_plan`, are preserved as measurements arrive.
+- Repositioning aborts after 8 simulation seconds, holds position, rejects stale
+  command retransmissions, and requests a new LLM proposal in C3 and PD modes.
+- Sample clearance (13 mm from fingertip center to object surface) and the 3 mm
+  reposition-path rejection use the measured state frozen into the LLM request,
+  including noise, rather than a newer simulation/controller measurement.
+- First-context geometry uses compact robot URDF and geometry-only collision
+  OBJ text. Full original geometry remains available for local validation.
+- C3, dense PD, and spline PD prompts fill the runtime trajectory specification,
+  measured state, and recent published-proposal history on update calls.
+
+The jack-only 8 cm airborne-goal launchers and goal overrides are not enabled
+here. Goal generation still uses this object's verified ground-supported stable
+poses. Object-specific models and tuning remain in `anything/parameters/`.

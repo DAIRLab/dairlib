@@ -788,7 +788,7 @@ drake::systems::EventStatus LcmC3TargetDrawer::DrawC3State(
             Vector3d{c3_target->state[7], c3_target->state[8],
                      c3_target->state[9]}),
         context.get_time());
-    meshcat_->SetTransform(
+    if (draw_actual_object_) meshcat_->SetTransform(
         c3_actual_object_path_,
         RigidTransformd(
             SafeQuaternion(c3_actual->state[3], c3_actual->state[4],
@@ -865,7 +865,7 @@ drake::systems::EventStatus LcmC3TargetDrawer::DrawC3StateMulti(
                          c3_target->state[9 + 7 * i]}),
             context.get_time());
       }
-      if (c3_actual->num_states > 9 + 7 * i) {
+      if (draw_actual_object_ && c3_actual->num_states > 9 + 7 * i) {
         meshcat_->SetTransform(
             c3_actual_object_paths_.at(i),
             RigidTransformd(

@@ -7,6 +7,8 @@ Current model-origin position: {object 0 position}
 
 Final orientation [w,x,y,z]: {object 0 final orientation goal}
 Final model-origin position: {object 0 final position goal}
+Completion: the cube is done once its position error is at most 0.02 m AND its angular error is at most 0.1 rad, with angular error 2 acos(clamp(abs(dot(q_current,q_goal)),0,1)). The experiment ends, with no further queries, as soon as the cube first meets this tolerance.
+Budget: the whole task has a budget of 15 repositions. Each proposal that is executed (the end effector repositions to your sample and then C3 runs) uses one; proposals that are rejected or whose repositioning times out do not count. The experiment ends after the 15th, so make each one count.
 Current end-effector position: {current ee position}
 
 Environment: table at z=-0.029 m and fixed ramp.sdf with ramp.obj and collision parts ramp_convex_0.obj–ramp_convex_5.obj (deck) and ramp_rail_0.obj–ramp_rail_11.obj (thin side rails along both deck edges).
@@ -19,7 +21,7 @@ Before choosing coordinates, identify a physically connected sequence of support
 
 Select the first transition on that route whose prerequisites are not yet satisfied. Determine the approach configuration needed to execute it. This configuration anchors the current maneuver; neither proximity to the final goal nor the size of a possible push determines its direction.
 
-Choose a subgoal that establishes this approach configuration or completes the transition if it can be executed directly. Any motion away from the selected approach must resolve a concrete obstruction or contact-access problem; identify that prerequisite before accepting the motion. Otherwise reject it. Ensure that the subgoal is a stable configuration. DO NOT return a subgoal unless you have EXPLICITLY checked it is stable. 
+Choose a subgoal that establishes this approach configuration or completes the transition if it can be executed directly. Any motion away from the selected approach must resolve a concrete obstruction or contact-access problem; identify that prerequisite before accepting the motion. Otherwise reject it. Ensure that the subgoal is a stable configuration. DO NOT return a subgoal unless you have EXPLICITLY checked it is stable. DO NOT make a bunch of redundant repositions to 
 
 Only then merge redundant waypoints: if consecutive portions of the route can be pursued as one continuous push without an intervening repositioning or necessary change of motion direction, return their endpoint as one subgoal. Compression must preserve the route and its prerequisites. Do not merge waypoints if doing so will require risky maneuvers to navigate to the next subgoal.
 
@@ -40,3 +42,5 @@ Plan the complete route qualitatively; compute coordinates only for the selected
 sample location: [x, y, z]
 object 0 goal orientation: [w, x, y, z]
 object 0 goal position: [x, y, z]
+
+Output length: your whole response, including your private reasoning, is limited to 10,000 tokens. Anything past that limit is cut off, and a cut-off response cannot be used. Keep your reasoning brief and leave room to write the complete required output.

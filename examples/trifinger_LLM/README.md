@@ -1,7 +1,7 @@
 # Trifinger LLM cube manipulation examples
 
 
-Both tasks use the current LLM → simultaneous fingertip repositioning → C3 →
+Both tasks use the current LLM → coordinated fingertip repositioning → C3 →
 OSC pipeline. `yaw_180/` preserves the existing world-yaw half turn; `pivot/`
 flips the cube 180 degrees about world X to WXYZ `[0, 1, 0, 0]`, at
 `[0, 0, 0.052]`. `jack/` reorients sampling_c3's jacktoy jack to a randomized
@@ -108,7 +108,7 @@ resolves them to `[1, 1, 1, 3]`, each fingertip's closest capsule. Each controll
 final goal (`RandomizeFinalGoal`, from `goal_generator.h`'s jack orientations;
 `--goal_seed` repeats one), which the query client reads from the final-target
 channel. Fingers start 0.12 m from the center, outside the jack, and their
-workspaces extend farther inward than outward. The query client validates
+workspaces use the broad Cartesian envelope described below. The query client validates
 samples against the capsules (signed distance to each centerline minus
 0.0167 m) and requires subgoals to rest the lowest capsule end on the ground:
 center z = `0.0417*max(abs(world-Z row of R))+0.0167` m. The four prompts are
@@ -211,9 +211,13 @@ and the simulator's initial fingertip positions, in world meters, are:
 `sim_params.yaml` stores full-robot joint angles solved by inverse kinematics
 for these positions. Startup verifies their forward kinematics against OSC's
 neutral position; the regression checks all nine requested coordinates.
-Each finger has independent componentwise `initial x/y +/-0.06 m` bounds;
-Z is limited to `initial z +/-0.01 m`. C3 imposes all nine bounds as linear
-planning constraints. Only in C3 mode, its outgoing position knots are
+All tasks use an individual XY box centered on each finger's reference initial
+position, extending +/-0.14 m in both X and Y (0.28 m side length). Their common
+world Z range remains `[0.015, 0.121445855766]` m: the top of the resting jack
+plus 4 cm. These boxes are separate from reposition paths;
+query clients also check simultaneous joint IK, since box corners need not be
+reachable. Tasks with `c3_position_constraints: true` impose the expanded bounds
+as linear planning constraints. Active C3/PD outgoing position knots are
 projected into these bounds before OSC receives them. Measured excursions
 do not stop the controller. Repositioning may leave these workspaces; OSC
 accepts its references without workspace rejection, projection, or Cartesian
@@ -241,17 +245,28 @@ kinematics. The reduced state and subgoal messages have this order:
  v1_xyz, v2_xyz, v3_xyz, cube_angular_xyz, cube_linear_xyz]
 ```
 
-Samples contain nine numbers, in the same finger order. Repositioning first
-moves each finger to an intermediate waypoint on the perpendicular bisector of
-its current-to-sample segment in XY: the midpoint plus a 0.075 m perpendicular
-offset on the side opposite the measured cube center. Waypoint Z is the average
-of the current and target Z. If the XY endpoints coincide, the offset points
-away from the cube; if the cube lies on the segment line, either side is valid
-and the controller chooses a consistent side. Waypoints are fixed when samples
-arrive and may leave the C3 workspace. All three must arrive and settle before any finger
-begins the straight approach to the selected sample set. All three must
-arrive at the samples before C3 or PD playback starts. The example overrides
-the generic Franka repositioning trajectory with this measured two-stage
+Samples contain nine numbers, in the same finger order. Repositioning moves
+each finger along three sides of a rectangle. Its current-to-sample segment is
+translated in XY by `outward_distance` (`radial_reposition_params.yaml`; 0.075 m,
+jack 0.08 m) along the segment's perpendicular, on the side of the segment's line
+opposite the measured object center (the left side if the center is on the line;
+radially away from the object if the XY endpoints coincide). The translated
+endpoints are two knots that keep the current and sample Z. Each finger moves
+out to its first knot, along the translated segment to the second, then back in
+to its sample. The knots are fixed when samples arrive and may leave the C3
+workspace. The controller schedules batches of moves with at least 0.020 m
+of nominal fingertip center separation and with every pair of lower links
+("stalks", elbow to fingertip) apart. Each stalk is its elbow-out pose for the
+fingertip (`ElbowOutKnee`), bounded by four capsules that cover Drake's convex
+hull of the lower-link mesh (18.4 mm radius at the knee tapering to 10.7 mm at
+the tip; `StalkClearance` never exceeds Drake's distance). It checks moving
+segments and waiting corners, with stalks every 2 mm of fingertip travel, so
+crossing sweeps, or a fingertip passing under another finger's stalk, run in
+separate batches. A pair whose stalks already overlap at the start may separate
+but not overlap further. `model.py` mirrors the search when it validates LLM
+proposals. All fingers settle
+between batches and must arrive at their samples before C3 or PD starts. The example overrides
+the generic Franka repositioning trajectory with this measured three-leg
 trajectory and gates the shared controller using its readiness input.
 The shared C3 transition checks every fingertip's current measured XYZ against
 its current sample; a previous projected trajectory's completion cannot start
@@ -306,7 +321,7 @@ visibility, mode indicators, execution-plan visibility, and their colors.
 
 `execution_params.yaml` holds Trifinger's reference timeout, joint-stop
 prediction horizon (`workspace_horizon`), and optional force tracking. `radial_reposition_params.yaml`
-holds the outward-first repositioning settings. These additions are separate
+holds the three-leg (rectangular) repositioning settings. These additions are separate
 from the shared schemas. The parameter regression test compares the complete
 field sets with `sampling_c3/3d_printer` and checks the resized vectors.
 
@@ -334,7 +349,7 @@ then publishes the existing `lcmt_saved_traj` position and velocity blocks with
 a unique plan identity. Repeated broadcasts do not restart a consumed plan.
 
 The adapters validate all samples together, oriented-cube clearance (1.5 cm
-center-to-surface), joint reachability, and the current outward/approach path.
+center-to-surface), joint reachability, and the current three-leg reposition path.
 PD also validates every knot's workspace, speed, and simultaneous joint IK.
 The object subgoal must be a normalized yaw pose resting flat on the ground.
 Future contact dynamics are estimated by the LLM, not verified by the client.
@@ -364,7 +379,7 @@ pass `--lcm-url` to the tuner and the same URL as `--lcm_url` to the visualizer.
 The Python tuner publishes a fixed three-finger pre-contact sample set and
 successive 45-degree yaw milestones on the normal LLM sample/subgoal channels,
 without making LLM requests. Each milestone advances when orientation error is
-below 0.12 radians. C3 uses its normal simultaneous repositioning and progress
+below 0.12 radians. C3 uses its normal scheduled repositioning and progress
 checks. Identical proposals are repeated to survive packet loss, startup, and
 C3 exits that require another repositioning attempt.
 

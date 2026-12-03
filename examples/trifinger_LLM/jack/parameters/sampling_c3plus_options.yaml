@@ -4,7 +4,7 @@
 ### C3 options
 admm_iter: 5
 # rho: 0  #This isn't used anywhere!
-rho_scale: 1.1
+rho_scale: 3
 num_threads: 10
 num_outer_threads: 1
 delta_option: 1
@@ -20,7 +20,7 @@ num_friction_directions: 2
 planar_normal_direction: [0, 0, 1]  # If treating as planar contact, this is the normal direction.
 spring_stiffness: 0.0  # Not used in C3+.
 
-N: 3
+N: 4
 gamma: 1.0  # discount factor on MPC costs
 
 # As alpha -> 0, any complimentarity constraint error in QP projection -> 0.
@@ -33,11 +33,11 @@ workspace_limits: [[1, 0, 0, -0.5, 0.5], [0, 1, 0, -0.5, 0.5], [0, 0, 1, 0.01, 0
 
 robot_radius_limits: [0, 1]
 workspace_margins: 0
-u_horizontal_limits: [-1, 1]
-u_vertical_limits: [-1, 1]
+u_horizontal_limits: [-3, 3]
+u_vertical_limits: [-0.5, 0.5]
 # Componentwise XYZ velocity bounds, applied as C3 state constraints to all
 # three fingertip actors.
-ee_velocity_limits: [-0.06, 0.06]
+ee_velocity_limits: [-0.1, 0.1]
 
 ### Whether to use a predicted EE location for each mode.
 use_predicted_x0_c3: false
@@ -50,7 +50,7 @@ planar_demo: false
 # Contact group order: jack/finger1, jack/finger2, jack/finger3, jack/ground.
 # Each contact has four Anitescu rays. Simulation friction: jack 0.3,
 # fingertip 0.7, ground 0.4.
-mu_per_pair_type: [0.42, 0.42, 0.42, 0.343]   # match URDFs with (2mu1*mu2)/(mu1+mu2)
+mu_per_pair_type: [0.42, 0.42, 0.42, 0.343]   # match URDFs with (2mu1*mu2)/(mu1+mu2): tip-jack 0.7/0.3, jack-ground 0.3/0.4
 
 resolve_contacts_to_lists: [[1, 1, 1, 3]]
 # Per-group contact model flags (same length/order as resolve_contacts_to_lists):
@@ -62,8 +62,8 @@ resolve_as_planar_contacts_list: [0, 0, 0, 0]
 num_contacts_index: 0
 num_contacts_index_for_cost: 0
 
-planning_dt_position: 0.03
-planning_dt_pose: 0.03
+planning_dt_position: 0.05
+planning_dt_pose: 0.05
 
 lcs_dt_resolution: 2
 nominal_ee_accel: 2
@@ -76,7 +76,7 @@ include_fixed_environment: true
 ### If list of lists, then index into them with num_contact_index(_for_cost).
 # Set 4x4 portion of Q for quaternion based on current and desired quaternion.
 use_quaternion_dependent_cost: true
-q_quaternion_dependent_weight: 3000
+q_quaternion_dependent_weight: 1000
 q_quaternion_dependent_regularizer_fraction: 0.0
 
 Kp_for_ee_pd_rollout: [100, 100, 50]
@@ -89,13 +89,13 @@ Kd_for_ee_pd_rollout: [0.5, 0.5, 0.5]
 # moves the object.
 ### Pose tracking cost parameters
 # Matrix scaling
-w_Q: 5
-w_R: 5
-w_G: 0.8
+w_Q: 15   # best overall on fixed push, yaw, pivot and wrong-side goals at 3 noise levels
+w_R: 0.1
+w_G: 0.005
 w_U: 1
 
 # State: three XYZ tips, jack WXYZ/XYZ, three tip velocities, jack angular/linear velocity.
-q_vector: [30, 30, 30, 30, 30, 30, 30, 30, 30, 1, 1, 1, 1, 1000, 1000, 1000, 30, 30, 30, 30, 30, 30, 30, 30, 30, 1, 1, 1, 1, 1, 1]
+q_vector: [3, 3, 3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 80000, 80000, 1000, 10, 10, 10, 10, 10, 10, 10, 10, 10, 1, 1, 1, 1000, 1000, 1000]
 r_vector: [1, 1, 1, 1, 1, 1, 1, 1, 1]
 
 # Penalty on matching projected variables
@@ -107,7 +107,7 @@ g_lambda_t_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
 g_eta_slack_list: [[1, 1, 1, 1, 1, 1]]
 g_eta_n_list: [[1, 1, 1, 1, 1, 1]]
 g_eta_t_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
-g_lambda_list: [[10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20]]
+g_lambda_list: [[60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100]]
 g_eta_list: [[25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35]]
 
 # Penalty on matching the QP variables. In C3+, we only match \eta and \lambda
@@ -121,8 +121,8 @@ u_eta_n_list: [[1, 1, 1, 1, 1, 1]]
 u_eta_t_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
 
 # C3+ uses both lambda and eta weights in its complementarity projections.
-u_lambda_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
-u_eta_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10]]
+u_lambda_list: [[5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]]
+u_eta_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
 
 ### Position tracking cost parameters
 # Matrix scaling
@@ -135,7 +135,7 @@ q_vector_position: [100, 100, 100, 100, 100, 100, 100, 100, 100, 1, 1, 1, 1, 801
 r_vector_position: [1, 1, 1, 1, 1, 1, 1, 1, 1]
 
 # Penalty on matching projected variables
-g_x_position: [80, 80, 80, 80, 80, 80, 80, 80, 80, 130, 130, 130, 130, 130, 130, 130, 10, 10, 10, 10, 10, 10, 10, 10, 10, 1, 1, 1, 1, 1, 1]
+g_x_position: [80, 80, 80, 80, 80, 80, 80, 80, 80, 150, 150, 130, 130, 130, 130, 130, 10, 10, 10, 10, 10, 10, 10, 10, 10, 1, 1, 1, 1, 1, 1]
 g_u_position: [120, 120, 120, 120, 120, 120, 120, 120, 120]
 g_gamma_position_list: [[1, 1, 1, 1, 1, 1]]
 g_lambda_n_position_list: [[1, 1, 1, 1, 1, 1]]

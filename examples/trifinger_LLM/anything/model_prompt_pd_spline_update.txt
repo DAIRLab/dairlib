@@ -1,25 +1,87 @@
-Select the next intermediate pose per object, the next simultaneous three-fingertip sample set, and a fingertip trajectory that starts at it. Use the supplied URDF and the initial message's completion rule, clearances, workspace limits, two-phase reset and output contract. The trajectory is played back from the returned centers and sent to an operational space controller (OSC), which applies PD gains to the planned fingertip states: per axis, it commands Kp (planned position - measured position) + Kd (planned velocity - measured velocity), with Kp = 300 s^-2 and Kd = 20 s^-1. The planned contact forces are zero. The trajectory is 20 knots, 0.25 s apart (5 s). The knots are not tracked directly: the controller passes a cubic spline through them (zero velocity at the first and last knot, (position[k+1] - position[k-1]) / 0.5 at interior knot k), and the OSC tracks the spline's positions and velocities.
+Workspace convention: each finger has its own XY box centered on its reference initial fingertip position, extending 0.14 m independently in X and Y (a 0.28 m square). World Z remains [0.015, 0.121445855766] m. Supplied sample bounds already include the 0.003 m inward margin. Reposition paths bypass these boxes.
+Choose sample locations that leave at least 5 mm of clearance between each finger stalk and every object, measured between the closest points on their collision surfaces.
+
+TASK
+
+Select the next intermediate pose per object, simultaneous three-fingertip sample set, and fixed fingertip trajectory starting exactly at those samples. Apply the initial message's completion rule, geometry conventions, workspaces, clearances, three-leg reset, spline checks, and output contract.
+
+Choose a credible executable transition on a route to the labeled goal. Predict the intermediate pose from the chosen trajectory. Do not assume the previous milestone was reached or that its planned route remains feasible.
 
 CURRENT INPUT
+
 Configured object count: {num_objects}
 Observed object poses: {object current poses}
 Final object poses: {object final poses}
 Per-finger workspaces: {trifinger workspaces}
+Trajectory timing and JSON schema: {trajectory specification}
+Execution history: {execution history}
 
-Use the previous command as a prediction to compare with the new observation. Use fingertip states, velocities, contact data, elapsed time and controller limits when supplied.
+Use supplied fingertip states, object velocities, contacts, tracking errors, saturation, reset status, and elapsed execution time. Missing measurements remain unknown. Use available commands and observations as history; do not assume private notes from a prior call persist.
 
-1. Reconstruct what actually changed. Compare the observed supporting features, labeled heading and position with both the previous observation and the intended milestone. Identify any useful change in contact access even if pose error barely changed. If the object is tilted, use its actual height and support rather than rounding it to a stable pose. Freeze each completed object at its observed pose.
+EXECUTION REMINDER
 
-2. Locate the first point at which the previous proposal may have failed: reaching the samples, closing the free gap, reaching the intended collision feature first, producing the intended object motion, or continuing after motion began. Use measured finger displacement, contacts or saturation when available. Object pose alone cannot distinguish these cases. If evidence is limited, retain the uncertainty and choose an adjustment that remains useful across plausible causes. Retain a productive incomplete milestone when justified. After a stall, repeat a proposal only if an observed change or a specific correction makes its initiation more credible.
+After the three-leg reset, the trajectory is played back without object-level replanning. Per axis the OSC command is
+300 * (planned_position - measured_position)
++ 20 * (planned_velocity - measured_velocity).
+Planned contact forces are zero. Do not equate this command with a known contact force without the runtime mapping and dynamics.
 
-3. Re-evaluate two continuations from the observation: continuing direct progress and addressing the main obstacle differently. Compare the remaining labeled support changes, heading and translation, accessible contact sides, and all-finger resets needed to finish. For each proposed milestone, identify the next action it enables. If the same access problem will still block that action, revise the milestone. Do not inherit an assumed route from the previous command.
+The trajectory has 20 knots at 0.25 s spacing, with zero endpoint tangents and interior tangents (position[k+1] - position[k-1]) / 0.5. The OSC tracks the resulting piecewise cubic positions and velocities. Knot zero equals the returned samples. These knots span 4.75 s; count a terminal hold toward the stated 5 s window only if the runtime specifies it. All phases must fit the actual timing and be encoded without event-triggered branching.
 
-4. Select the milestone and samples as one proposal. For each active finger trace its planned trajectory from its proposed sample to its first physical contact on the transformed object. Check the first collision feature encountered, travel required, available compressive direction and moment, and what the object can do while the other fingers are still acquiring contact. Use supplied limits. If tipping is intended, check support-edge moment, gravity and sliding. Choose the farthest milestone the 5 s trajectory can reach without another strategic decision or external reset. Account for the trifinger's entire collision geometry when choosing samples. Samples which lead to unintentional contact with the finger stalks should be avoided. 
+1. UPDATE THE PHYSICAL STATE AND EXECUTION RECORD
 
-5. Validate the actual rounded numbers using the initial message's checks. In particular, check the 0.013 m center-to-surface clearance against every transformed object and apply the workspace sampling margin once. Recompute both reset legs from current fingertip observations when available, including waiting fingers and timing-independent separation in each phase. Check all nine workspace coordinates and every trajectory position, including the motion between knots, keep every fingertip velocity component within +/-0.12 m/s, and check intermediate support height, quaternion normalization, and access at the next handoff. Keep every finger feasible, including idle fingers.
+Compare the new observation with both the previous observation and the previous predicted endpoint. Reconstruct changes in labeled orientation, supporting features, XY position, height, motion, and contact access. Preserve actual tilt and motion. Freeze completed objects at their observed poses and keep them undisturbed.
+
+Separate three outcomes: progress along the intended route, a useful unexpected arrangement, or no demonstrated progress. Little pose change can still reflect useful access change, but require evidence of that change. Conversely, reduced pose error does not establish that the intended transition occurred.
+
+For each relevant past attempt, associate the starting arrangement and available access, commanded action, intended change, and observed result. Identify revisits to essentially the same labeled arrangement and access condition, including alternating between earlier states. Use supplied measurement resolution or uncertainty when judging whether a change is meaningful; do not invent precision.
+
+2. IDENTIFY THE EARLIEST UNSUPPORTED EXECUTION STEP
+
+Check in order: reset completion and its effect on the object; arrival at samples; closure of the free gap; first physical contact feature; availability of required reactions; initial object-motion direction; sustained useful contact as the object moved; endpoint settling or release.
+
+Locate the earliest mismatch supported by measurements. Distinguish an action that never acquired its intended contact from one that acquired contact but did not produce the intended motion, and from one that began correctly but lost effectiveness later. Object pose alone may not distinguish them. Do not diagnose weak pushing, slipping, tracking failure, or insufficient duration without supporting evidence.
+
+Use this diagnosis to constrain the next proposal. After a stall, a retry needs a specific changed condition or correction tied to the earliest plausible failure. A different numerical sample, smaller subgoal, or longer push is not a correction unless it changes the relevant acquisition or contact mechanism. Do not simply increase reference penetration or repeat an ineffective action with cosmetic changes.
+
+If evidence cannot distinguish causes, prefer a useful action robust across the plausible causes. If none is credible, consider a low-risk information-gathering action only when the next available measurements can distinguish the outcomes and the action preserves a route to the goal. Do not spend a stage probing an uncertainty that the supplied observations cannot resolve.
+
+3. RECONNECT THE OBSERVATION TO THE LABELED GOAL
+
+Re-evaluate continuing the productive route and a genuinely different way of addressing its blocking condition. Reconstruct the route from available commands and observations when no explicit route state is supplied.
+
+For each candidate, connect the observed arrangement to the final labeled pose using a short sequence of physically meaningful transitions. Work forward from the current state and backward from the goal. Check the last transition into the goal as well as the immediate one. A future orientation or position correction is not free: identify its contacts, reactions, workspace, and access requirements.
+
+Verify the ordered pose composition in a consistent frame, including the final labeled orientation. Matching support labels or adding nominal rotation angles is insufficient. Distinguish this geometric consistency check from evidence that the transitions can actually execute.
+
+Check that each transition establishes the next one's prerequisites. Compare remaining execution time, support changes, reacquisitions, and all-finger resets. Preserve a productive incomplete stage when its mechanism remains feasible. Revise the route when new evidence invalidates a transition or reveals a better continuation; do not switch solely because another quaternion appears closer.
+
+Use observed failures to downgrade the specific transition/contact mechanism under the conditions in which it failed, not every action from that pose. Reject repeated cycles with unchanged access or conditions. Reversing a productive transition requires a concrete newly discovered obstruction or a necessary prerequisite for a different continuation.
+
+4. BUILD AND CHECK THE NEXT EXECUTABLE STAGE
+
+Define its observable success condition and the next action it enables. Derive the first required object motion, then the contact features and samples that can generate it. For each active finger, sweep its physical approach from the exact sample and identify the first surface hit, acquisition distance/time, compressive direction, and moment. Include whole-robot/stalk clearance when the articulated model and state are supplied.
+
+Evaluate acquisition order: which reactions exist when the first finger pushes, and what happens before the others arrive? For tipping, check the current support boundary, signed applied moment, gravity, and sliding. Check initial motion against the stage's mechanism, allowing a necessary transient but rejecting motion that defeats it.
+
+Construct the entire fixed contact schedule. As the object moves, update anticipated feature locations, normals, and lever arms. Check that the remaining trajectory sustains useful contact or releases appropriately; do not extrapolate a valid initial push indefinitely. Assess plausible timing and response variation without assuming unprovided feedback or force capacity.
+
+Fit acquisition, productive motion, and any needed settling/release into the actual execution window. Derive the returned pose from the predicted outcome. If only a prefix is credible, use it only when it has a viable handoff and continuation. A farther milestone is preferable only when its complete execution is similarly credible.
+
+5. VALIDATE THE ROUNDED COMMAND AND HANDOFF
+
+Apply all initial-message checks. In particular:
+- Check samples against every transformed object, including the 0.013 m center-to-surface requirement and physical fingertip clearance. Apply the sampling margin once.
+- Recompute all three reset legs from measured current fingertip centers when available, including separating departures, waiting fingers, at least 0.020 m fingertip separation in the staggered schedule, and possible object motion caused by withdrawal.
+- Check all nine workspace coordinates, exact knot-zero/sample agreement, and the entire interpolated trajectory. Maintain at least 0.020 m finger center separation and each velocity component within +/-0.12 m/s. Check interior spline extrema, ground clearance, unintended contact, and supplied tighter/robot limits.
+- Check endpoint support height, quaternion normalization, preserved completed objects, and access to the next required contact side.
+- If the endpoint needs finger support, verify it survives the actual handoff, including all-finger withdrawal when required. Do not return a transient pose as though it were a stable reset starting state.
+
+Return the most credible useful proposal supported by the models and observations. Do not claim unperformed numerical checks or guaranteed dynamics. Keep route evaluation and diagnosis out of the required output.
 
 OUTPUT
-Return one intermediate pose per configured object, including completed objects at their current poses, and the samples for fingertip_1, fingertip_2, fingertip_3 in that order. Return the trajectory JSON in one code block, then exactly {response line count} lines matching the format below. Include no explanation.
-"""
+
+Return the trajectory JSON in one code block using the supplied schema, then exactly {response line count} lines matching the format below. Include one intermediate pose for every configured object, completed objects at their observed current poses, and samples for fingertip_1, fingertip_2, fingertip_3 in that order. Include no explanation or extra fields.
+
 {subgoal output format}
-"""
+
+Output length: your whole response, including your private reasoning, is limited to 10,000 tokens. Anything past that limit is cut off, and a cut-off response cannot be used. Keep your reasoning brief and leave room to write the complete required output.

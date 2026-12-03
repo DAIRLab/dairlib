@@ -45,6 +45,13 @@ struct SamplingC3ControllerParams {
   // (a rough guard against self-collision and joint limits near the arm's
   // inner and outer reach). Unset: always tilt.
   std::optional<std::vector<double>> tilt_ee_radius_limits;
+  // Missing in older YAML files means disabled.
+  std::optional<bool> enable_object_pose_noise;
+  // Optional isotropic noise standard deviations (position in m on each of
+  // x/y/z; orientation in degrees on each of roll/pitch/yaw). Unset: the
+  // ObjectPoseNoise defaults (5/5/2 mm, 3 deg).
+  std::optional<double> object_pose_noise_position_std;
+  std::optional<double> object_pose_noise_orientation_std_deg;
   int control_loop_delay_ms;
 
   int num_objects;
@@ -74,6 +81,9 @@ struct SamplingC3ControllerParams {
     a->Visit(DRAKE_NVP(include_end_effector_orientation));
     a->Visit(DRAKE_NVP(tilt_ee_away_from_object));
     a->Visit(DRAKE_NVP(tilt_ee_radius_limits));
+    a->Visit(DRAKE_NVP(enable_object_pose_noise));
+    a->Visit(DRAKE_NVP(object_pose_noise_position_std));
+    a->Visit(DRAKE_NVP(object_pose_noise_orientation_std_deg));
     a->Visit(DRAKE_NVP(control_loop_delay_ms));
 
     a->Visit(DRAKE_NVP(base_names));

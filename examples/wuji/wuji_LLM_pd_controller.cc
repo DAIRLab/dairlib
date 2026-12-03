@@ -1,8 +1,11 @@
 #include <gflags/gflags.h>
 
 #include "examples/wuji/wuji_utils.h"
+#include "examples/wuji/wuji_reposition.h"
+#include "examples/wuji/wuji_reduced_model.h"
 #include "systems/framework/lcm_driven_loop.h"
 #include "systems/robot_lcm_systems.h"
+#include "systems/primitives/object_pose_noise.h"
 
 #include "drake/lcm/drake_lcm.h"
 #include "drake/multibody/parsing/parser.h"
@@ -77,29 +80,36 @@ void WujiPdSystem::ResetController() const {
       27, 26, settings_.controller,
       systems::LLMPDController::JointSpaceActor{20, 5});
   if (spline_) controller_->UseCubicSpline();
+  if (repositioner_) controller_->set_reposition_ready_decides(true);
   controller_context_ = controller_->CreateDefaultContext();
 }
-void WujiPdSystem::ValidateTrajectory(const lcmt_saved_traj& msg) const {
-  if (msg.num_trajectories == 0) return;
+void WujiPdSystem::EnableReposition(const RepositionParams& params) {
+  reposition_params_ = std::make_shared<RepositionParams>(params);
+  repositioner_ = std::make_shared<JointRepositioner>(settings_, params);
+  controller_->set_reposition_ready_decides(true);
+}
+std::string WujiPdSystem::ValidateTrajectory(const lcmt_saved_traj& msg) const {
+  if (msg.num_trajectories == 0) return "";
   const auto& limits =
       settings_.controller.sampling_c3_options.ee_velocity_limits;
   const double cap = std::min(std::abs(limits[0]), std::abs(limits[1]));
   for (const auto& block : msg.trajectories) {
-    DRAKE_THROW_UNLESS(block.num_datatypes == 20 &&
-                       block.datapoints.size() == 20);
+    if (block.num_datatypes != 20 || block.datapoints.size() != 20)
+      return "trajectory blocks need twenty joints";
     for (int row = 0; row < 20; ++row) {
-      DRAKE_THROW_UNLESS(block.datapoints[row].size() ==
-                         static_cast<size_t>(block.num_points));
+      if (block.datapoints[row].size() != static_cast<size_t>(block.num_points))
+        return "trajectory block has ragged rows";
       for (const double value : block.datapoints[row]) {
-        DRAKE_THROW_UNLESS(std::isfinite(value));
-        if (block.trajectory_name == "joint_position")
-          DRAKE_THROW_UNLESS(value >= model_.lower[row] - 1e-6 &&
-                             value <= model_.upper[row] + 1e-6);
-        else if (block.trajectory_name == "joint_velocity")
-          DRAKE_THROW_UNLESS(std::abs(value) <= cap + 1e-9);
+        if (!std::isfinite(value)) return "trajectory has non-finite values";
+        if (block.trajectory_name == "joint_position" &&
+            (value < model_.lower[row] - 1e-6 || value > model_.upper[row] + 1e-6))
+          return "trajectory position outside the joint limits";
+        if (block.trajectory_name == "joint_velocity" && std::abs(value) > cap + 1e-9)
+          return "trajectory velocity above the joint velocity cap";
       }
     }
   }
+  return "";
 }
 drake::systems::EventStatus WujiPdSystem::Update(
     const Context& c, drake::systems::State<double>* state) const {
@@ -110,24 +120,54 @@ drake::systems::EventStatus WujiPdSystem::Update(
       t - previous.stamp <
           settings_.controller.sampling_c3_options.planning_dt_position - 1e-9)
     return drake::systems::EventStatus::Succeeded();
-  if (t < previous.stamp) ResetController();
   auto& out = state->get_mutable_abstract_state<Output>(output_state_);
+  if (t < previous.stamp) {
+    ResetController();
+    if (repositioner_)
+      repositioner_ = std::make_shared<JointRepositioner>(settings_, *reposition_params_);
+    out = Output{};
+  }
   const auto& sample_msg = get_input_port_sample().Eval<lcmt_c3_state>(c);
   const auto& goal_msg = get_input_port_subgoal().Eval<lcmt_c3_state>(c);
   const auto& ready_msg = get_input_port_ready().Eval<lcmt_c3_state>(c);
   const auto& trajectory = get_input_port_trajectory().Eval<lcmt_saved_traj>(c);
-  const VectorXd sample =
+  VectorXd sample =
       sample_msg.num_states == 20 ? Read(sample_msg, 20) : VectorXd::Zero(20);
+  const VectorXd received = sample;
   const VectorXd target =
       goal_msg.num_states == 53 ? Read(goal_msg, 53) : final_goal_;
-  const bool ready = ready_msg.num_states == 1 && Read(ready_msg, 1)[0] > .5 &&
-                     t - ready_msg.utime * 1e-6 >= -1e-6 &&
-                     t - ready_msg.utime * 1e-6 <= settings_.osc.max_plan_age;
+  bool ready = ready_msg.num_states == 1 && Read(ready_msg, 1)[0] > .5 &&
+               t - ready_msg.utime * 1e-6 >= -1e-6 &&
+               t - ready_msg.utime * 1e-6 <= settings_.osc.max_plan_age;
+  const bool was_active = out.debug.is_c3_mode;
+  const auto same = [](const VectorXd& a, const VectorXd& b) {
+    return a.size() == b.size() && (a - b).cwiseAbs().maxCoeff() < 1e-6;
+  };
+  // An invalid trajectory rejects its whole proposal (sample included).
+  std::string invalid;
+  if (!sample.isZero(1e-8) && !same(sample, out.rejected)) {
+    invalid = ValidateTrajectory(trajectory);
+    if (!invalid.empty()) {
+      std::cout << "LLM trajectory rejected: " << invalid << std::endl;
+      out.rejected = sample;
+    }
+  }
+  if (same(sample, out.rejected)) sample.setZero();
+  if (repositioner_) {
+    // The finished stage's sample stays on its channel until the next one.
+    if (same(sample, out.consumed)) sample.setZero();
+    if (!was_active) repositioner_->Update(sample, measured->get_data(), t);
+    ready = repositioner_->ready();
+    if (repositioner_->aborted()) sample.setZero();
+  }
   controller_context_->SetTime(t);
   controller_->get_input_port_lcs_state().FixValue(controller_context_.get(),
                                                    *measured);
-  controller_->get_input_port_sample().FixValue(controller_context_.get(),
-                                                sample);
+  // float32 LCM: a joint set exactly at its limit can round just past it.
+  controller_->get_input_port_sample().FixValue(
+      controller_context_.get(),
+      sample.isZero(1e-8) ? sample
+                          : VectorXd(sample.cwiseMax(model_.lower).cwiseMin(model_.upper)));
   controller_->get_input_port_target().FixValue(controller_context_.get(),
                                                 target);
   controller_->get_input_port_final_target().FixValue(controller_context_.get(),
@@ -136,7 +176,6 @@ drake::systems::EventStatus WujiPdSystem::Update(
       controller_context_.get(), VectorXd::Constant(1, ready));
   // The broadcaster sends sample/subgoal before the matching trajectory. Wait
   // for a complete proposal rather than accepting the subscriber's zero sample.
-  if (!sample.isZero(1e-8)) ValidateTrajectory(trajectory);
   controller_->get_input_port_ee_trajectory().FixValue(
       controller_context_.get(),
       sample.isZero(1e-8) ? lcmt_saved_traj{} : trajectory);
@@ -154,6 +193,22 @@ drake::systems::EventStatus WujiPdSystem::Update(
         ports[i]->Eval<lcmt_timestamped_saved_traj>(*controller_context_);
   out.debug = controller_->get_output_port_debug().Eval<lcmt_sampling_c3_debug>(
       *controller_context_);
+  const bool rejected = same(received, out.rejected) && !received.isZero(1e-8);
+  if (repositioner_) {
+    if (repositioner_->aborted() && !out.aborted) controller_->AbortReposition();
+    out.aborted = repositioner_->aborted();
+    const bool active = out.debug.is_c3_mode;
+    if (was_active && !active) {
+      out.consumed = received;
+      repositioner_->Reset(measured->get_data().head(20), t);
+    }
+    if (!active) out.trajectories[0] = repositioner_->reference();
+  }
+  if ((out.aborted || rejected) && !out.debug.is_c3_mode) {
+    // The shared query asks the LLM for a new proposal on this reason.
+    out.debug.mode_switch_reason = systems::kRepositionTimeout;
+    out.debug.llm_sample_is_valid = false;
+  }
   out.states = {Message(measured->get_data(), t), Message(target, t),
                 Message(final_goal_, t)};
   out.stamp = t;
@@ -165,12 +220,31 @@ drake::systems::EventStatus WujiPdSystem::Update(
 
 DEFINE_string(hand, "right", "left or right hand");
 DEFINE_string(lcm_url, "udpm://239.255.76.67:7667?ttl=0", "LCM URL");
+DEFINE_string(grasp, "",
+              "Start grasp, as wuji_sim/wuji_osc_controller --grasp (e.g. "
+              "shelf_user_yaw0): initial joints and cube center");
+DEFINE_bool(controller_reposition, false,
+            "Plan collision-free joint paths to each trajectory's first knot "
+            "here and publish them for the joint-PD executor (wuji_osc_controller "
+            "--controller_reposition), instead of the OSC's flatten-then-move");
+DEFINE_double(reposition_speed, .3, "Reposition path speed (rad/s, fastest joint)");
+DEFINE_double(reposition_clearance, -.0005,
+              "Reposition path: minimum hand-cube/finger signed distance (m)");
+DEFINE_double(reposition_tolerance, .05,
+              "Reposition ready: largest joint error at the target (rad)");
+DEFINE_double(reposition_timeout, 4,
+              "Reposition abort: seconds past the path's end without settling");
 DEFINE_bool(spline, false,
             "Treat LLM trajectory knots as a cubic Hermite spline (positions with MuJoCo MPC finite-difference slopes; pair with query --spline) and resample it for the OSC, instead of first-order holds");
 namespace dairlib::wuji {
 int DoMain(int argc, char** argv) {
   gflags::ParseCommandLineFlags(&argc, &argv, true);
-  const Settings settings(FLAGS_hand);
+  Settings settings(FLAGS_hand);
+  if (!FLAGS_grasp.empty()) {
+    UseGrasp(FLAGS_grasp, &settings);
+    settings.controller.goal_params.fixed_target_positions.at(0) =
+        settings.initial_cube.tail<3>();
+  }
   Plant hand_plant(0), object_plant(0);
   AddHand(&hand_plant, nullptr, settings.hand);
   hand_plant.Finalize();
@@ -192,7 +266,28 @@ int DoMain(int argc, char** argv) {
       builder.AddSystem<systems::ObjectStateReceiver>(object_plant);
   auto* kinematics = builder.AddSystem<WujiKinematics>(settings);
   auto* controller = builder.AddSystem<WujiPdSystem>(settings, FLAGS_spline);
-  builder.Connect(cube_sub->get_output_port(), cube_receiver->get_input_port());
+  if (FLAGS_controller_reposition) {
+    RepositionParams reposition;
+    reposition.speed = FLAGS_reposition_speed;
+    reposition.clearance = FLAGS_reposition_clearance;
+    reposition.tolerance = FLAGS_reposition_tolerance;
+    reposition.settled_velocity = settings.osc.settled_joint_velocity;
+    reposition.timeout_margin = FLAGS_reposition_timeout;
+    controller->EnableReposition(reposition);
+  }
+  auto* noise = builder.AddSystem<systems::ObjectPoseNoise>(
+      settings.controller.enable_object_pose_noise.value_or(false));
+  builder.Connect(cube_sub->get_output_port(), noise->get_input_port());
+  builder.Connect(noise->get_output_port(), cube_receiver->get_input_port());
+  if (settings.controller.enable_object_pose_noise.value_or(false)) {
+    auto* noisy_publisher = builder.AddSystem(
+        LcmPublisherSystem::Make<lcmt_object_state>(
+            systems::NoisyObjectStateChannel(
+                settings.channels.object_state_channels.at(0)),
+            &lcm, drake::systems::TriggerTypeSet{
+                      drake::systems::TriggerType::kForced}));
+    builder.Connect(noise->get_output_port(), noisy_publisher->get_input_port());
+  }
   builder.Connect(hand_receiver->get_output_port(),
                   kinematics->get_input_port_hand_state());
   builder.Connect(cube_receiver->get_output_port(),

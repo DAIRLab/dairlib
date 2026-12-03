@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Queries LLM (OpenAI API or local Ollama) to guide LLM_c3_controller during repositioning mode.
+"""Queries LLM (OpenAI API, Anthropic API, or local Ollama) to guide LLM_c3_controller during repositioning mode.
 
 Workflow:
   1. Monitors the LCM channel SAMPLING_C3_DEBUG. When LLM_c3_controller enters
@@ -9,7 +9,7 @@ Workflow:
   2. Reads the final goal from C3_FINAL_TARGET. Reads the object models (SDF and OBJ,
      excluding convex pieces and controller SDF) defined in sim_params.yaml.
      Constructs a prompt using model_prompt.txt with updated poses and object contexts.
-  3. Queries OpenAI (default model: gpt-6-luna with medium reasoning) using an OpenAI API key and validates
+  3. Queries OpenAI (default model: gpt-6-luna with low reasoning) using an OpenAI API key and validates
      that the output matches the specified format. If not, reprompts until it does.
   4. Publishes LLM_SAMPLE and LLM_SUBGOAL LCM messages using the same format and
      logic as publish_llm_subgoal_and_sample.py.  The planar ``anything`` demo
@@ -54,6 +54,11 @@ try:
     import trimesh
 except ImportError:
     trimesh = None
+
+try:
+    import anthropic
+except ImportError:
+    anthropic = None
 
 # Add bazel-bin to python path to import dairlib LCM types
 DAIRLIB_DIR = op.abspath(op.dirname(op.dirname(op.dirname(__file__))))
@@ -1681,8 +1686,18 @@ def resolve_openai_api_key(api_key=None, api_key_file=None):
 # Current OpenAI API Pricing (USD per 1,000,000 tokens):
 # Standard and Fast mode pricing (Fast mode has a 2x rate multiplier).
 # Cached prompt tokens receive a 90% discount (billed at 10% of the input rate;
-# gpt-6.1-terra: 95%, billed at 5%).
+# GPT-6.2 Astra/Sol and gpt-6.1-terra: 95%, billed at 5%).
+# GPT-6.2 rates verified against https://developers.openai.com/api/docs/pricing
+# on 2026-11-19 (standard short-context and Fast processing).
 OPENAI_MODEL_PRICING = {
+    "gpt-6.2-astra": {
+        "standard": (8.00, 0.40, 40.00),
+        "fast": (16.00, 0.80, 80.00),
+    },
+    "gpt-6.2-sol": {
+        "standard": (2.00, 0.10, 10.00),
+        "fast": (4.00, 0.20, 20.00),
+    },
     "gpt-6.1-sol": {
         "standard": (2.00, 0.20, 10.00),
         "fast": (4.00, 0.40, 20.00),
@@ -1724,6 +1739,13 @@ def normalize_model_name(model_str):
         return model_str
     raw = model_str.strip()
     cleaned = re.sub(r'[\s_]+', '-', raw.lower())
+    # Handle gpt-6.2 aliases, including space/underscore-separated CLI names.
+    for family in ("astra", "sol"):
+        if cleaned in (f"gpt-6.2-{family}", f"gpt-6-2-{family}",
+                       f"gpt6.2-{family}", f"gpt6-2-{family}"):
+            return f"gpt-6.2-{family}"
+    if cleaned in ("gpt-6.2", "gpt-6-2", "gpt6.2", "gpt6-2"):
+        return "gpt-6.2-sol"
     # Handle gpt-6.1 aliases
     if cleaned in ["gpt-6.1-sol", "gpt-6.1", "gpt-6-1-sol", "gpt-6-1", "gpt6.1-sol", "gpt6.1", "gpt6-1-sol"]:
         return "gpt-6.1-sol"
@@ -1748,8 +1770,184 @@ def normalize_model_name(model_str):
     return raw
 
 
-def estimate_prompt_cost(provider, model, prompt_tokens, completion_tokens, cached_tokens=0, service_tier="standard"):
-    """Computes estimated cost in USD for a query attempt based on model pricing, cached prompt tokens, and service tier."""
+# Anthropic (Claude) models: only the Opus and Fable lines are supported.
+# Prices are USD per 1,000,000 tokens (input, cache read, output). Cache writes
+# (5-minute TTL, used here) bill at 1.25x the input rate. Fast mode bills at 2x.
+#   default_effort: effort sent when --reasoning-effort is not given (sent
+#                   explicitly so it is logged).
+#   thinking:       "always"   -> thinking cannot be disabled (effort only)
+#                   "optional" -> adaptive by default; {"type": "disabled"} accepted
+#                   "explicit" -> must send {"type": "adaptive"} to think at all
+#   fast:           speed="fast" accepted without a beta header
+#   fallbacks:      server-side refusal fallbacks (fallbacks="default") supported
+ANTHROPIC_CACHE_WRITE_MULT = 1.25
+ANTHROPIC_FAST_MULT = 2.0
+ANTHROPIC_MODEL_SPECS = {
+    "claude-fable-5-2": dict(price=(8.00, 0.20, 40.00), default_effort="low",
+                             thinking="always", xhigh=True, fast=True, fallbacks=True, task_budget=True),
+    "claude-fable-5-1": dict(price=(10.00, 0.25, 50.00), default_effort="low",
+                             thinking="always", xhigh=True, fast=False, fallbacks=True, task_budget=True),
+    "claude-fable-5": dict(price=(10.00, 1.00, 50.00), default_effort="low",
+                           thinking="always", xhigh=True, fast=False, fallbacks=False, task_budget=True),
+    "claude-opus-5-5": dict(price=(4.00, 0.20, 20.00), default_effort="low",
+                            thinking="always", xhigh=True, fast=True, fallbacks=True, task_budget=True),
+    "claude-opus-5": dict(price=(5.00, 0.50, 25.00), default_effort="low",
+                          thinking="optional", xhigh=True, fast=False, fallbacks=True, task_budget=True),
+    "claude-opus-4-8": dict(price=(5.00, 0.50, 25.00), default_effort="low",
+                            thinking="explicit", xhigh=True, fast=False, fallbacks=False, task_budget=True),
+    "claude-opus-4-7": dict(price=(5.00, 0.50, 25.00), default_effort="low",
+                            thinking="explicit", xhigh=True, fast=False, fallbacks=False, task_budget=True),
+    "claude-opus-4-6": dict(price=(5.00, 0.50, 25.00), default_effort="low",
+                            thinking="explicit", xhigh=False, fast=False, fallbacks=False, task_budget=False),
+}
+ANTHROPIC_DEFAULT_MODEL = "claude-opus-5-5"
+ANTHROPIC_FALLBACK_BETA = "server-side-fallback-2026-07-01"
+# Task budget (beta): an advisory token budget the model sees as a countdown and
+# paces itself against, unlike max_tokens (a hard cap the model is not told).
+# Set to this fraction of max_tokens; the API minimum is 20,000 tokens.
+ANTHROPIC_TASK_BUDGET_BETA = "task-budgets-2026-03-13"
+ANTHROPIC_TASK_BUDGET_FRACTION = 0.8
+ANTHROPIC_TASK_BUDGET_MIN = 20000
+
+
+def anthropic_task_budget(model, max_tokens):
+    """Returns (task budget total or None, reason when None)."""
+    if not ANTHROPIC_MODEL_SPECS[model].get("task_budget"):
+        return None, f"not supported on {model}"
+    total = int(ANTHROPIC_TASK_BUDGET_FRACTION * max_tokens)
+    if total < ANTHROPIC_TASK_BUDGET_MIN:
+        return None, (f"{ANTHROPIC_TASK_BUDGET_FRACTION:.0%} of max_tokens={max_tokens} is below the "
+                      f"API minimum of {ANTHROPIC_TASK_BUDGET_MIN:,}; use max_tokens >= "
+                      f"{int(ANTHROPIC_TASK_BUDGET_MIN / ANTHROPIC_TASK_BUDGET_FRACTION):,}")
+    return total, None
+
+
+def normalize_anthropic_model(model_str):
+    """Maps aliases ('opus', 'opus 5.5', 'fable-5.2', 'claude-fable-5-1') to an Anthropic model ID.
+
+    Raises ValueError for anything outside the Opus and Fable lines.
+    """
+    if not model_str or not model_str.strip():
+        return ANTHROPIC_DEFAULT_MODEL
+    cleaned = re.sub(r"[\s_.]+", "-", model_str.strip().lower())
+    if not cleaned.startswith("claude-"):
+        cleaned = "claude-" + cleaned
+    if cleaned == "claude-opus":
+        return ANTHROPIC_DEFAULT_MODEL
+    if cleaned == "claude-fable":
+        return "claude-fable-5-2"
+    if cleaned in ANTHROPIC_MODEL_SPECS:
+        return cleaned
+    raise ValueError(
+        f"Unsupported Anthropic model '{model_str}'. Supported (Opus and Fable lines only): "
+        + ", ".join(ANTHROPIC_MODEL_SPECS)
+    )
+
+
+def resolve_anthropic_api_key(api_key=None):
+    """Resolves the Anthropic API key from the argument, the environment, or .env files.
+
+    Returns None when no key is found; the SDK then falls back to its own
+    credential chain (ANTHROPIC_AUTH_TOKEN, `ant auth login` profiles).
+    """
+    if api_key and api_key.strip():
+        return api_key.strip()
+    load_env_file()
+    env_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+    return env_key or None
+
+
+def anthropic_reasoning_config(model, reasoning_effort=None, summarize=True):
+    """Returns (thinking, effort) request fields for an Anthropic model.
+
+    reasoning_effort=None uses the model's default. "none" disables thinking
+    where the model allows it; Fable and Opus 5.5 always think, so "none"
+    becomes "low" there. "xhigh" becomes "high" on Opus 4.6.
+    """
+    spec = ANTHROPIC_MODEL_SPECS[model]
+    effort = (reasoning_effort or spec["default_effort"]).lower()
+    if effort == "none":
+        if spec["thinking"] == "always":
+            print(f"[Anthropic Warning] {model} cannot disable thinking; using reasoning effort 'low' instead of 'none'.")
+            effort = "low"
+        elif model == "claude-opus-4-6":
+            return None, None  # Omitting thinking runs without it on Opus 4.6.
+        else:
+            return {"type": "disabled"}, None
+    if effort == "xhigh" and not spec["xhigh"]:
+        print(f"[Anthropic Warning] {model} does not support 'xhigh' effort; using 'high'.")
+        effort = "high"
+    thinking = {"type": "adaptive"}
+    # Summaries are the default display on Opus 4.6; later models omit thinking
+    # text unless asked for it.
+    if summarize and model != "claude-opus-4-6":
+        thinking["display"] = "summarized"
+    return thinking, effort
+
+
+def _anthropic_usage_breakdown(usage, requested_model):
+    """Returns per-attempt usage rows (model, input, cache_read, cache_write, output).
+
+    With server-side fallbacks, usage.iterations is the billing source of truth
+    (one entry per model that ran); the top-level usage covers only the attempt
+    that produced the returned message.
+    """
+    rows = []
+    for it in (getattr(usage, "iterations", None) or []):
+        if getattr(it, "type", None) not in ("message", "fallback_message"):
+            continue
+        rows.append((
+            getattr(it, "model", None) or requested_model,
+            it.input_tokens or 0,
+            it.cache_read_input_tokens or 0,
+            it.cache_creation_input_tokens or 0,
+            it.output_tokens or 0,
+        ))
+    if not rows:
+        rows.append((
+            requested_model,
+            usage.input_tokens or 0,
+            usage.cache_read_input_tokens or 0,
+            usage.cache_creation_input_tokens or 0,
+            usage.output_tokens or 0,
+        ))
+    return rows
+
+
+def estimate_anthropic_cost(model, input_tokens, cache_read_tokens, cache_write_tokens,
+                            output_tokens, fast=False):
+    """Cost in USD of one Anthropic attempt. input_tokens excludes cache reads and writes."""
+    spec = ANTHROPIC_MODEL_SPECS.get(model)
+    if spec is None:
+        # A fallback may route to a model outside the table; price it at the
+        # requested model's rates rather than report it as free.
+        print(f"[Anthropic Warning] No pricing for '{model}'; estimating at {ANTHROPIC_DEFAULT_MODEL} rates.")
+        spec = ANTHROPIC_MODEL_SPECS[ANTHROPIC_DEFAULT_MODEL]
+    in_price, cache_read_price, out_price = spec["price"]
+    mult = ANTHROPIC_FAST_MULT if fast else 1.0
+    return mult * (
+        input_tokens * in_price
+        + cache_read_tokens * cache_read_price
+        + cache_write_tokens * in_price * ANTHROPIC_CACHE_WRITE_MULT
+        + output_tokens * out_price
+    ) / 1e6
+
+
+def estimate_prompt_cost(provider, model, prompt_tokens, completion_tokens, cached_tokens=0,
+                         service_tier="standard", cache_write_tokens=0):
+    """Computes estimated cost in USD for a query attempt based on model pricing, cached prompt tokens, and service tier.
+
+    For Anthropic, prompt_tokens is the total input (uncached + cache reads +
+    cache writes), cached_tokens the cache reads, cache_write_tokens the writes.
+    """
+    if provider and provider.lower() == "anthropic":
+        cached_tokens = max(0, min(cached_tokens, prompt_tokens))
+        cache_write_tokens = max(0, min(cache_write_tokens, prompt_tokens - cached_tokens))
+        uncached = prompt_tokens - cached_tokens - cache_write_tokens
+        return estimate_anthropic_cost(
+            model, uncached, cached_tokens, cache_write_tokens, completion_tokens,
+            fast=bool(service_tier and service_tier.lower() == "fast"),
+        )
     if not provider or provider.lower() != "openai":
         return 0.0
     model_normalized = normalize_model_name(model).lower().strip().replace(" ", "-")
@@ -1824,7 +2022,11 @@ class TokenLogger:
         success,
         cached_tokens=0,
         service_tier="standard",
+        cache_write_tokens=0,
+        cost_usd=None,
     ):
+        """Logs one attempt. cost_usd overrides the table estimate (Anthropic
+        fallbacks can bill several models in one attempt)."""
         with self._lock:
             self.query_count += 1
             self.session_prompt_tokens += prompt_tokens
@@ -1833,15 +2035,19 @@ class TokenLogger:
             self.session_reasoning_tokens += reasoning_tokens
             self.session_total_tokens += total_tokens
 
-            cost_usd = estimate_prompt_cost(
-                provider, model, prompt_tokens, completion_tokens,
-                cached_tokens=cached_tokens, service_tier=service_tier
-            )
+            if cost_usd is None:
+                cost_usd = estimate_prompt_cost(
+                    provider, model, prompt_tokens, completion_tokens,
+                    cached_tokens=cached_tokens, service_tier=service_tier,
+                    cache_write_tokens=cache_write_tokens,
+                )
             self.session_cost_usd += cost_usd
 
             tok_speed = f"{completion_tokens / wall_time_sec:.1f} tok/s" if wall_time_sec > 0 and completion_tokens > 0 else "N/A"
             reason_info = f" (Reasoning: {reasoning_tokens:,})" if reasoning_tokens > 0 else ""
             cached_info = f" (Cached: {cached_tokens:,}, Uncached: {max(0, prompt_tokens - cached_tokens):,})" if cached_tokens > 0 else ""
+            if cache_write_tokens > 0:
+                cached_info += f" (Cache writes: {cache_write_tokens:,})"
             tier_info = f" | Tier: {service_tier}" if service_tier else ""
             cost_str = f"${cost_usd:.5f}" if cost_usd > 0 else "Free / Local"
             session_cost_str = f" (${self.session_cost_usd:.4f} total)" if self.session_cost_usd > 0 else ""
@@ -1882,6 +2088,11 @@ def extract_reasoning_trace(resp_data):
         if isinstance(text, str) and text.strip() and text.strip() not in texts:
             texts.append(text.strip())
 
+    if resp_data.get("type") == "message" and isinstance(resp_data.get("content"), list):
+        # Anthropic Messages API: summarized thinking blocks.
+        for block in resp_data["content"]:
+            if isinstance(block, dict) and block.get("type") == "thinking":
+                add(block.get("thinking"))
     for item in resp_data.get("output", []) or []:
         if isinstance(item, dict) and item.get("type") == "reasoning":
             for part in (item.get("summary", []) or []) + (item.get("content", []) or []):
@@ -1921,6 +2132,8 @@ class ReasoningTraceLogger:
             stream.write(f"Response ID: {resp_data.get('id', 'N/A')}\n\n")
             if provider == "openai":
                 stream.write("Reasoning summary (OpenAI does not expose raw internal reasoning):\n")
+            elif provider == "anthropic":
+                stream.write("Reasoning summary (Anthropic returns summarized thinking, not the raw chain of thought):\n")
             else:
                 stream.write("Reasoning (provider-exposed text):\n")
             stream.write((trace or "[No reasoning text or summary returned by the provider.]") + "\n\n")
@@ -1931,6 +2144,12 @@ def extract_response_content(resp_data):
     """Extracts text content from either OpenAI Responses API or Chat Completions API response."""
     if not resp_data or not isinstance(resp_data, dict):
         return ""
+    # 0. Anthropic Messages API: content is a list of typed blocks
+    if resp_data.get("type") == "message" and isinstance(resp_data.get("content"), list):
+        return "".join(
+            b.get("text", "") for b in resp_data["content"]
+            if isinstance(b, dict) and b.get("type") == "text"
+        ).strip()
     # 1. Responses API output array (items with type == 'message')
     output_items = resp_data.get("output", [])
     if isinstance(output_items, list):
@@ -2046,6 +2265,8 @@ def query_openai_with_reprompt(
 ):
     """Queries OpenAI Responses API (with reasoning persistence via previous_response_id and all_turns context),
     falling back to Chat Completions API if the endpoint does not support /responses."""
+    # Freeze geometry transforms once for every response and retry in this call.
+    object_poses = copy.deepcopy(object_poses)
     base = api_base.rstrip('/')
     if base.endswith("/chat/completions"):
         base = base[:-17].rstrip('/')
@@ -2461,6 +2682,419 @@ def query_openai_with_reprompt(
     return None
 
 
+def _responses_content_to_anthropic(content):
+    """Converts Responses API multimodal content (input_text / input_image parts) to Anthropic blocks.
+
+    Plain strings are returned unchanged.
+    """
+    if not isinstance(content, list):
+        return content
+    converted = []
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+        part_type = part.get("type")
+        if part_type == "input_text":
+            converted.append({"type": "text", "text": part.get("text", "")})
+        elif part_type == "input_image":
+            url = part.get("image_url") or ""
+            match = re.match(r"data:(image/[\w.+-]+);base64,(.*)", url, flags=re.DOTALL)
+            if match:
+                converted.append({"type": "image", "source": {
+                    "type": "base64", "media_type": match.group(1), "data": match.group(2)}})
+            elif url:
+                converted.append({"type": "image", "source": {"type": "url", "url": url}})
+        else:
+            converted.append(part)
+    return converted
+
+
+def _anthropic_request_messages(turn_messages):
+    """Splits the shared history layout ([system, user, assistant, ...]) into (system, messages)."""
+    system = None
+    messages = []
+    for m in turn_messages:
+        if m["role"] in ("system", "developer") and system is None and not messages:
+            system = m["content"]
+            continue
+        messages.append({"role": m["role"], "content": _responses_content_to_anthropic(m["content"])})
+    return system, messages
+
+
+def query_anthropic_with_reprompt(
+    client,
+    model,
+    system_context,
+    user_prompt,
+    conversation_history=None,
+    service_tier="standard",
+    num_objects=2,
+    max_reprompts=2,
+    max_tokens=10000,
+    reasoning_effort=None,
+    fallbacks="default",
+    event_idx=1,
+    token_logger=None,
+    workspace_limits=None,
+    robot_radius_limits=None,
+    z_height=0.002,
+    include_obj=True,
+    object_poses=None,
+    object_meshes=None,
+    env_meshes=None,
+    min_sample_clearance=0.03,
+    prompt_type="anything",
+    state_from_images_only=False,
+    response_parser=None,
+    response_format=None,
+    reasoning_trace_logger=None,
+):
+    """Queries the Anthropic Messages API (Opus / Fable), retaining multi-turn context and reprompting if needed.
+
+    The API is stateless, so the whole history is resent each turn. Assistant
+    turns are stored as full content blocks (thinking blocks included) so the
+    model keeps its reasoning across turns, and automatic prompt caching makes
+    the resent prefix (system context with mesh geometry + earlier turns) bill
+    at cache-read rates.
+    """
+    if anthropic is None:
+        raise RuntimeError("The 'anthropic' package is required for --provider anthropic (pip install anthropic).")
+    object_poses = copy.deepcopy(object_poses)
+    model = normalize_anthropic_model(model)
+    spec = ANTHROPIC_MODEL_SPECS[model]
+    thinking, effort = anthropic_reasoning_config(
+        model, reasoning_effort, summarize=reasoning_trace_logger is not None
+    )
+    effort_label = effort or "none"
+
+    use_fast = bool(service_tier and str(service_tier).lower() == "fast")
+    if use_fast and not spec["fast"]:
+        print(f"[Anthropic Warning] Fast mode is not available for {model}; using standard speed.")
+        use_fast = False
+    use_fallbacks = bool(fallbacks and fallbacks != "none" and spec["fallbacks"])
+
+    if max_tokens is None or max_tokens <= 0:
+        max_tokens = 64000
+    task_budget, task_budget_skip = anthropic_task_budget(model, max_tokens)
+    if task_budget_skip:
+        print(f"[Anthropic] No task budget: {task_budget_skip}.")
+
+    t_query_total = time.time()
+    last_reprompt_feedback = ""
+    call_total_tokens = 0
+    call_prompt_tokens = 0
+    call_completion_tokens = 0
+    assistant_blocks = None
+    content = ""
+
+    turn_messages = list(conversation_history) if conversation_history else []
+    if len(turn_messages) == 0:
+        turn_messages.append({"role": "system", "content": system_context})
+    retry_without_state_feedback = False
+
+    for attempt in range(max_reprompts + 1):
+        is_state_private_retry = retry_without_state_feedback
+        retry_without_state_feedback = False
+        if attempt == 0:
+            turn_messages.append({"role": "user", "content": user_prompt})
+        elif not is_state_private_retry:
+            turn_messages.append({"role": "assistant", "content": assistant_blocks})
+            turn_messages.append({"role": "user", "content": last_reprompt_feedback})
+        # A state-private retry resends the history unchanged: the rejected
+        # response was never appended.
+
+        system, messages = _anthropic_request_messages(turn_messages)
+        request = dict(
+            model=model,
+            max_tokens=max_tokens,
+            messages=messages,
+            # Caches the last cacheable block; each turn reads the previous
+            # turn's prefix from cache.
+            cache_control={"type": "ephemeral"},
+        )
+        if system:
+            request["system"] = system
+        if thinking is not None:
+            request["thinking"] = thinking
+        output_config = {}
+        if effort is not None:
+            output_config["effort"] = effort
+        if task_budget is not None:
+            output_config["task_budget"] = {"type": "tokens", "total": task_budget}
+        if output_config:
+            request["output_config"] = output_config
+        if use_fast:
+            request["speed"] = "fast"
+        betas = []
+        if use_fallbacks:
+            betas.append(ANTHROPIC_FALLBACK_BETA)
+            request["fallbacks"] = fallbacks
+        if task_budget is not None:
+            betas.append(ANTHROPIC_TASK_BUDGET_BETA)
+
+        fb_info = ", fallbacks=default" if use_fallbacks else ""
+        fast_info = ", speed=fast" if use_fast else ""
+        tb_info = f", task_budget={task_budget}" if task_budget is not None else ""
+        print(f"\n[Anthropic] Sending request to {model} (attempt {attempt + 1}/{max_reprompts + 1}, "
+              f"effort={effort_label}{fast_info}{fb_info}{tb_info}, context={len(turn_messages)} msgs, "
+              f"obj_geom={'yes' if include_obj else 'retained'}, max_tokens={max_tokens})...")
+        t0 = time.time()
+        try:
+            if betas:
+                stream_ctx = client.beta.messages.stream(betas=betas, **request)
+            else:
+                stream_ctx = client.messages.stream(**request)
+            with stream_ctx as stream:
+                message = stream.get_final_message()
+        except anthropic.APITimeoutError as e:
+            print(f"[Anthropic Error] Request timed out after SDK retries: {e}")
+            return None
+        except anthropic.AuthenticationError as e:
+            print(f"[Anthropic Error] Invalid or unauthorized API key ({e.message}). Check ANTHROPIC_API_KEY.")
+            raise
+        except anthropic.APIStatusError as e:
+            print(f"[Anthropic Error] HTTP {e.status_code}: {e.message} (request id: {getattr(e, 'request_id', None)})")
+            raise
+        except anthropic.APIConnectionError as e:
+            print(f"[Anthropic Error] Could not connect to the Anthropic API: {e}")
+            raise
+        elapsed = time.time() - t0
+
+        resp_data = message.model_dump(mode="json", by_alias=True, exclude_none=True)
+        if reasoning_trace_logger is not None:
+            reasoning_trace_logger.log_response(resp_data, "anthropic", model, event_idx, attempt + 1)
+        content = "".join(b.text for b in message.content if b.type == "text").strip()
+        assistant_blocks = resp_data.get("content", [])
+
+        usage = message.usage
+        rows = _anthropic_usage_breakdown(usage, model)
+        fast_billed = getattr(usage, "speed", None) == "fast"
+        uncached_in = sum(r[1] for r in rows)
+        cache_read = sum(r[2] for r in rows)
+        cache_write = sum(r[3] for r in rows)
+        completion_tokens = sum(r[4] for r in rows)
+        prompt_tokens = uncached_in + cache_read + cache_write
+        total_tokens = prompt_tokens + completion_tokens
+        out_details = getattr(usage, "output_tokens_details", None)
+        reasoning_tokens = (getattr(out_details, "thinking_tokens", 0) or 0) if out_details else 0
+        cost_usd = sum(
+            estimate_anthropic_cost(m, i, cr, cw, o, fast=fast_billed) for m, i, cr, cw, o in rows
+        )
+        call_total_tokens += total_tokens
+        call_prompt_tokens += prompt_tokens
+        call_completion_tokens += completion_tokens
+
+        served_by = getattr(message, "model", model)
+        if served_by and served_by != model:
+            print(f"[Anthropic] {model} declined; response served by fallback model {served_by}.")
+
+        stop_reason = message.stop_reason
+        refused = stop_reason == "refusal"
+        truncated = stop_reason == "max_tokens"
+
+        parsed = None
+        limit_violation = None
+        clearance_violation = None
+        format_violation = None
+        sample_disp = None
+        if not refused:
+            try:
+                parsed = (response_parser or parse_llm_response)(
+                    content, num_objects=num_objects, prompt_type=prompt_type
+                )
+            except ValueError as error:
+                format_violation = str(error)
+        if parsed is None and not refused and "null" in content.lower():
+            print(f"[Anthropic Warning] Attempt {attempt + 1}: LLM output contains null. Finite numeric coordinates are required.")
+            format_violation = (
+                "Do NOT return null. You are provided with the complete geometry and bounds to select a valid, "
+                "collision-free candidate. Return finite numeric coordinates [x, y, z] for all fields."
+            )
+        if parsed is not None:
+            sample_xy = parsed["sample_xy"]
+            sample_z = parsed.get("sample_z")
+            if prompt_type in SPATIAL_PROMPT_TYPES:
+                if sample_z is None:
+                    print(
+                        f"[Anthropic Warning] Attempt {attempt + 1}: "
+                        f"{prompt_type} sample requires 3D coordinates "
+                        "[x, y, z], but only 2D was returned."
+                    )
+                    parsed = None
+                    format_violation = "Sample location must be 3D [x, y, z] including height z coordinate."
+                else:
+                    sample_xyz = [sample_xy[0], sample_xy[1], sample_z]
+            else:
+                sample_xyz = [sample_xy[0], sample_xy[1], sample_z if sample_z is not None else z_height]
+
+            if parsed is not None:
+                sample_xyz = parsed.get("samples_xyz", sample_xyz)
+                sample_disp = sample_xyz if sample_z is not None else sample_xy
+                is_valid_limits, limit_violation = validate_sample_limits(
+                    sample_xyz,
+                    workspace_limits=workspace_limits,
+                    robot_radius_limits=robot_radius_limits,
+                )
+                if not is_valid_limits:
+                    print(f"[Anthropic Warning] Attempt {attempt + 1}: Sample {sample_disp} violates workspace limits: {limit_violation}")
+                    parsed = None
+                elif object_meshes or env_meshes:
+                    is_valid_clearance, clearance_violation, min_d = validate_sample_clearance(
+                        sample_xyz,
+                        object_poses=object_poses,
+                        object_meshes=object_meshes,
+                        env_meshes=env_meshes,
+                        min_clearance=min_sample_clearance,
+                    )
+                    if not is_valid_clearance:
+                        print(f"[Anthropic Warning] Attempt {attempt + 1}: Sample {sample_disp} violates clearance: {clearance_violation}")
+                        parsed = None
+                    else:
+                        print(f"[Clearance] Sample {sample_disp} satisfies clearance (closest surface: {min_d:.4f}m >= {min_sample_clearance:.4f}m)")
+
+        success = parsed is not None
+        tier_label = "fast" if fast_billed else "standard"
+        if token_logger is not None:
+            token_logger.log_attempt(
+                event_idx=event_idx,
+                attempt=attempt + 1,
+                provider="anthropic",
+                model=model,
+                reasoning_effort=effort_label,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                reasoning_tokens=reasoning_tokens,
+                total_tokens=total_tokens,
+                wall_time_sec=elapsed,
+                success=success,
+                cached_tokens=cache_read,
+                service_tier=tier_label,
+                cache_write_tokens=cache_write,
+                cost_usd=cost_usd,
+            )
+        else:
+            tok_speed = f"{completion_tokens / elapsed:.1f} tok/s" if elapsed > 0 and completion_tokens > 0 else "N/A"
+            print(f"\n[Token Log] Attempt {attempt + 1} took {elapsed:.2f}s (wall-clock, {tier_label}):")
+            print(f"  - Prompt Tokens:       {prompt_tokens:,} (cache read: {cache_read:,}, cache write: {cache_write:,})")
+            print(f"  - Completion Tokens:   {completion_tokens:,} @ {tok_speed}")
+            print(f"  - Total Tokens:        {total_tokens:,} | Cost: ${cost_usd:.5f}")
+
+        print("--------------------------------------------------")
+        print("[Anthropic] Response Content:")
+        print("--------------------------------------------------")
+        print(content)
+        print("--------------------------------------------------")
+
+        if refused:
+            details = getattr(message, "stop_details", None)
+            category = getattr(details, "category", None) if details else None
+            print(f"[Anthropic Error] Request declined by safety classifiers (stop_reason=refusal, category={category}). "
+                  "Not reprompting; the same request would be declined again.")
+            return None
+
+        if parsed is not None:
+            t_total_prompt = time.time() - t_query_total
+            print(f"[Timing] Total prompt time: {t_total_prompt:.2f}s (verified valid output on attempt {attempt + 1})")
+            print("[Anthropic] Successfully verified output format, workspace limits, and object clearance!")
+            turn_messages.append({"role": "assistant", "content": assistant_blocks})
+            parsed["updated_history"] = turn_messages
+            parsed["response_id"] = None  # Stateless API: context lives in updated_history.
+            parsed["context_tokens"] = total_tokens
+            parsed["call_total_tokens"] = call_total_tokens
+            parsed["call_prompt_tokens"] = call_prompt_tokens
+            parsed["call_completion_tokens"] = call_completion_tokens
+            parsed["active_prompt_tokens"] = prompt_tokens
+            parsed["token_usage"] = {
+                "prompt_tokens": prompt_tokens,
+                "cached_tokens": cache_read,
+                "cache_write_tokens": cache_write,
+                "completion_tokens": completion_tokens,
+                "reasoning_tokens": reasoning_tokens,
+                "total_tokens": total_tokens,
+                "call_total_tokens": call_total_tokens,
+                "service_tier": tier_label,
+                "wall_time_sec": elapsed,
+                "cost_usd": cost_usd,
+            }
+            return parsed
+
+        if truncated:
+            print(f"[Anthropic Error] Response hit max_tokens={max_tokens} before a parseable answer "
+                  "(thinking counts toward max_tokens). Raise --max-tokens or lower --reasoning-effort.")
+            return None
+
+        if attempt < max_reprompts:
+            if clearance_violation and state_from_images_only:
+                print("[Anthropic] Rejecting sample locally and resampling without state-derived feedback.")
+                retry_without_state_feedback = True
+                continue
+            sample_fmt = "[x, y, z]" if prompt_type in SPATIAL_PROMPT_TYPES else "[x, y]"
+            disp = sample_disp if sample_disp else "sample"
+            if prompt_type == "jacktoy":
+                format_template_str = (
+                    "sample location: [x, y, z]\n"
+                    "jack goal orientation: [w, x, y, z]\n"
+                    "jack goal position: [x, y, z]"
+                )
+                num_lines_str = "3 lines"
+            else:
+                lines = [f"sample location: {sample_fmt}"]
+                for i in range(num_objects):
+                    lines.append(f"object {i} goal orientation: [w{i}, x{i}, y{i}, z{i}]")
+                    lines.append(f"object {i} goal position: [x{i}, y{i}, z{i}]")
+                format_template_str = "\n".join(lines)
+                num_lines_str = f"{1 + 2 * num_objects} lines"
+            if response_format:
+                format_template_str = response_format
+                num_lines_str = "requested sample, subgoals, and trajectory JSON"
+
+            if clearance_violation:
+                print(f"[Anthropic] Rejecting attempt {attempt + 1} due to surface clearance violation. Reprompting with constraint reminder...")
+                last_reprompt_feedback = (
+                    f"[IMPORTANT CORRECTION]: Previous proposed sample location {disp} was REJECTED because it is too close to a surface:\n"
+                    f"  - {clearance_violation}\n"
+                    f"The end-effector sample MUST have at least {min_sample_clearance:.3g}m ({min_sample_clearance * 1000:.1f}mm) clearance away from ALL object and ramp surfaces, "
+                    f"measured from the center of the spherical end-effector.\n"
+                    f"Please choose a different sample location {sample_fmt} that maintains at least {min_sample_clearance:.3g}m clearance from every surface."
+                )
+            elif limit_violation:
+                print(f"[Anthropic] Rejecting attempt {attempt + 1} due to workspace limit violation. Reprompting with constraint reminder...")
+                last_reprompt_feedback = (
+                    f"[IMPORTANT CORRECTION]: Previous proposed sample location {disp} was REJECTED because it violated workspace limits:\n"
+                    f"  - {limit_violation}\n"
+                    f"Please choose a different sample location {sample_fmt} that strictly obeys all workspace and radius limits:\n"
+                    f"{format_limits_summary(workspace_limits, robot_radius_limits)}"
+                )
+            elif format_violation:
+                print(f"[Anthropic] Rejecting attempt {attempt + 1} due to format error: {format_violation}. Retrying with format correction...")
+                last_reprompt_feedback = (
+                    f"[IMPORTANT FORMAT REMINDER]: {format_violation}\n"
+                    f"Output ONLY the {num_lines_str} in the exact format required:\n"
+                    f"{format_template_str}\n"
+                    f"with no markdown, explanations, or commentary."
+                )
+            else:
+                print("[Anthropic] Output did not match required format. Retrying with format correction...")
+                last_reprompt_feedback = (
+                    f"[IMPORTANT FORMAT REMINDER]: Previous attempt failed to parse.\n"
+                    f"Output ONLY the {num_lines_str} in the exact format required:\n"
+                    f"{format_template_str}\n"
+                    f"with no markdown, explanations, or commentary."
+                )
+        else:
+            if clearance_violation:
+                print(f"[Anthropic Error] Exceeded max reprompts ({max_reprompts}). Last attempt rejected due to object clearance: {clearance_violation}")
+            elif limit_violation:
+                print(f"[Anthropic Error] Exceeded max reprompts ({max_reprompts}). Last attempt rejected due to workspace limits: {limit_violation}")
+            elif format_violation:
+                print(f"[Anthropic Error] Exceeded max reprompts ({max_reprompts}). Last attempt rejected due to format error: {format_violation}")
+            else:
+                print(f"[Anthropic Error] Exceeded max reprompts ({max_reprompts}). Output did not match required format.")
+            return None
+
+    return None
+
+
 def query_ollama_with_reprompt(
     ollama_url,
     model,
@@ -2489,6 +3123,7 @@ def query_ollama_with_reprompt(
     reasoning_trace_logger=None,
 ):
     """Queries Ollama chat API, retaining multi-turn context and reprompting if needed."""
+    object_poses = copy.deepcopy(object_poses)
     endpoint = f"{ollama_url.rstrip('/')}/api/chat"
 
     t_query_total = time.time()
@@ -2883,6 +3518,12 @@ class LLMQueryController:
     """Monitors LCM traffic and triggers Ollama queries upon repositioning."""
 
     num_end_effectors = 1
+    # Experiment-termination defaults (set per instance in __init__).
+    max_repositions = 0
+    completed_repositions = 0
+    experiment_stop_reason = None
+    stop_tolerance = None
+    _final_goal_poses = None
     reasoning_trace_filename = "query_LLM_reasoning_trace.txt"
 
     def __init__(self, args):
@@ -2898,7 +3539,8 @@ class LLMQueryController:
         if not op.exists(params_dir):
             raise FileNotFoundError(f"Parameters directory not found: {params_dir}")
         self.reasoning_trace_logger = ReasoningTraceLogger(
-            op.join(demo_dir, self.reasoning_trace_filename)
+            getattr(args, "reasoning_trace_file", None)
+            or op.join(demo_dir, self.reasoning_trace_filename)
         )
         print(f"[Config] Reasoning trace reset: {self.reasoning_trace_logger.filename}")
 
@@ -2915,6 +3557,10 @@ class LLMQueryController:
         self.final_target_channel = args.final_target_channel or channels_cfg.get("c3_final_target_state_channel", "C3_FINAL_TARGET")
         self.sample_channel = args.sample_channel or channels_cfg.get("LLM_sample", "LLM_SAMPLE")
         self.subgoal_channel = args.subgoal_channel or channels_cfg.get("LLM_subgoal", "LLM_SUBGOAL")
+        # Per-query timing for log analysis (examples/sampling_c3/extract_llm_metrics.py).
+        # Not a C++ channel-schema key, so it is not read from the YAML.
+        self.query_timing_channel = getattr(args, "query_timing_channel", None) or "LLM_QUERY_TIMING"
+        self.object_state_channels = list(channels_cfg.get("object_state_channels") or [])
 
         # 2. Locate sampling parameters.  z_height is only a planar-anything
         # fallback, never an override for an LLM-selected 3D sample height.
@@ -3122,17 +3768,48 @@ class LLMQueryController:
         self.active_context_tokens = 0
         self.context_limit_tokens = getattr(args, "context_limit_tokens", 260000)
         self.service_tier = getattr(args, "service_tier", "standard")
-        print(f"[Config] Context limit: {self.context_limit_tokens:,} tokens | Service tier: {self.service_tier}")
+        print(f"[Config] Context limit: {self.context_limit_tokens:,} tokens "
+              f"(not applied to Anthropic models) | Service tier: {self.service_tier}")
 
         # 6. LLM Provider & Model Setup
         self.provider = getattr(args, "provider", "openai").lower()
-        self.reasoning_effort = getattr(args, "reasoning_effort", "low")
-        if self.provider == "openai":
+        # None means "provider/model default": low for every provider and model.
+        requested_effort = getattr(args, "reasoning_effort", None)
+        self.reasoning_effort = requested_effort or "low"
+        if self.provider == "anthropic":
+            if anthropic is None:
+                raise SystemExit("[Error] --provider anthropic requires the 'anthropic' package: pip install anthropic")
+            try:
+                self.model = normalize_anthropic_model(args.model)
+            except ValueError as e:
+                raise SystemExit(f"[Error] {e}")
+            self.reasoning_effort = (
+                requested_effort or ANTHROPIC_MODEL_SPECS[self.model]["default_effort"]
+            )
+            self.api_key = resolve_anthropic_api_key(getattr(args, "anthropic_api_key", None))
+            self.api_base = None
+            self.anthropic_fallbacks = getattr(args, "anthropic_fallbacks", "default")
+            client_kwargs = {"timeout": getattr(args, "request_timeout", 600.0)}
+            if self.api_key:
+                client_kwargs["api_key"] = self.api_key
+            self.anthropic_client = anthropic.Anthropic(**client_kwargs)
+            spec = ANTHROPIC_MODEL_SPECS[self.model]
+            fb = self.anthropic_fallbacks if spec["fallbacks"] else "n/a for this model"
+            print(f"[Config] LLM Provider: Anthropic (model: {self.model}, reasoning_effort: {self.reasoning_effort}"
+                  f"{' (model default)' if not requested_effort else ''}, service_tier: {self.service_tier}, "
+                  f"refusal fallbacks: {fb})")
+            if self.api_key:
+                masked = self.api_key[:10] + "..." + self.api_key[-4:] if len(self.api_key) > 16 else "***"
+                print(f"[Config] Anthropic API Key: {masked}")
+            else:
+                print("[WARNING] No ANTHROPIC_API_KEY found in the environment or .env; "
+                      "relying on the SDK's credential chain (e.g. `ant auth login`).")
+        elif self.provider == "openai":
             self.api_key = resolve_openai_api_key(
                 getattr(args, "api_key", None), getattr(args, "api_key_file", None)
             )
             self.api_base = getattr(args, "api_base", "https://api.openai.com/v1")
-            raw_model = args.model if args.model else "gpt-6.1-sol"
+            raw_model = args.model if args.model else "gpt-6.2-sol"
             self.model = normalize_model_name(raw_model)
             print(f"[Config] LLM Provider: OpenAI (model: {self.model}, service_tier: {self.service_tier}, reasoning_effort: {self.reasoning_effort}, API base: {self.api_base})")
             if self.api_key:
@@ -3178,6 +3855,119 @@ class LLMQueryController:
         self._reposition_trigger_event = threading.Event()
         self.handled_repositioning = False
         self.prev_is_c3 = None
+
+        # Experiment termination: no further queries once the object first
+        # reaches the stop tolerance of the final goal, or once
+        # max_repositions repositions have completed (the controller entered
+        # C3 mode / PD playback; failed or timed-out queries do not count).
+        self.max_repositions = getattr(args, "max_repositions", None)
+        if self.max_repositions is None:
+            self.max_repositions = self.default_max_repositions()
+        self.completed_repositions = 0
+        self.experiment_stop_reason = None
+        self._final_goal_poses = None
+        self._latest_object_poses = {}
+        self.stop_tolerance = self.default_stop_tolerance()
+        pos_tol = getattr(args, "stop_position_tolerance", None)
+        rot_tol = getattr(args, "stop_orientation_tolerance", None)
+        if pos_tol is not None or rot_tol is not None:
+            base_tol = self.stop_tolerance or {"position": float("inf"), "orientation": float("inf")}
+            self.stop_tolerance = {
+                "position": base_tol["position"] if pos_tol is None else pos_tol,
+                "orientation": base_tol["orientation"] if rot_tol is None else rot_tol,
+            }
+            if self.stop_tolerance["position"] < 0 or self.stop_tolerance["orientation"] < 0:
+                self.stop_tolerance = None
+        if self.stop_tolerance:
+            print(f"[Config] Stop querying once every object is within "
+                  f"{self.stop_tolerance['position']:.4f} m / {self.stop_tolerance['orientation']:.3f} rad "
+                  f"of its final goal (object channels: {self.object_state_channels})")
+        print(f"[Config] Reposition limit: "
+              f"{self.max_repositions if self.max_repositions else 'unlimited'}")
+
+    def default_max_repositions(self):
+        """Completed repositions after which the experiment ends (0: no limit)."""
+        return 15 if getattr(self, "demo_name", None) == "block_ramp" else 20
+
+    def default_stop_tolerance(self):
+        """Tight goal tolerance (3D position m, orientation rad) that ends an
+        experiment, or None. block_ramp: 2 cm / 0.1 rad."""
+        if getattr(self, "demo_name", None) == "block_ramp":
+            return {"position": 0.02, "orientation": 0.1}
+        return None
+
+    def reposition_budget_status(self, prompt):
+        """A line with the repositions used so far, appended to prompts that
+        state a reposition budget (a line starting with "Budget:")."""
+        if not getattr(self, "max_repositions", 0) or "\nBudget:" not in "\n" + prompt:
+            return ""
+        with self._lock:
+            used = self.completed_repositions
+        remaining = max(0, self.max_repositions - used)
+        return (f"\n\nRepositions used so far: {used} of {self.max_repositions} "
+                f"({remaining} remaining, including this proposal).")
+
+    def context_reset_due(self):
+        """Token-based context reset. Anthropic models keep their context: the
+        per-token cost does not grow as the window fills."""
+        if getattr(self, "provider", None) == "anthropic":
+            return False
+        return (self.context_token_count >= self.context_limit_tokens
+                or self.active_context_tokens >= self.context_limit_tokens)
+
+    def stop_experiment(self, reason, detail=""):
+        """Ends the experiment: no further LLM queries or new proposals."""
+        with self._lock:
+            if self.experiment_stop_reason is not None:
+                return
+            self.experiment_stop_reason = reason
+            self.handled_repositioning = True
+            self._reposition_trigger_event.clear()
+            completed = self.completed_repositions
+        print("\n" + "=" * 60)
+        print(f"[Experiment] STOPPED ({reason}): {detail}. No further LLM queries.")
+        print("=" * 60 + "\n")
+        self._publish_query_timing(
+            self.QUERY_TIMING_STOP,
+            stop_reason={"tolerance": 1, "reposition_limit": 2}.get(reason, 0),
+            completed_repositions=completed)
+
+    def _on_query_timing(self, channel, data):
+        msg = dairlib.lcmt_c3_state.decode(data)
+        values = dict(zip(msg.state_names, msg.state))
+        if int(round(values.get("phase", -1))) != self.QUERY_TIMING_STOP:
+            return
+        with self._lock:
+            if self.experiment_stop_reason is not None:
+                return  # includes this client's own record
+            self.experiment_stop_reason = "external"
+            self.handled_repositioning = True
+            self._reposition_trigger_event.clear()
+        self.broadcaster.stop()
+        print("\n[Experiment] STOPPED by an external stop record "
+              f"(reason code {values.get('stop_reason')}). No further LLM queries.\n")
+
+    def _on_object_state(self, channel, data):
+        if self.experiment_stop_reason is not None or not self.stop_tolerance:
+            return
+        msg = dairlib.lcmt_object_state.decode(data)
+        if len(msg.position) != 7:
+            return
+        with self._lock:
+            self._latest_object_poses[channel] = (np.asarray(msg.position[:4]), np.asarray(msg.position[4:7]))
+            goals = self._final_goal_poses
+            poses = [self._latest_object_poses.get(ch) for ch in self.object_state_channels]
+        if goals is None or any(p is None for p in poses) or len(goals) < len(poses):
+            return
+        worst_pos = worst_rot = 0.0
+        for (q, p), (q_goal, p_goal) in zip(poses, goals):
+            worst_pos = max(worst_pos, float(np.linalg.norm(p - p_goal)))
+            dot = abs(float(np.dot(q / np.linalg.norm(q), q_goal / np.linalg.norm(q_goal))))
+            worst_rot = max(worst_rot, 2.0 * float(np.arccos(min(1.0, dot))))
+        if worst_pos <= self.stop_tolerance["position"] and worst_rot <= self.stop_tolerance["orientation"]:
+            self.broadcaster.stop()
+            self.stop_experiment(
+                "tolerance", f"object within {worst_pos:.4f} m / {worst_rot:.3f} rad of the final goal")
 
     def load_sampling_z_height(self):
         """Loads z_height from sampling_params.yaml, defaulting to 0.002 if missing."""
@@ -3283,8 +4073,25 @@ class LLMQueryController:
     def _on_debug(self, channel, data):
         msg = dairlib.lcmt_sampling_c3_debug.decode(data)
         stop_broadcaster = False
+        reposition_limit_reached = False
         with self._lock:
             self.latest_debug_msg = msg
+            if self.experiment_stop_reason is not None:
+                self.prev_is_c3 = msg.is_c3_mode
+                return
+            # A reposition is complete when the controller enters C3 mode
+            # (PD: playback), i.e. every end effector reached its sample.
+            if msg.is_c3_mode and self.prev_is_c3 is not True:
+                self.completed_repositions += 1
+                print(f"[LCM] Reposition {self.completed_repositions} complete"
+                      + (f" (limit {self.max_repositions})" if self.max_repositions else ""))
+            timed_out = not msg.is_c3_mode and msg.mode_switch_reason == 6
+            new_timeout = timed_out and not getattr(self, "_reposition_timeout_active", False)
+            self._reposition_timeout_active = timed_out
+            if new_timeout:
+                print("[LCM] Reposition timed out; requesting a new LLM proposal.")
+                self.handled_repositioning = False
+                stop_broadcaster = True
             is_c3 = msg.is_c3_mode
             prev_c3 = self.prev_is_c3
             self.prev_is_c3 = is_c3
@@ -3298,14 +4105,18 @@ class LLMQueryController:
                     self._reposition_trigger_event.clear()
             else:
                 # Controller is in repositioning mode
-                # Stop broadcasting only when the controller goes from c3 mode -> repositioning mode
+                # Mode transitions and timeout episodes request a fresh proposal.
                 if prev_c3 is True:
                     print("\n" + "=" * 60)
                     print("[LCM] Controller transitioned from C3 mode -> REPOSITIONING MODE!")
                     print("=" * 60)
                     stop_broadcaster = True
 
-                if not self.handled_repositioning:
+                if (not self.handled_repositioning and self.max_repositions
+                        and self.completed_repositions >= self.max_repositions):
+                    reposition_limit_reached = True
+                    stop_broadcaster = True
+                elif not self.handled_repositioning:
                     if prev_c3 is not True:
                         print("\n" + "=" * 60)
                         print("[LCM] Controller ENTERED REPOSITIONING MODE!")
@@ -3316,8 +4127,11 @@ class LLMQueryController:
                         stop_broadcaster = True
 
         if stop_broadcaster and self.broadcaster.is_broadcasting:
-            print("[LCM] Stopping broadcaster upon transition from C3 mode -> repositioning mode.")
+            print("[LCM] Stopping broadcaster because a new repositioning proposal is required.")
             self.broadcaster.stop()
+        if reposition_limit_reached:
+            self.stop_experiment("reposition_limit",
+                                 f"{self.completed_repositions} repositions completed")
 
     def _on_actual(self, channel, data):
         msg = dairlib.lcmt_c3_state.decode(data)
@@ -3326,8 +4140,17 @@ class LLMQueryController:
 
     def _on_final_target(self, channel, data):
         msg = dairlib.lcmt_c3_state.decode(data)
+        goals = None
+        try:
+            parsed = self.parse_controller_state(msg.state)
+            goals = [(np.asarray(o["quaternion_wxyz"]), np.asarray(o["position_xyz"]))
+                     for o in parsed.get("objects", [])] or None
+        except Exception:
+            pass
         with self._lock:
             self.latest_final_target_msg = msg
+            if goals is not None:
+                self._final_goal_poses = goals
 
     def reset_context(self, reason=""):
         """Resets the conversation context window and token count."""
@@ -3348,6 +4171,33 @@ class LLMQueryController:
     def is_first_prompt_in_context(self):
         """Returns whether the next request starts a fresh context window."""
         return not self.conversation_history and self.last_response_id is None
+
+    def response_parser_for_request(self, actual_state):
+        """Adapters can bind geometry validation to this request's observation."""
+        return self.parse_response
+
+    # build_prompt writes object poses with 4 decimals ("{:.4f}").
+    PROMPT_POSE_DECIMALS = 4
+
+    def request_object_poses(self, actual_parsed):
+        """The object poses the sample clearance check uses for this request.
+
+        Samples are checked against the state given to the LLM, i.e. the
+        measurement embedded in the prompt (noisy, when pose noise is on) at
+        the precision it was printed, never the current object state: LCM
+        keeps receiving while the LLM answers (and across reprompts), and a
+        newer measurement would reject a sample the LLM could not have known
+        was too close. A deep copy, so later updates cannot reach it.
+        """
+        def printed(values):
+            return [float(f"{v:.{self.PROMPT_POSE_DECIMALS}f}") for v in values]
+
+        poses = copy.deepcopy((actual_parsed or {}).get("objects", []))
+        for pose in poses:
+            for key in ("position_xyz", "quaternion_wxyz"):
+                if key in pose:
+                    pose[key] = printed(pose[key])
+        return poses
 
     def build_system_context(self, include_obj=True):
         """Geometry for the first message, with an extension point for robots."""
@@ -3379,7 +4229,7 @@ class LLMQueryController:
             elif getattr(self, "prompt_type", None) == "block_ramp":
                 default_q_act = [1.0, 0.0, 0.0, 0.0]
                 default_p_act = [0.355, 0.20, 0.011]
-                default_q_goal = [0.0, 0.0, 0.0, 1.0]
+                default_q_goal = [1.0, 0.0, 0.0, 0.0]
                 default_p_goal = [0.48, -0.28, 0.1789]
             else:
                 default_q_act = [1.0, 0.0, 0.0, 0.0]
@@ -3523,7 +4373,55 @@ class LLMQueryController:
             prompt += "\n\n" + self.response_format
         return prompt
 
+    # Phases of LLM_QUERY_TIMING messages (lcmt_c3_state with named values;
+    # utime is the wall-clock publish time in microseconds).
+    # Phase 3 marks the end of the experiment (stop_reason 1: object within
+    # the stop tolerance, 2: reposition limit).
+    QUERY_TIMING_START, QUERY_TIMING_END, QUERY_TIMING_RESPONSE_SENT, QUERY_TIMING_STOP = 0, 1, 2, 3
+    # End records also carry the query's API cost and tokens (all attempts,
+    # including reprompts; TokenLogger's estimate).
+    QUERY_TIMING_FIELDS = ("query_index", "phase", "success", "api_query_s",
+                           "prompt_build_s", "event_total_s", "stop_reason",
+                           "completed_repositions", "cost_usd", "prompt_tokens",
+                           "completion_tokens", "total_tokens")
+
+    def _publish_query_timing(self, phase, utime=None, **values):
+        """Publishes one LLM_QUERY_TIMING record; never interrupts a query."""
+        try:
+            values = dict(values, query_index=getattr(self, "_query_timing_index", 0), phase=phase)
+            msg = dairlib.lcmt_c3_state()
+            msg.utime = int(time.time() * 1e6) if utime is None else int(utime)
+            msg.state_names = list(self.QUERY_TIMING_FIELDS)
+            msg.state = [float(values.get(name, float("nan"))) for name in msg.state_names]
+            msg.num_states = len(msg.state)
+            self.lc.publish(getattr(self, "query_timing_channel", "LLM_QUERY_TIMING"), msg.encode())
+        except Exception as e:  # timing is diagnostic only
+            print(f"[Warning] Could not publish query timing: {e}")
+
     def handle_repositioning_event(self):
+        """Runs one LLM query, bracketed by LLM_QUERY_TIMING start/end records."""
+        if self.experiment_stop_reason is not None:
+            print(f"[Query] Experiment stopped ({self.experiment_stop_reason}); not querying.")
+            return
+        self._query_timing_index = getattr(self, "_query_timing_index", 0) + 1
+        self._query_timing = {"success": 0}
+        t_start = time.time()
+        usage_fields = ("session_cost_usd", "session_prompt_tokens",
+                        "session_completion_tokens", "session_total_tokens")
+        token_logger = getattr(self, "token_logger", None)
+        usage0 = [getattr(token_logger, f, 0) for f in usage_fields]
+        self._publish_query_timing(self.QUERY_TIMING_START, utime=t_start * 1e6)
+        try:
+            return self._handle_repositioning_event()
+        finally:
+            t_end = time.time()
+            usage = [getattr(token_logger, f, 0) - u0 for f, u0 in zip(usage_fields, usage0)]
+            self._publish_query_timing(
+                self.QUERY_TIMING_END, utime=t_end * 1e6, event_total_s=t_end - t_start,
+                cost_usd=usage[0], prompt_tokens=usage[1], completion_tokens=usage[2],
+                total_tokens=usage[3], **self._query_timing)
+
+    def _handle_repositioning_event(self):
         """Executes the LLM querying and message broadcasting pipeline."""
         t_event_start = time.time()
 
@@ -3580,7 +4478,7 @@ class LLMQueryController:
         if hasattr(self, "token_logger") and self.token_logger:
             self.context_token_count = self.token_logger.session_total_tokens - self.context_start_session_tokens
 
-        if self.context_token_count >= self.context_limit_tokens or self.active_context_tokens >= self.context_limit_tokens:
+        if self.context_reset_due():
             self.reset_context(
                 f"Context accumulated {self.context_token_count:,} tokens (>= {self.context_limit_tokens:,} limit)"
             )
@@ -3598,18 +4496,60 @@ class LLMQueryController:
         t_prompt_build_start = time.time()
         context_str = self.build_system_context(include_obj=is_base)
         task_prompt = self.build_prompt(selected_template, actual_parsed, final_parsed)
+        task_prompt += self.reposition_budget_status(task_prompt)
+        # The provider's surface checks and any adapter's path checks must
+        # share the request observation (the state in this prompt), never a
+        # later LCM/simulation state.
+        response_parser = self.response_parser_for_request(actual_parsed)
+        request_object_poses = self.request_object_poses(actual_parsed)
         t_prompt_build = time.time() - t_prompt_build_start
+        self._query_timing["prompt_build_s"] = t_prompt_build
 
         # 4. Query LLM with reprompting and context retention
         t_query_start = time.time()
-        max_tokens = getattr(self.args, "max_tokens", 4096)
+        # The first prompt in a context (the base prompt) gets its own output
+        # limit; every later prompt in the context uses --max-tokens.
+        first_max_tokens = getattr(self.args, "first_max_tokens", None)
+        max_tokens = (first_max_tokens if is_base and first_max_tokens
+                      else getattr(self.args, "max_tokens", 4096))
+        print(f"[Context] Output token limit for this prompt: {max_tokens} "
+              f"({'first prompt in context' if is_base else 'later prompt in context'})")
         # Reload limits and clearance dynamically.  Only the planar anything
         # demo reads sampling z_height; 3D samples retain the LLM-provided z.
         self.workspace_limits, self.robot_radius_limits = self.load_c3_limits(prompt_text=selected_template)
         self.min_sample_clearance = self.load_sample_clearance(prompt_text=selected_template)
         if self.prompt_type in ("anything", "T_in_hole"):
             self.z_height = self.load_sampling_z_height()
-        if self.provider == "openai":
+        if self.provider == "anthropic":
+            parsed_llm = query_anthropic_with_reprompt(
+                client=self.anthropic_client,
+                model=self.model,
+                system_context=context_str,
+                user_prompt=task_prompt,
+                conversation_history=self.conversation_history,
+                service_tier=self.service_tier,
+                num_objects=self.num_objects,
+                max_reprompts=self.args.max_reprompts,
+                max_tokens=max_tokens,
+                reasoning_effort=self.reasoning_effort,
+                fallbacks=getattr(self, "anthropic_fallbacks", "default"),
+                event_idx=self.event_count,
+                token_logger=self.token_logger,
+                workspace_limits=self.workspace_limits,
+                robot_radius_limits=self.robot_radius_limits,
+                z_height=self.z_height,
+                include_obj=is_base,
+                object_poses=request_object_poses,
+                object_meshes=self.object_meshes,
+                env_meshes=getattr(self, "env_meshes", None),
+                min_sample_clearance=self.min_sample_clearance,
+                prompt_type=self.prompt_type,
+                state_from_images_only=getattr(self, "state_from_images_only", False),
+                response_parser=response_parser,
+                response_format=getattr(self, "response_format", None),
+                reasoning_trace_logger=getattr(self, "reasoning_trace_logger", None),
+            )
+        elif self.provider == "openai":
             if not self.api_key:
                 self.api_key = resolve_openai_api_key(
                     getattr(self.args, "api_key", None), getattr(self.args, "api_key_file", None)
@@ -3638,13 +4578,13 @@ class LLMQueryController:
                 robot_radius_limits=self.robot_radius_limits,
                 z_height=self.z_height,
                 include_obj=is_base,
-                object_poses=actual_parsed.get("objects", []),
+                object_poses=request_object_poses,
                 object_meshes=self.object_meshes,
                 env_meshes=getattr(self, "env_meshes", None),
                 min_sample_clearance=self.min_sample_clearance,
                 prompt_type=self.prompt_type,
                 state_from_images_only=getattr(self, "state_from_images_only", False),
-                response_parser=self.parse_response,
+                response_parser=response_parser,
                 response_format=getattr(self, "response_format", None),
                 request_timeout=getattr(self.args, "request_timeout", 600),
                 reasoning_trace_logger=getattr(self, "reasoning_trace_logger", None),
@@ -3667,17 +4607,18 @@ class LLMQueryController:
                 robot_radius_limits=self.robot_radius_limits,
                 z_height=self.z_height,
                 include_obj=is_base,
-                object_poses=actual_parsed.get("objects", []),
+                object_poses=request_object_poses,
                 object_meshes=self.object_meshes,
                 env_meshes=getattr(self, "env_meshes", None),
                 min_sample_clearance=self.min_sample_clearance,
                 prompt_type=self.prompt_type,
                 state_from_images_only=getattr(self, "state_from_images_only", False),
-                response_parser=self.parse_response,
+                response_parser=response_parser,
                 response_format=getattr(self, "response_format", None),
                 reasoning_trace_logger=getattr(self, "reasoning_trace_logger", None),
             )
         t_query = time.time() - t_query_start
+        self._query_timing["api_query_s"] = t_query
 
         if parsed_llm is None:
             print("[Error] Failed to obtain valid format from LLM.")
@@ -3705,7 +4646,7 @@ class LLMQueryController:
               f"accumulated in context: {self.context_token_count:,} tokens (limit: {self.context_limit_tokens:,})")
 
         # Check if context window has reached or exceeded token limit
-        if self.context_token_count >= self.context_limit_tokens or self.active_context_tokens >= self.context_limit_tokens:
+        if self.context_reset_due():
             self.reset_context(
                 f"Context accumulated {self.context_token_count:,} tokens (>= {self.context_limit_tokens:,} limit)"
             )
@@ -3745,6 +4686,12 @@ class LLMQueryController:
         print("=" * 50 + "\n")
 
         # 6. Start broadcasting messages
+        if self.experiment_stop_reason is not None:
+            print(f"[Query] Experiment stopped ({self.experiment_stop_reason}) during the query; "
+                  "discarding the response.")
+            return
+        self._query_timing["success"] = 1
+        self._publish_query_timing(self.QUERY_TIMING_RESPONSE_SENT, **self._query_timing)
         self.publish_llm_messages(parsed_llm, sample_msg, subgoal_msg)
 
         t_event_total = time.time() - t_event_start
@@ -3766,6 +4713,12 @@ class LLMQueryController:
         self.lc.subscribe(self.debug_channel, self._on_debug)
         self.lc.subscribe(self.actual_channel, self._on_actual)
         self.lc.subscribe(self.final_target_channel, self._on_final_target)
+        # Stop records from others (e.g. a benchmark runner) end querying too.
+        self.lc.subscribe(self.query_timing_channel, self._on_query_timing)
+        if self.stop_tolerance:
+            for channel in self.object_state_channels:
+                print(f"[LCM] Subscribing to object channel:    {channel} (stop tolerance)")
+                self.lc.subscribe(channel, self._on_object_state)
 
         # Worker thread for handling queries so LCM loop is never blocked
         def worker():
@@ -3801,7 +4754,7 @@ class LLMQueryController:
 
 def main(controller_cls=LLMQueryController, configure_parser=None):
     parser = argparse.ArgumentParser(
-        description="Query LLM (OpenAI API or Ollama) to guide LLM_c3_controller in repositioning mode."
+        description="Query LLM (OpenAI, Anthropic, or Ollama) to guide LLM_c3_controller in repositioning mode."
     )
     parser.add_argument("--num-end-effectors", type=int, default=1,
                         help="Number of ordered Cartesian XYZ end-effectors (default: 1)")
@@ -3810,9 +4763,23 @@ def main(controller_cls=LLMQueryController, configure_parser=None):
     parser.add_argument(
         "--provider",
         type=str,
-        choices=["openai", "ollama"],
-        default="openai",
-        help="LLM provider: 'openai' (default) or 'ollama'",
+        choices=["openai", "anthropic", "ollama"],
+        default="anthropic",
+        help="LLM provider: 'openai' (default), 'anthropic' (Claude Opus / Fable), or 'ollama'",
+    )
+    parser.add_argument(
+        "--anthropic-api-key",
+        type=str,
+        default=None,
+        help="Anthropic API key (default: ANTHROPIC_API_KEY from the environment or .env)",
+    )
+    parser.add_argument(
+        "--anthropic-fallbacks",
+        type=str,
+        choices=["default", "none"],
+        default="default",
+        help="Server-side refusal fallbacks for Claude Fable 5.2/5.1 and Opus 5.5/5: 'default' "
+             "(re-run a declined request on a fallback model, chosen by refusal category) or 'none'",
     )
     parser.add_argument(
         "--api-key", "--openai-api-key",
@@ -3836,14 +4803,16 @@ def main(controller_cls=LLMQueryController, configure_parser=None):
         "--model",
         type=str,
         default=None,
-        help="LLM model name (e.g. 'gpt-6.1-sol', 'gpt-6-sol', 'gpt-6-luna' for openai, 'deepseek-r1:32b' for ollama)",
+        help="LLM model name (e.g. 'gpt-6.1-sol', 'gpt-6-sol', 'gpt-6-luna' for openai; 'claude-opus-5-5' (default), "
+             "'claude-fable-5-2', or aliases 'opus', 'fable', 'opus-5', 'fable-5.1' for anthropic; 'deepseek-r1:32b' for ollama)",
     )
     parser.add_argument(
         "--reasoning-effort", "--reasoning_effort",
         type=str,
-        default="low",
+        default=None,
         choices=["none", "low", "medium", "high", "xhigh", "max"],
-        help="Reasoning effort for OpenAI reasoning models (default: low)",
+        help="Reasoning effort (default: low for every provider and model). Fable and Opus 5.5 "
+             "always think, so 'none' becomes 'low' there.",
     )
     parser.add_argument(
         "--demo-name", "--demo_name",
@@ -3913,7 +4882,8 @@ def main(controller_cls=LLMQueryController, configure_parser=None):
         type=str,
         default="default",
         choices=["fast", "priority", "standard", "auto", "default", "flex"],
-        help="OpenAI API service tier: 'standard' (default, standard pricing), 'fast' (low-latency 2x pricing), 'default', 'auto', 'flex', or 'priority'",
+        help="OpenAI API service tier: 'standard' (default, standard pricing), 'fast' (low-latency 2x pricing), 'default', 'auto', 'flex', or 'priority'. "
+             "For anthropic only 'fast' has an effect (fast mode at 2x pricing on Opus 5.5 and Fable 5.2).",
     )
     parser.add_argument(
         "--publish-rate",
@@ -3940,10 +4910,18 @@ def main(controller_cls=LLMQueryController, configure_parser=None):
         help="Maximum unique vertices of OBJ geometry to include in context to minimize tokens (default: 50)",
     )
     parser.add_argument(
+        "--first-max-tokens",
+        type=int,
+        default=20000,
+        help="Maximum output tokens, thinking included, for the first prompt in a context "
+             "(the base prompt) (default: 20000; use -1 for unlimited)",
+    )
+    parser.add_argument(
         "--max-tokens",
         type=int,
-        default=8192,
-        help="Maximum generation/completion tokens for LLM response, allowing ample room for reasoning (default: 4096; use -1 for unlimited)",
+        default=10000,
+        help="Maximum output tokens, thinking included, for every later prompt in the context "
+             "(default: 10000; use -1 for unlimited)",
     )
     parser.add_argument(
         "--max-reprompts",
@@ -3997,6 +4975,21 @@ def main(controller_cls=LLMQueryController, configure_parser=None):
     parser.add_argument("--final-target-channel", type=str, default=None, help="Override final target channel")
     parser.add_argument("--sample-channel", type=str, default=None, help="Override sample channel")
     parser.add_argument("--subgoal-channel", type=str, default=None, help="Override subgoal channel")
+    parser.add_argument("--query-timing-channel", type=str, default=None,
+                        help="Channel for per-query timing records (default: LLM_QUERY_TIMING)")
+    parser.add_argument("--reasoning-trace-file", type=str, default=None,
+                        help="Reasoning trace path (default: <demo dir>/<script's trace file name>); "
+                             "it is cleared on startup")
+    parser.add_argument("--max-repositions", type=int, default=None,
+                        help="End the experiment (no further queries) after this many completed "
+                             "repositions; failed or timed-out queries do not count (0: unlimited; "
+                             "default: 15 for block_ramp and trifinger jack, else 20)")
+    parser.add_argument("--stop-position-tolerance", type=float, default=None,
+                        help="End the experiment once every object is within this 3D position error (m) "
+                             "and the orientation tolerance of its final goal (default: per demo, e.g. "
+                             "block_ramp 0.02, trifinger jack 0.0133; negative disables)")
+    parser.add_argument("--stop-orientation-tolerance", type=float, default=None,
+                        help="Orientation part of the stop tolerance (rad; default: per demo, 0.1)")
 
     if configure_parser is not None:
         configure_parser(parser)

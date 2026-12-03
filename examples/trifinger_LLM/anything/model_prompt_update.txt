@@ -1,25 +1,93 @@
-Select the next intermediate pose per object and the next simultaneous three-fingertip sample set. Use the supplied URDF and the initial message's completion rule, clearances, workspace limits, two-phase reset and output contract. C3 starts from the returned centers, tracks the intermediate pose, applies its first control and replans. Its locally linearized contact model and approximately 0.09 s horizon can exploit nearby contacts but can stall when a useful contact or its payoff lies beyond prediction.
+Workspace convention: each finger has its own XY box centered on its reference initial fingertip position, extending 0.14 m independently in X and Y (a 0.28 m square). World Z remains [0.015, 0.121445855766] m. Supplied sample bounds already include the 0.003 m inward margin. Reposition paths bypass these boxes.
+Choose sample locations that leave at least 5 mm of clearance between each finger stalk and every object, measured between the closest points on their collision surfaces.
+
+TASK
+
+Select the next intermediate pose per configured object and simultaneous three-fingertip sample set for C3. Apply the initial message's completion rule, stable-target requirement, model conventions, closest-feature behavior, workspaces, clearances, reset rules, and output contract.
+
+The target is a tracking reference across repeated solves, not a claimed endpoint at a fixed time. Choose a sample-target pair that gives C3 a credible reason to start and continue a useful stage on a route to the labeled goal. Do not assume the previous target was reached.
 
 CURRENT INPUT
+
 Configured object count: {num_objects}
 Observed object poses: {object current poses}
 Final object poses: {object final poses}
 Per-finger workspaces: {trifinger workspaces}
+Execution history: {execution history}
 
-Use the previous command as a prediction to compare with the new observation. Use fingertip states, velocities, contact data, elapsed time and controller limits when supplied.
+Use accompanying measured fingertip/object states and velocities, reset status, contacts, costs, limits, elapsed execution time, solver diagnostics, and tracking/saturation data. Mark missing evidence as unknown. Use available commands and observations as history; do not assume private planning notes from previous calls persist.
 
-1. Reconstruct what actually changed. Compare the observed supporting features, labeled heading and position with both the previous observation and the intended milestone. Identify any useful change in contact access even if pose error barely changed. If the object is tilted, use its actual height and support rather than rounding it to a stable pose. Freeze each completed object at its observed pose.
+C3 starts at the returned centers, optimizes approximately 0.09 s with a locally linearized complementarity model, applies the first control, and replans. You choose targets and reset samples, not trajectories or contact schedules. The configured implementation attempts contact with its closest selected features. Nearby geometry, a feasible push, and repeated replanning do not by themselves establish a useful local incentive.
 
-2. Locate the first point at which the previous proposal may have failed: reaching the samples, closing the free gap, reaching the intended collision feature first, producing the intended object motion, or continuing after motion began. Use measured finger displacement, contacts or saturation when available. Object pose alone cannot distinguish these cases. If evidence is limited, retain the uncertainty and choose an adjustment that remains useful across plausible causes. Retain a productive incomplete milestone when justified. After a stall, repeat a proposal only if an observed change or a specific correction makes its initiation more credible.
+1. UPDATE THE OBSERVED ARRANGEMENT AND ATTEMPT HISTORY
 
-3. Re-evaluate two continuations from the observation: continuing direct progress and addressing the main obstacle differently. Compare the remaining labeled support changes, heading and translation, accessible contact sides, and all-finger resets needed to finish. For each proposed milestone, identify the next action it enables. If the same access problem will still block that action, revise the milestone. Do not inherit an assumed route from the previous command. Ensure that the subgoal is a STABLE configuration
+Compare the current state with the previous observation and intended milestone. Reconstruct changes in labeled orientation, ground support, XY position, height, motion, and accessible contact sides. Preserve actual tilt and velocity. Keep completed objects at their observed poses and undisturbed.
 
-4. Select the milestone and samples as one proposal. For each active finger trace the motion from its proposed sample to its first physical contact on the transformed object. Check the first collision feature encountered, travel required, available compressive direction and moment, and what the object can do while the other fingers are still acquiring contact. Could the 0.09 s local prediction favor that initiating motion for this particular subgoal? Use supplied limits and costs. If tipping is intended, check support-edge moment, gravity and sliding. If only a later contact would make the stage useful, revise the proposal. Choose the farthest milestone that remains actionable without another strategic decision or external reset. Account for the trifinger's entire collision geometry when choosing samples. Samples which lead to unintentional contact with the finger stalks should be avoided. Choose finger locations that are ROBUST to errors in either tracking, bad C3 solutions, or modeling errors. ACCOUNT for the fact that C3 will attempt to make contact with the closest face
+Distinguish productive progress, a useful unexpected arrangement, and no demonstrated progress. A small pose change can reflect meaningful access improvement only if the geometry or measurements support that claim. Reduced tracking error alone does not prove the intended support/access transition occurred.
 
-5. Validate the actual rounded numbers using the initial message's checks. In particular, check the 0.013 m center-to-surface clearance against every transformed object and apply the workspace sampling margin once. Recompute both reset legs from current fingertip observations when available, including waiting fingers and timing-independent separation in each phase. Check all nine workspace coordinates, intermediate support height, quaternion normalization, and access at the next handoff. Keep every finger feasible, including idle fingers.
+Associate relevant attempts with their starting labeled arrangement and access, target, samples, measured execution, and outcome. Detect revisits or alternating between similar arrangements with unchanged access. Use supplied observation precision/uncertainty when deciding whether something changed; do not invent thresholds.
+
+2. LOCATE THE EARLIEST SUPPORTED FAILURE
+
+Check the following distinctions using available evidence:
+- Reset did not reach the samples, disturbed the object, or produced different initial states than assumed.
+- C3 did not initiate acquisition, or acquisition consumed the available local horizon without visible benefit.
+- Physical contact differed from the modeled/intended feature, including a closest-feature switch or stalk contact.
+- Contact was established but supplied the wrong direction, insufficient useful moment, opposing forces, or an easier motion that reduced some cost while frustrating the stage.
+- Useful motion began but later lost leverage, contact access, workspace, or local incentive.
+- Solver/model predictions were not realized because of execution, modeling, or tracking discrepancies.
+
+Do not diagnose these from object pose alone. In particular, distinguish no finger motion from finger motion without useful object response. Use contact logs, controls, predicted states, solver diagnostics, and measured motion when available. A successful solver status is not evidence of useful execution, and a static object does not uniquely identify a solver failure.
+
+Tie any retry to a specific correction of the earliest plausible failure. For each proposed correction, determine what physical or optimization condition changes and why that change helps. Different coordinates, a closer quaternion, a larger error, or additional execution time are not corrections by themselves. More time is plausible for a slow productive stage; it does not by itself repair persistent horizon-induced inaction.
+
+Preserve a productive incomplete target if its contact mechanism and continuation remain valid. If execution evidence is ambiguous, choose a correction useful across plausible causes. Use an information-gathering proposal only if available subsequent measurements can distinguish its outcomes and it preserves a viable goal route; do not sacrifice a stage to an unobservable diagnosis.
+
+3. RECONNECT THE CURRENT STATE TO THE LABELED GOAL
+
+Compare continuing the productive route with a genuinely different way to resolve the obstruction. Reconstruct route state from retained commands and observations if no explicit route record is supplied. Work forward from the actual observation and backward from the labeled goal, checking the final transition as well as the first.
+
+Each route must connect physically meaningful arrangements through accessible contacts, feasible reactions, and workspace-compatible motion. Check that each transition enables the next. Verify ordered pose composition in a consistent frame; matching supporting features does not establish the correct labeled orientation. Do not assume any remaining translation or rotation can be corrected freely.
+
+Select a stable next milestone with an observable success condition and a concrete later action it enables. Check support geometry/height and stability without fingertip forces through withdrawal. Preserve observed tilt in the starting state; do not confuse that observation with permission to return an unstable target.
+
+Use history to downgrade failed sample-target/contact mechanisms under comparable conditions. Do not blacklist every action from a pose because one mechanism failed. Reject unchanged cycles and reversals of productive progress unless a newly identified obstruction or necessary prerequisite justifies them.
+
+4. REBUILD AND TEST THE SAMPLE-TARGET PAIR
+
+For each active finger, determine the nearest feature selected by the configured contact model, the first physical surface along plausible acquisition, the normal/compressive directions, and the useful lever arm. Check competing nearby features and whether plausible pose/tracking errors change the selected contact or its effect. Do not assume C3 will bypass the closest feature to reach a preferred one.
+
+Evaluate the full set: available combined forces/moments, ground reactions, earliest acquisition, and what happens while other contacts are absent. Do not assume designated support/idle fingers remain fixed or that C3 follows an imagined order. For tipping, check the actual support boundary, signed moment, gravity, and sliding with supplied bounds.
+
+Compute actual surface gaps with fingertip geometry, not the 0.013 m center-clearance requirement alone. Use supplied velocities, acceleration, speed/input limits, and prediction discretization to assess acquisition plus object response within approximately 0.09 s.
+
+Check whether an initiating action improves the INTERMEDIATE objective relative to natural no-action evolution and easier competing motions. Use supplied costs and penalties; the completion metric is not necessarily the controller cost. With unknown weights, avoid relying on a favorable unverified tradeoff. A contact acquired at the end of prediction, an eventual useful push, or a beneficial motion whose first control remains inactive does not establish initiation.
+
+Check representative later configurations under the SAME target for closest-feature changes, loss of leverage, opposing contacts, workspace limits, or another local stall. A successful first increment does not prove the full milestone is locally pursuable. Reject stages requiring a later strategic contact maneuver that the horizon and objective have no credible reason to discover.
+
+Prefer samples with useful contacts under plausible perturbations and room for corrective motion, while keeping acquisition short enough to matter. Check all articulated links/stalks when data permit. Do not equate large clearance, symmetric placement, or an arbitrary larger moment arm with robustness.
+
+If available, evaluate the actual configured C3 over multiple replans from the proposed samples and reset-consistent object state. Inspect first controls, predicted versus realized progress, constraints, contacts/features, and solver diagnostics. Keep unevaluated candidates explicitly qualitative in your assessment; do not invent evaluation results.
+
+5. SELECT AND VALIDATE
+
+Prioritize credible initiation, sustained local progress, and stable handoff. Then compare remaining execution effort, support changes, reversals, reacquisitions, and all-finger reset costs. Choose the farthest useful stable milestone that remains locally actionable without another reset or strategic decision. If no stable target passes, revise the route or samples rather than quietly substituting a transient target.
+
+Apply all initial-message checks to rounded outputs:
+- Normalized poses, completed objects unchanged, all three samples in fixed order.
+- All nine sample coordinates within the intersected bounds; sampling margin applied once.
+- At least 0.013 m center-to-surface clearance against every object AND physical fingertip clearance.
+- All three reset legs from current measured centers when available, including waiting fingers, separating departures, separation of at least 0.020 m in the staggered schedule, ground/object collisions, articulated feasibility, and any object motion during withdrawal.
+- Closest-feature identity or safe ambiguity, first physical contact, acquisition feasibility, and useful local objective effect after rounding.
+- Plausible later contact motions within execution/robot limits; no claimed guarantee for unknown future controls.
+- Correct stable support height, viability after all-finger withdrawal, and next-contact access along the goal route.
+
+Keep every finger feasible, including nominally idle fingers. Never invent measurements, limits, cost values, validated forces, or timing guarantees. Keep route analysis and diagnosis out of the required output.
 
 OUTPUT
-Return one intermediate pose per configured object, including completed objects at their current poses, and the samples for fingertip_1, fingertip_2, fingertip_3 in that order. Return exactly {response line count} lines matching the format below. Include no explanation or code fences.
-"""
+
+Return one intermediate pose per configured object, including completed objects at their current observed poses, and samples for fingertip_1, fingertip_2, fingertip_3 in that order. Return exactly {response line count} lines matching the format below. Include no explanation, extra fields, or code fences.
+
 {subgoal output format}
-"""
+
+Output length: your whole response, including your private reasoning, is limited to 10,000 tokens. Anything past that limit is cut off, and a cut-off response cannot be used. Keep your reasoning brief and leave room to write the complete required output.

@@ -7,11 +7,11 @@ group "simulations" {
 
 group "controllers" {
     cmd "wuji_osc" {
-        exec = "bazel-bin/examples/wuji/wuji_osc_controller --hand=right --yaw_mpc --grasp=shelf --force_tracking=false --torque_feedforward --controller_frequency=1000 --joint_kp=1000 --joint_kd=63 --joint_acceleration=200 --joint_limit_horizon=0.01";
+        exec = "bazel-bin/examples/wuji/wuji_osc_controller --hand=right --yaw_mpc --grasp=shelf --force_tracking=false --torque_feedforward --controller_frequency=1000 --joint_pd --joint_acceleration=200";
         host = "localhost";
     }
     cmd "wuji_shelf_c3" {
-        exec = "bazel-bin/examples/wuji/wuji_fingertip_c3_controller --hand=right --yaw_mpc --model=joint --joint_contacts=spheres --grasp=shelf --yaw_degrees=180 --c3_options_file=examples/wuji/parameters/shelf_joint_c3plus_options.yaml --lcs_palm=tiles --lookahead_angle=0.26 --position_feedback=1 --contact_gap=0.001 --plan_clock=measurement --initial_reposition=none --regrasp --regrasp_path=flat_curl --reposition_speed=2 --reposition_margin=0.005 --settle_yaw_degrees=5.73 --success_yaw_degrees=5.73 --stall_regress=3 --stall_window=6";
+        exec = "bazel-bin/examples/wuji/wuji_fingertip_c3_controller --hand=right --yaw_mpc --model=joint --joint_contacts=spheres --c3_joint_limits=false --grasp=shelf --yaw_degrees=180 --lcs_palm=tiles --lookahead_angle=0.26 --position_feedback=1 --contact_gap=0.001 --plan_clock=measurement --initial_reposition=none --regrasp --regrasp_path=flat_curl --reposition_speed=2 --reposition_margin=0.005 --settle_yaw_degrees=5.73 --success_yaw_degrees=5.73 --stall_regress=3 --stall_window=6";
         host = "localhost";
     }
 }

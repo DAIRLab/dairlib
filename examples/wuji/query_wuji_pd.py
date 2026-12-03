@@ -3,27 +3,32 @@
 import json
 import numpy as np
 
-from query_wuji import (ROOT, HandModel, JOINT_SAMPLE_FORMAT, WujiJointQueryMixin,
+from query_wuji import (ROOT, HandModel, JOINT_OUTPUT_LINES, WujiJointQueryMixin,
                        configure_parser as configure_wuji_parser,
-                       decode_joint_response, joint_vector,
-                       parse_joint_proposal, validate_joint_path)
+                       decode_joint_response, grasp_fallback_goals, joint_vector,
+                       parse_joint_proposal, self_penetration, validate_joint_path)
 import query_LLM_pd as pd
 from parameters import load_parameters
 
-JOINT_TRAJECTORY_FORMAT = JOINT_SAMPLE_FORMAT + (
-    ' Add "dt": 0.05 and "trajectory": exactly 100 records '
+# The trifinger_LLM PD contract in joint space: the trajectory JSON in one
+# code block, then the joint sample and cube goal lines.
+JOINT_TRAJECTORY_FORMAT = (
+    'Return one JSON code block with "dt": 0.05 and "trajectory": exactly 100 records '
     '{"t": ..., "position": [20 joint angles], "velocity": [20 joint velocities]}. '
     'Use radians and radians/second in joint_names order. t[k]=k*0.05; '
     'velocity[k]=(position[k+1]-position[k])/0.05, with twenty final zeros. '
-    'The first position equals joint sample. The last state at 4.95 seconds is held until 5.00 seconds.'
+    'The first position equals the joint sample. The last state at 4.95 seconds is held until 5.00 seconds. '
+    'The joint-space PD controller uses piecewise linear playback, not a cubic spline. '
+    'Then return exactly 3 lines:\n' + JOINT_OUTPUT_LINES
 )
-JOINT_SPLINE_FORMAT = JOINT_SAMPLE_FORMAT + (
-    ' Add "knot_dt": 0.25 and "knots": exactly 20 records '
+JOINT_SPLINE_FORMAT = (
+    'Return one JSON code block with "knot_dt": 0.25 and "knots": exactly 20 records '
     '{"t": ..., "position": [20 joint angles]} in radians, in joint_names order, without velocities. '
     't[k]=k*0.25; the final knot at 4.75 seconds is held until 5.00 seconds. The first position '
     'equals the joint sample. The controller interpolates the knots with a MuJoCo MPC-style cubic '
     'spline (zero velocity at the first and last knot, interior velocity '
-    '(position[k+1]-position[k-1])/0.5); the whole spline must respect the joint and velocity limits.'
+    '(position[k+1]-position[k-1])/0.5); the whole spline must respect the joint and velocity limits. '
+    'Then return exactly 3 lines:\n' + JOINT_OUTPUT_LINES
 )
 
 
@@ -35,14 +40,16 @@ def validate_joint_spline(data, sample, model):
     if not np.allclose(knots[0], sample, rtol=0, atol=1e-5):
         raise ValueError("First joint knot must match the joint sample within 1e-5 rad")
     _, positions, velocities = pd.spline_samples(knot_times, knots, dt=.01)
-    if np.any(positions < model.lower) or np.any(positions > model.upper):
+    if np.any(positions < model.lower-1e-9) or np.any(positions > model.upper+1e-9):
         raise ValueError("Joint spline violates URDF joint limits")
     cap = np.minimum(model.velocity_limits, load_parameters("osc_params_file")["joint_velocity"])
     if np.any(np.abs(velocities) > cap+1e-8):
         raise ValueError("Joint spline exceeds a hardware/configured joint velocity limit")
+    model.set_state(np.asarray(sample, dtype=float))
+    allowance = self_penetration(model)
     for start, end in zip(positions[:-1], positions[1:]):
         knots_between = max(2, int(np.ceil(np.max(np.abs(end-start))/.02))+1)
-        validate_joint_path(model, start, end, knots=knots_between)
+        validate_joint_path(model, start, end, knots=knots_between, self_allowance=allowance)
     return {"times": knot_times.tolist(), "joint_position": knots.tolist(),
             "joint_velocity": pd.spline_slopes(knot_times, knots).tolist(), "spline": True}
 
@@ -67,7 +74,7 @@ def validate_joint_trajectory(data, sample, model):
         raise ValueError("Trajectory t[k] must equal k*0.05 seconds")
     if not np.allclose(positions[0], sample, rtol=0, atol=1e-5):
         raise ValueError("First joint trajectory position must match the joint sample within 1e-5 rad")
-    if np.any(positions < model.lower) or np.any(positions > model.upper):
+    if np.any(positions < model.lower-1e-9) or np.any(positions > model.upper+1e-9):
         raise ValueError("Joint trajectory violates URDF joint limits")
     cap = np.minimum(model.velocity_limits, load_parameters("osc_params_file")["joint_velocity"])
     slopes = np.diff(positions, axis=0)/pd.TRAJECTORY_DT
@@ -77,9 +84,11 @@ def validate_joint_trajectory(data, sample, model):
         raise ValueError("Final joint trajectory velocity must be twenty zeros")
     if not np.allclose(velocities[:-1], slopes, rtol=1e-5, atol=1e-5):
         raise ValueError("Joint velocity[k] must equal (position[k+1]-position[k])/dt")
+    model.set_state(np.asarray(sample, dtype=float))
+    allowance = self_penetration(model)
     for start, end in zip(positions[:-1], positions[1:]):
         knots = max(2, int(np.ceil(np.max(np.abs(end-start))/.02))+1)
-        validate_joint_path(model, start, end, knots=knots)
+        validate_joint_path(model, start, end, knots=knots, self_allowance=allowance)
     return {"times": times.tolist(), "joint_position": positions.tolist(),
             "joint_velocity": velocities.tolist()}
 
@@ -120,12 +129,12 @@ class WujiPDQueryController(WujiJointQueryMixin, pd.LLMPDQueryController):
         self.response_format = JOINT_SPLINE_FORMAT if self.spline else JOINT_TRAJECTORY_FORMAT
         if self.num_end_effectors != 5:
             raise ValueError("Wuji requires all five fingers")
-        self.fallback_goals = {"positions": [self.hand_model.config["cube_position"]],
-                               "orientations": [[0, 0, 0, 1]]}
+        self.fallback_goals = grasp_fallback_goals(self.hand_model, getattr(args, "grasp", ""))
 
-    def parse_response(self, text, num_objects=None, prompt_type=None):
+    def parse_response(self, text, num_objects=None, prompt_type=None, *, request_state=None):
         parsed = parse_joint_proposal(text, self.hand_model,
-                                     getattr(self, "latest_actual_msg", None))
+                                     getattr(self, "latest_actual_msg", None),
+                                     request_state=request_state)
         if parsed is not None:
             data = decode_joint_response(text)
             self.check_trajectory_mode(data)
@@ -152,6 +161,7 @@ class WujiPDQueryController(WujiJointQueryMixin, pd.LLMPDQueryController):
             **path,
         }, indent=2, allow_nan=False)+"\n")
         self.previous_sample = parsed_llm["joint_sample"]
+        self.record_execution(parsed_llm)
         self.broadcaster.start_broadcasting(sample, subgoal, trajectory)
 
 
@@ -161,10 +171,10 @@ def configure_parser(parser):
     parser.set_defaults(prompt_base_file=str(ROOT/"model_prompt_pd_base.txt"),
                         prompt_update_file=str(ROOT/"model_prompt_pd_update.txt"),
                         trajectory_json_file=str(ROOT/"test/results/first_stage_trajectory.json"),
-                        max_tokens=32768)
+                        max_tokens=10000)
     for action in parser._actions:
         if action.dest == "max_tokens":
-            action.help = "Maximum response tokens (Wuji PD default: 32768 for 100 twenty-joint records)"
+            action.help = "Maximum response tokens (later prompts in a context; Wuji PD default: 10000)"
 
 
 if __name__ == "__main__":

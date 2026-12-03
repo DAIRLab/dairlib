@@ -1,5 +1,6 @@
 #include <gflags/gflags.h>
 #include <Eigen/SVD>
+#include <sstream>
 
 #include "examples/wuji/wuji_utils.h"
 #include "examples/wuji/wuji_reduced_model.h"
@@ -192,12 +193,8 @@ bool WujiControl::SetReference(const VectorXd& times, const MatrixXd& q,
   // Updated solve-time estimates can move the first scheduled knot backward.
   // Order packets by their measurement/publication timestamp instead.
   if (times_.size() && stamp < reference_time_) return false;
-  for (int column = 0; column < q.cols(); ++column)
-    if ((q.col(column).array() < model.lower.array() - .001).any() ||
-        (q.col(column).array() > model.upper.array() + .001).any()) {
-      ++rejected_plans_;
-      return false;
-    }
+  // Plans are hard-thresholded to the joint limits (joint-space C3 need not
+  // constrain them), never rejected for leaving them.
   times_ = times;
   positions_ = q;
   for (int column = 0; column < q.cols(); ++column)
@@ -318,6 +315,7 @@ VectorXd WujiControl::Compute(const VectorXd& q, const VectorXd& v,
   if (!initialized_ || changed_) {
     q_ref_ = q.cwiseMax(model.lower).cwiseMin(model.upper);
     v_ref_.setZero();
+    pd_reference_ = q;
     initialized_ = true;
     changed_ = false;
   }
@@ -371,6 +369,73 @@ VectorXd WujiControl::Compute(const VectorXd& q, const VectorXd& v,
       model.velocity_limits.cwiseMin(gains.joint_velocity);
   desired_velocity =
       desired_velocity.cwiseMax(-velocity_cap).cwiseMin(velocity_cap);
+  if (pd_kp_.size()) {
+    // Joint PD: no OSC QP. The plan's FOH (or the hold/reposition reference)
+    // is tracked directly; a load on one link loads only the joints it
+    // acts on.
+    const bool feedforward = torque_feedforward_ && track_plan && have_torque_plan_;
+    VectorXd base;
+    if (feedforward) {
+      base = Interpolate(torques_, time);
+      if (feedforward_limit_ > 0)
+        base = base.cwiseMax(-feedforward_limit_).cwiseMin(feedforward_limit_);
+    } else {
+      osc_plant_.SetPositions(plant_context_.get(), q);
+      base = -osc_plant_.CalcGravityGeneralizedForces(*plant_context_);
+    }
+    // Slew-limited reference (restarted at the measured posture), clamped
+    // position error.
+    if (pd_reference_.size() != 20) pd_reference_ = q;
+    VectorXd reference_velocity = desired_velocity;
+    if (pd_plan_filter_ > 0 && track_plan && have_torque_plan_) {
+      reference_velocity =
+          desired_velocity + (q_ref_ - pd_reference_) / std::max(pd_plan_filter_, dt);
+      const double cap = pd_reference_speed_ > 0 ? pd_reference_speed_ : 1e9;
+      reference_velocity = reference_velocity.cwiseMax(-cap).cwiseMin(cap);
+      pd_reference_ += dt * reference_velocity;
+    } else if (pd_reference_speed_ > 0) {
+      const double step = pd_reference_speed_ * dt;
+      const VectorXd move = (q_ref_ - pd_reference_).cwiseMax(-step).cwiseMin(step);
+      pd_reference_ += move;
+      // While slewing, the reference moves at the slew rate, not the plan's.
+      for (int i = 0; i < 20; ++i)
+        if (std::abs(move[i]) >= step - 1e-12)
+          reference_velocity[i] = move[i] / dt;
+    } else {
+      pd_reference_ = q_ref_;
+    }
+    VectorXd error = pd_reference_ - q;
+    if (pd_max_error_ > 0)
+      error = error.cwiseMax(-pd_max_error_).cwiseMin(pd_max_error_);
+    VectorXd kd = pd_kd_;
+    if (pd_damping_limit_ > 0) {
+      osc_plant_.SetPositions(plant_context_.get(), q);
+      MatrixXd mass(20, 20);
+      osc_plant_.CalcMassMatrix(*plant_context_, &mass);
+      for (int f = 0; f < 5; ++f) {
+        const Eigen::Matrix4d K = kd.segment<4>(4 * f).asDiagonal();
+        const Eigen::Matrix4d M = mass.block<4, 4>(4 * f, 4 * f);
+        const double rate =
+            Eigen::GeneralizedSelfAdjointEigenSolver<Eigen::Matrix4d>(
+                K, M, Eigen::EigenvaluesOnly)
+                .eigenvalues()
+                .maxCoeff();
+        if (rate > pd_damping_limit_)
+          kd.segment<4>(4 * f) *= pd_damping_limit_ / rate;
+      }
+    }
+    last_torque_ = (pd_kp_.array() * error.array() +
+                    kd.array() * (reference_velocity - v).array())
+                       .matrix() +
+                   base;
+    last_torque_ =
+        last_torque_.cwiseMax(-model.effort_limits).cwiseMin(model.effort_limits);
+    debug_ = lcmt_osc_output{};
+    debug_.utime = std::llround(time * 1e6);
+    debug_.fsm_state = mode_c3_ ? 1 : 0;
+    last_time_ = time;
+    return last_torque_;
+  }
   systems::OutputVector<double> output(q, v, VectorXd::Zero(20));
   output.SetIMUAccelerations(Vector3d::Zero());
   output.set_timestamp(time);
@@ -574,6 +639,7 @@ WujiOscSystem::WujiOscSystem(const Settings& settings, bool forces,
       DeclareAbstractInputPort(
           name + "_" + kind,
           drake::Value<drake::trajectories::Trajectory<double>>(zero));
+  DeclareAbstractInputPort("sim_edit", drake::Value<lcmt_c3_state>{});
   output_state_ = DeclareAbstractState(drake::Value<Output>{});
   DeclareForcedUnrestrictedUpdateEvent(&WujiOscSystem::Update);
   DeclareVectorOutputPort("command", systems::TimestampedVector<double>(20),
@@ -596,6 +662,14 @@ drake::systems::EventStatus WujiOscSystem::Update(
     control_->set_torque_feedforward(torque_feedforward_, feedforward_limit_);
     out = Output{};
   }
+  if (get_input_port_sim_edit().HasValue(context)) {
+    const auto& edit = get_input_port_sim_edit().Eval<lcmt_c3_state>(context);
+    if (edit.num_states >= 1 && !edit.state.empty() && edit.state[0] != out.edit_count) {
+      out.edit_count = edit.state[0];
+      out.edit_utime = edit.utime;
+      control_->Restart();
+    }
+  }
   const auto* object = EvalVectorInput<systems::StateVector>(context, 1);
   VectorXd cube(13);
   cube << object->GetPositions(), object->GetVelocities();
@@ -605,14 +679,14 @@ drake::systems::EventStatus WujiOscSystem::Update(
       continuous_c3_
           ? lcmt_sampling_c3_debug{}
           : get_input_port_mode().Eval<lcmt_sampling_c3_debug>(context);
-  const bool track = continuous_c3_ || mode.is_c3_mode ||
+  const bool track = continuous_c3_ || controller_reposition_ || mode.is_c3_mode ||
                      (trajectory_playback_ && !mode.llm_sample_is_valid);
   const bool enter_reposition = control_->mode_c3() && !track;
   control_->SetMode(track);
   if (trajectory_playback_ && enter_reposition)
     control_->SetSample(VectorXd::Zero(20));
   const auto& sample = get_input_port_sample().Eval<lcmt_c3_state>(context);
-  if (!continuous_c3_ && sample.num_states == 20)
+  if (!continuous_c3_ && !controller_reposition_ && sample.num_states == 20)
     control_->SetSample(Read(sample, 20));
   const auto& force = get_input_port_forces().Eval<lcmt_c3_state>(context);
   if (force.num_states == 20)
@@ -620,7 +694,7 @@ drake::systems::EventStatus WujiOscSystem::Update(
   const auto& message =
       get_input_port_trajectory().Eval<lcmt_timestamped_saved_traj>(context);
   if (message.saved_traj.num_trajectories &&
-      message.utime != out.trajectory_stamp) {
+      message.utime != out.trajectory_stamp && message.utime > out.edit_utime) {
     const LcmTrajectory saved(message.saved_traj);
     if (saved.HasTrajectory("joint_stiffness")) {
       if (control_->SetTrajectory(message))
@@ -698,6 +772,10 @@ DEFINE_string(hand, "right", "left or right hand");
 DEFINE_string(lcm_url, "udpm://239.255.76.67:7667?ttl=0", "LCM URL");
 DEFINE_bool(force_tracking, false,
             "Override YAML Cartesian force tracking from the C3 joint torque plan");
+DEFINE_bool(controller_reposition, false,
+            "Track the controller's trajectory channel in every mode: the LLM "
+            "controllers (--controller_reposition) plan and publish the "
+            "collision-free reposition paths; no flatten-then-move here");
 DEFINE_bool(trajectory_playback, false,
             "Execute LLM PD trajectories with measured reposition readiness");
 DEFINE_bool(optuna_scenario, false,
@@ -725,6 +803,35 @@ DEFINE_double(joint_kd, -1,
               "Joint tracking Kd for every joint (1/s; negative = osc_params)");
 DEFINE_double(joint_acceleration, -1,
               "Joint acceleration bound (rad/s^2; negative = osc_params)");
+DEFINE_bool(joint_pd, false,
+            "Joint PD in place of the OSC QP (joint-space C3): torque = Kp "
+            "(q_plan - q) + Kd (v_plan - v) + C3's planned torque "
+            "(--torque_feedforward) or gravity compensation");
+DEFINE_string(pd_kp, "",
+              "--joint_pd stiffness (N m/rad) per finger joint: MCP flex "
+              "(thumb CMC flex), abduction, PIP (thumb MCP), DIP (thumb IP); "
+              "4 values for every finger or 20. Empty: osc_params joint_pd_kp");
+DEFINE_string(pd_kd, "",
+              "--joint_pd damping (N m s/rad), as --pd_kp. Empty: osc_params "
+              "joint_pd_kd");
+DEFINE_double(pd_reference_speed, -1,
+              "--joint_pd: the PD reference follows the plan/path at most this "
+              "fast (rad/s; 0: no limit; negative: osc_params "
+              "joint_pd_reference_speed)");
+DEFINE_double(pd_plan_filter, 0.,
+              "--joint_pd: while tracking a C3 plan, the reference follows its "
+              "velocity and approaches its positions with this time constant "
+              "(s; 0: tracks them directly). The plan's positions are the "
+              "measured state at its solve, so tracking them stiffly is a "
+              "delayed position loop that oscillates at the C3 rate");
+DEFINE_double(pd_damping_limit, -1,
+              "--joint_pd: per finger, Kd is scaled down where its fastest "
+              "damped mode max eig(M_f^-1 Kd_f) exceeds this (1/s; 0: off; "
+              "negative: osc_params joint_pd_damping_limit)");
+DEFINE_double(pd_max_error, 0.,
+              "--joint_pd: position error clamp (rad; 0: none). With Kp/Kd "
+              "~100/s the light distal joints otherwise whip at ~100 rad/s per "
+              "rad of error");
 DEFINE_double(joint_limit_horizon, -1,
               "Horizon (s) of the joint position/velocity limit acceleration "
               "bounds (negative = osc_params). The velocity bound caps |a| at "
@@ -803,8 +910,34 @@ int DoMain(int argc, char** argv) {
           FLAGS_roll_mpc,
       FLAGS_trajectory_playback);
   DRAKE_THROW_UNLESS(!(forces && FLAGS_torque_feedforward));
+  osc->set_controller_reposition(FLAGS_controller_reposition);
   osc->set_torque_feedforward(FLAGS_torque_feedforward,
                               FLAGS_torque_feedforward_limit);
+  if (FLAGS_joint_pd) {
+    const auto gains = [](const std::string& text) {
+      std::vector<double> values;
+      std::stringstream stream(text);
+      for (std::string item; std::getline(stream, item, ',');)
+        values.push_back(std::stod(item));
+      DRAKE_THROW_UNLESS(values.size() == 4 || values.size() == 20);
+      VectorXd out(20);
+      for (int i = 0; i < 20; ++i)
+        out[i] = values[values.size() == 4 ? i % 4 : i];
+      return out;
+    };
+    DRAKE_THROW_UNLESS(!forces);
+    const auto& osc_params = settings.osc;
+    DRAKE_THROW_UNLESS(osc_params.joint_pd_kp.size() == 20 &&
+                       osc_params.joint_pd_kd.size() == 20);
+    osc->set_joint_pd(
+        FLAGS_pd_kp.empty() ? osc_params.joint_pd_kp : gains(FLAGS_pd_kp),
+        FLAGS_pd_kd.empty() ? osc_params.joint_pd_kd : gains(FLAGS_pd_kd),
+        FLAGS_pd_reference_speed < 0 ? osc_params.joint_pd_reference_speed
+                                     : FLAGS_pd_reference_speed,
+        FLAGS_pd_max_error, FLAGS_pd_plan_filter,
+        FLAGS_pd_damping_limit < 0 ? osc_params.joint_pd_damping_limit
+                                   : FLAGS_pd_damping_limit);
+  }
   auto* command_sender =
       builder.AddSystem<systems::RobotCommandSender>(hand_plant);
   auto* command_pub =
@@ -826,6 +959,8 @@ int DoMain(int argc, char** argv) {
   builder.Connect(mode_sub->get_output_port(), osc->get_input_port_mode());
   builder.Connect(sample_sub->get_output_port(), osc->get_input_port_sample());
   builder.Connect(force_sub->get_output_port(), osc->get_input_port_forces());
+  builder.Connect(subscribe_state(kSimEditChannel)->get_output_port(),
+                  osc->get_input_port_sim_edit());
   for (int i = 0; i < kFingers; ++i) {
     builder.Connect(velocities->get_output_port_finger(i),
                     osc->get_input_port_velocity(i));

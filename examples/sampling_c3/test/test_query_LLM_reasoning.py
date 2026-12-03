@@ -19,6 +19,19 @@ object 0 goal orientation: [1, 0, 0, 0]
 object 0 goal position: [0.6, 0.1, 0.05]"""
 
 
+class GPT62CostTest(unittest.TestCase):
+    def test_mixed_cached_input_and_output_across_tiers_and_aliases(self):
+        for family, expected in (("sol", 3.24), ("astra", 12.96)):
+            for model in (f"gpt-6.2-{family}", f"GPT 6.2 {family}",
+                          f"gpt6-2-{family}", f"gpt_6_2_{family}",
+                          f"gpt-6.2-{family}-2026-11-01"):
+                for tier, multiplier in (("standard", 1), ("fast", 2), ("priority", 2)):
+                    with self.subTest(model=model, tier=tier):
+                        self.assertAlmostEqual(base.estimate_prompt_cost(
+                            "openai", model, 1_000_000, 200_000,
+                            cached_tokens=400_000, service_tier=tier), expected * multiplier)
+
+
 class ReasoningTraceTest(unittest.TestCase):
     def test_restart_clears_trace_and_records_missing_reasoning(self):
         with tempfile.TemporaryDirectory() as directory:

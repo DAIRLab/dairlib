@@ -1,0 +1,39 @@
+newmtl black
+Ka 0 0 0
+Kd 0.2 0.2 0.21
+Ks 0.3 0.3 0.3
+Ns 70
+d 1
+illum 2
+
+newmtl matte_black
+Ka 0 0 0
+Kd 0.17 0.17 0.17
+Ks 0.08 0.08 0.08
+Ns 10
+d 1
+illum 2
+
+newmtl steel
+Ka 0 0 0
+Kd 0.4 0.41 0.42
+Ks 0.4 0.4 0.4
+Ns 50
+d 1
+illum 2
+
+newmtl palm_steel
+Ka 0 0 0
+Kd 0.44 0.45 0.46
+Ks 0.38 0.38 0.38
+Ns 40
+d 1
+illum 2
+
+newmtl orange
+Ka 0 0 0
+Kd 0.93 0.42 0.05
+Ks 0.25 0.2 0.1
+Ns 30
+d 1
+illum 2

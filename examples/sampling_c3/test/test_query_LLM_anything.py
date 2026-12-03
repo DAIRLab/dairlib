@@ -124,10 +124,19 @@ class AnythingObjectCountTest(unittest.TestCase):
                 controller.latest_final_target_msg = self.message(3, offset=0.05)
                 make_response = self.pd_response if use_pd else self.response
                 replies = [make_response(2), make_response(3)]
+                # The pose as printed in the prompt (4 decimals).
+                expected_poses = [
+                    dict(pose, **{key: [float(f"{v:.4f}") for v in pose[key]]
+                                  for key in ("position_xyz", "quaternion_wxyz")})
+                    for pose in controller.parse_controller_state(controller.latest_actual_msg.state)["objects"]]
                 requests = []
 
                 def reply(request, *args, **kwargs):
                     requests.append(json.loads(request.data))
+                    # The simulator moves while the provider is generating its
+                    # reply. Both the retry and clearance check keep the pose
+                    # that was serialized into the original user prompt.
+                    controller.latest_actual_msg = self.message(3, offset=.7)
                     content = replies[len(requests) - 1]
                     if provider == "openai":
                         return {"id": f"response_{len(requests)}", "output_text": content}
@@ -140,8 +149,13 @@ class AnythingObjectCountTest(unittest.TestCase):
 
                 with mock.patch.object(base, "read_json_http_response", side_effect=reply), \
                         mock.patch.object(base.urllib.request, "urlopen", side_effect=urlopen), \
-                        mock.patch.object(base.time, "sleep"), redirect_stdout(io.StringIO()):
+                        mock.patch.object(base.time, "sleep"), \
+                        mock.patch.object(base, "validate_sample_clearance", wraps=base.validate_sample_clearance) as clearance, \
+                        redirect_stdout(io.StringIO()):
                     controller.handle_repositioning_event()
+                self.assertTrue(clearance.called)
+                for call in clearance.call_args_list:
+                    self.assertEqual(call.kwargs["object_poses"], expected_poses)
                 self.assertEqual(len(requests), 2)
                 task = requests[0]["input"][-1]["content"] if provider == "openai" else requests[0]["messages"][-1]["content"]
                 self.assertIn("Object 2 (shape_2) Pose:", task)

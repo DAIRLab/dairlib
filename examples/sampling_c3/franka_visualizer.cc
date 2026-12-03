@@ -20,6 +20,11 @@
 #include "systems/franka_kinematics.h"
 #include "systems/primitives/subvector_pass_through.h"
 #include "systems/robot_lcm_systems.h"
+#include "systems/primitives/object_pose_noise.h"
+#include "systems/visualization/goal_object_ghost.h"
+#include "systems/visualization/meshcat_figure_controls.h"
+#include "systems/visualization/noisy_object_state_visualizer.h"
+#include "systems/visualization/object_state_triad.h"
 #include "systems/senders/sample_buffer_to_point_cloud.h"
 #include "systems/system_utils.h"
 #include "systems/trajectory_optimization/lcm_trajectory_systems.h"
@@ -32,6 +37,7 @@
 #include "drake/geometry/meshcat_point_cloud_visualizer.h"
 #include "drake/geometry/meshcat_visualizer.h"
 #include "drake/geometry/meshcat_visualizer_params.h"
+#include "drake/geometry/proximity/obj_to_surface_mesh.h"
 #include "drake/multibody/parsing/parser.h"
 #include "drake/systems/analysis/simulator.h"
 #include "drake/systems/framework/diagram_builder.h"
@@ -71,10 +77,44 @@ using drake::systems::DiagramBuilder;
 DEFINE_bool(is_simulation, true, "True for simulation, false for hardware");
 DEFINE_string(demo_name, "jacktoy",
               "Name for the demo, used when building filepaths for output.");
+DEFINE_int32(meshcat_port, 0,
+             "Meshcat port (0: Drake's default, the first free port from 7000)");
+DEFINE_double(figure_incline_shade, 0.85,
+              "Figure mode, block_ramp: the ramp's inclines are drawn in its "
+              "color times this factor.");
 DEFINE_string(lcm_url, "udpm://239.255.76.67:7667?ttl=0",
               "LCM URL with IP, port, and TTL settings");
 
 namespace {
+
+// Passes the noisy (measured) object state through only while it is fresh:
+// within 0.5 s of the true object state's sim time. A run without pose noise
+// publishes no noisy state, so the last one from an earlier run would
+// otherwise stay drawn; an empty message hides the overlay.
+class FreshMeasurementGate : public drake::systems::LeafSystem<double> {
+ public:
+  FreshMeasurementGate() {
+    this->DeclareAbstractInputPort("measured",
+                                   drake::Value<dairlib::lcmt_object_state>{});
+    this->DeclareAbstractInputPort("reference",
+                                   drake::Value<dairlib::lcmt_object_state>{});
+    this->DeclareAbstractOutputPort("fresh_measured",
+                                    &FreshMeasurementGate::Calc);
+  }
+
+ private:
+  void Calc(const drake::systems::Context<double>& context,
+            dairlib::lcmt_object_state* output) const {
+    const auto& measured =
+        this->get_input_port(0).Eval<dairlib::lcmt_object_state>(context);
+    const auto& reference =
+        this->get_input_port(1).Eval<dairlib::lcmt_object_state>(context);
+    const bool fresh = measured.utime > 0 && reference.utime > 0 &&
+                       std::abs(measured.utime - reference.utime) <= 500000;
+    *output = fresh ? measured : dairlib::lcmt_object_state{};
+  }
+};
+
 
 // Draws the LLM-selected sample (lcmt_c3_state with 3 entries per end
 // effector, published by the LLM query scripts) as a translucent
@@ -84,8 +124,9 @@ class LlmSampleDrawer : public drake::systems::LeafSystem<double> {
  public:
   LlmSampleDrawer(std::shared_ptr<drake::geometry::Meshcat> meshcat,
                   double radius, const drake::geometry::Rgba& color,
-                  double period)
-      : meshcat_(std::move(meshcat)), radius_(radius), color_(color) {
+                  double period, std::string path = "llm_sample")
+      : meshcat_(std::move(meshcat)), radius_(radius), color_(color),
+        path_(std::move(path)) {
     this->DeclareAbstractInputPort("lcmt_c3_state",
                                    drake::Value<dairlib::lcmt_c3_state>{});
     this->DeclarePeriodicPublishEvent(period, 0, &LlmSampleDrawer::Draw);
@@ -100,7 +141,7 @@ class LlmSampleDrawer : public drake::systems::LeafSystem<double> {
         msg.utime > 0 ? std::min<int>(msg.num_states, msg.state.size()) / 3
                       : 0;
     for (int i = 0; i < std::max(count, drawn_); ++i) {
-      const std::string path = "llm_sample/" + std::to_string(i);
+      const std::string path = path_ + "/" + std::to_string(i);
       Vector3d position = Vector3d::Zero();
       if (i < count)
         position << msg.state[3 * i], msg.state[3 * i + 1],
@@ -120,8 +161,66 @@ class LlmSampleDrawer : public drake::systems::LeafSystem<double> {
   std::shared_ptr<drake::geometry::Meshcat> meshcat_;
   const double radius_;
   const drake::geometry::Rgba color_;
+  const std::string path_;
   mutable int drawn_ = 0;
 };
+
+// Figure mode: replaces the illustration of the mesh visual `visual_name`
+// (e.g. the block ramp's single-colored ramp.obj) with a Meshcat drawing at
+// `path` in which faces inclined from the mesh's x-y plane by more than ~3 and
+// less than ~84 degrees are darkened by `shade`. Visualizer-only: the model
+// files (which an LLM prompt may quote) are untouched.
+void ShadeInclinedFaces(const MultibodyPlant<double>& plant,
+                        SceneGraph<double>* scene_graph,
+                        drake::geometry::Meshcat* meshcat,
+                        const std::string& visual_name,
+                        const std::string& path, double shade) {
+  const auto& inspector = scene_graph->model_inspector();
+  const auto context = plant.CreateDefaultContext();
+  for (drake::multibody::BodyIndex b(0); b < plant.num_bodies(); ++b) {
+    for (const auto id : inspector.GetGeometries(
+             plant.GetBodyFrameIdOrThrow(b), drake::geometry::Role::kIllustration)) {
+      const std::string& name = inspector.GetName(id);
+      const auto* mesh_shape =
+          dynamic_cast<const drake::geometry::Mesh*>(&inspector.GetShape(id));
+      if (!mesh_shape || name.size() < visual_name.size() ||
+          name.compare(name.size() - visual_name.size(), visual_name.size(),
+                       visual_name) != 0)
+        continue;
+      const auto mesh = drake::geometry::ReadObjToTriangleSurfaceMesh(
+          mesh_shape->source(), mesh_shape->scale3());
+      drake::geometry::Rgba color(0.7, 0.7, 0.7, 1);
+      if (const auto* props = inspector.GetIllustrationProperties(id))
+        color = props->GetPropertyOrDefault("phong", "diffuse", color);
+      // One vertex per triangle corner: unshared vertices keep the edges
+      // sharp (Meshcat averages normals over shared vertices).
+      std::vector<Eigen::Vector3d> vertices[2];
+      for (int t = 0; t < mesh.num_triangles(); ++t) {
+        const double nz = std::abs(mesh.face_normal(t).z());
+        const int inclined = nz > 0.05 && nz < 0.995;
+        for (int j = 0; j < 3; ++j)
+          vertices[inclined].push_back(mesh.vertex(mesh.element(t).vertex(j)));
+      }
+      for (const int inclined : {0, 1}) {
+        const int n = vertices[inclined].size();
+        if (n == 0) continue;
+        Eigen::Matrix3Xd v(3, n);
+        Eigen::Matrix3Xi f(3, n / 3);
+        for (int i = 0; i < n; ++i) v.col(i) = vertices[inclined][i];
+        for (int i = 0; i < n / 3; ++i) f.col(i) << 3 * i, 3 * i + 1, 3 * i + 2;
+        const double k = inclined ? shade : 1.0;
+        meshcat->SetTriangleMesh(
+            path + (inclined ? "/inclines" : "/flats"), v, f,
+            drake::geometry::Rgba(k * color.r(), k * color.g(), k * color.b(),
+                                  color.a()));
+      }
+      meshcat->SetTransform(path, plant.get_body(b).EvalPoseInWorld(*context) *
+                                      inspector.GetPoseInFrame(id));
+      scene_graph->RemoveRole(*plant.get_source_id(), id,
+                              drake::geometry::Role::kIllustration);
+    }
+  }
+}
 
 }  // namespace
 
@@ -138,6 +237,21 @@ int do_main(int argc, char* argv[]) {
   SamplingC3VisualizerParams vis_params =
       drake::yaml::LoadYamlFile<SamplingC3VisualizerParams>(
           controller_params.vis_params_file);
+  // Figure mode draws everything, each behind a GUI show/hide switch that
+  // starts off: a figure starts as just the scene, the robot, the object(s)
+  // and their goal outline. The current and best force drawers share their
+  // Meshcat paths, so those two keep their YAML settings. So do the
+  // center-of-mass plan drawers: they read a single "object_position_target"
+  // trajectory, but the controller publishes "object_position_target_<i>", and
+  // they throw on the first plan they receive.
+  if (FLAGS_figure_mode)
+    vis_params.visualize_c3_workspace = vis_params.visualize_c3_state =
+        vis_params.visualize_is_c3_mode =
+            vis_params.visualize_sample_locations =
+                vis_params.visualize_sample_buffer =
+                    vis_params.visualize_execution_plan =
+                        vis_params.visualize_c3_plan_curr =
+                            vis_params.visualize_c3_plan_best = true;
   SamplingC3Options sampling_c3_options = controller_params.sampling_c3_options;
   SamplingParams sampling_params = controller_params.sampling_params;
   std::string lcm_channels_file =
@@ -333,8 +447,13 @@ int do_main(int argc, char* argv[]) {
 
   drake::geometry::MeshcatVisualizerParams params;
   params.publish_period = 1.0 / vis_params.visualizer_publish_rate;
-  auto meshcat = std::make_shared<drake::geometry::Meshcat>();
+  auto meshcat = std::make_shared<drake::geometry::Meshcat>(
+      FLAGS_meshcat_port > 0 ? std::optional<int>(FLAGS_meshcat_port)
+                             : std::nullopt);
   meshcat->SetCameraPose(vis_params.camera_pose, vis_params.camera_target);
+  if (FLAGS_figure_mode && FLAGS_demo_name == "block_ramp")
+    ShadeInclinedFaces(plant, &scene_graph, meshcat.get(), "ramp_visual",
+                       "ramp_shaded", FLAGS_figure_incline_shade);
 
   if (vis_params.visualize_c3_workspace) {
     // Note:  There are also robot radius limits which are not visualized.
@@ -545,6 +664,7 @@ int do_main(int argc, char* argv[]) {
     if (vis_params.object_vis_models.size() == 1) {
       auto c3_target_drawer =
           builder.AddSystem<systems::LcmC3TargetDrawer>(meshcat, true, true);
+      c3_target_drawer->set_draw_actual_object(false);
       builder.Connect(c3_state_actual_sub->get_output_port(),
                       c3_target_drawer->get_input_port_c3_state_actual());
       builder.Connect(c3_state_target_sub->get_output_port(),
@@ -554,6 +674,7 @@ int do_main(int argc, char* argv[]) {
     } else {
       auto c3_target_drawer = builder.AddSystem<systems::LcmC3TargetDrawer>(
           meshcat, vis_params.object_vis_models.size(), true, true);
+      c3_target_drawer->set_draw_actual_object(false);
       builder.Connect(c3_state_actual_sub->get_output_port(),
                       c3_target_drawer->get_input_port_c3_state_actual());
       builder.Connect(c3_state_target_sub->get_output_port(),
@@ -625,6 +746,20 @@ int do_main(int argc, char* argv[]) {
   builder.Connect(llm_sample_sub->get_output_port(),
                   llm_sample_drawer->get_input_port(0));
 
+  // The sample franka_sampling_c3_controller is repositioning to (all zeros,
+  // hence hidden, in C3 mode); the same marker as the LLM sample.
+  auto sampling_sample_sub =
+      builder.AddSystem(LcmSubscriberSystem::Make<dairlib::lcmt_c3_state>(
+          "SAMPLING_C3_REPOSITION_TARGET", lcm));
+  auto sampling_sample_drawer = builder.AddSystem<LlmSampleDrawer>(
+      meshcat, 0.0198,
+      drake::geometry::Rgba(vis_params.sample_color[0],
+                            vis_params.sample_color[1],
+                            vis_params.sample_color[2], 0.6),
+      1.0 / vis_params.visualizer_publish_rate, "sampling_c3_sample");
+  builder.Connect(sampling_sample_sub->get_output_port(),
+                  sampling_sample_drawer->get_input_port(0));
+
   builder.Connect(franka_passthrough->get_output_port(),
                   mux->get_input_port(0));
   for (int i = 1; i <= tray_passthroughs.size(); i++) {
@@ -649,9 +784,57 @@ int do_main(int argc, char* argv[]) {
                     *(object_state_receivers.at(i)));
   }
 
+  const std::string visualizer_prefix = params.prefix;
   auto visualizer = &drake::geometry::MeshcatVisualizer<double>::AddToBuilder(
       &builder, scene_graph, meshcat, std::move(params));
 
+  for (int i = 0; i < controller_params.num_objects; ++i) {
+    const std::string root = controller_params.num_objects == 1
+                                 ? "c3_state" : "c3_state_" + std::to_string(i);
+    auto* triad = builder.AddSystem<systems::ObjectStateTriad>(
+        meshcat, root + "/c3_actual_object", 1.0,
+        1.0 / vis_params.visualizer_publish_rate);
+    builder.Connect(object_state_subs.at(i)->get_output_port(),
+                    triad->get_input_port());
+  }
+  // Always subscribe: one visualizer may serve runs with and without pose
+  // noise (e.g. the benchmark). FreshMeasurementGate shows the noisy pose only
+  // while it is fresh.
+  {
+    for (int i = 0; i < controller_params.num_objects; ++i) {
+      auto* sub = builder.AddSystem(
+          LcmSubscriberSystem::Make<dairlib::lcmt_object_state>(
+              systems::NoisyObjectStateChannel(
+                  lcm_channel_params.object_state_channels.at(i)), lcm));
+      auto* overlay =
+          builder.AddSystem<systems::NoisyObjectStateVisualizer>(
+              meshcat, vis_params.object_vis_models.at(i),
+              "noisy_object/" + std::to_string(i),
+              1.0 / vis_params.visualizer_publish_rate);
+      auto* gate = builder.AddSystem<FreshMeasurementGate>();
+      builder.Connect(sub->get_output_port(), gate->get_input_port(0));
+      builder.Connect(object_state_subs.at(i)->get_output_port(),
+                      gate->get_input_port(1));
+      builder.Connect(gate->get_output_port(), overlay->get_input_port());
+      const std::string root = controller_params.num_objects == 1
+                                   ? "c3_state" : "c3_state_" + std::to_string(i);
+      auto* triad = builder.AddSystem<systems::ObjectStateTriad>(
+          meshcat, root + "/c3_actual_object_noisy", 1.0,
+          1.0 / vis_params.visualizer_publish_rate, false);
+      builder.Connect(sub->get_output_port(), triad->get_input_port());
+    }
+  }
+  if (FLAGS_figure_mode) {
+    // The objects at their final goal pose (opacity: "goal alpha" slider).
+    std::vector<std::string> goal_models;
+    for (const auto& model : vis_params.object_vis_models)
+      goal_models.push_back(FindResourceOrThrow(model));
+    auto* goal_ghost = builder.AddSystem<systems::GoalObjectGhost>(
+        meshcat, goal_models, "goal_object", 1.0,
+        1.0 / vis_params.visualizer_publish_rate);
+    builder.Connect(c3_final_state_target_sub->get_output_port(),
+                    goal_ghost->get_input_port());
+  }
   auto diagram = builder.Build();
   diagram->set_name(("sampling_c3_visualizer_" + FLAGS_demo_name));
   DrawAndSaveDiagramGraph(*diagram);
@@ -685,9 +868,49 @@ int do_main(int argc, char* argv[]) {
   drake::log()->info("visualizer started");
   std::cout << "Before simulator" << std::endl;
 
-  simulator->AdvanceTo(std::numeric_limits<double>::infinity());
+  if (!FLAGS_figure_mode) {
+    simulator->AdvanceTo(std::numeric_limits<double>::infinity());
+    return 0;
+  }
 
-  return 0;
+  std::vector<std::string> c3_state_paths, object_paths;
+  for (int i = 0; i < controller_params.num_objects; ++i)
+    c3_state_paths.push_back(controller_params.num_objects == 1
+                                 ? "c3_state"
+                                 : "c3_state_" + std::to_string(i));
+  for (ModelInstanceIndex index : object_indices_plant) {
+    std::string path = visualizer_prefix + "/" + plant.GetModelInstanceName(index);
+    for (size_t at; (at = path.find("::")) != std::string::npos;)
+      path.replace(at, 2, "/");
+    object_paths.push_back(path);
+  }
+  // Figures start as the scene, the Franka, the object(s) and their goal;
+  // every other drawing starts hidden (the figure window's Scene checkboxes
+  // show it). Where the drawers put things: LcmTrajectoryDrawer lines at the
+  // absolute /trajectories/<system><name>; LcmPoseDrawer models
+  // (MultiposeVisualizer) at visualizer/<system>_pose_trace.
+  std::vector<std::string> hidden = c3_state_paths;
+  for (const std::string path :
+       {"c3_workspace", "sample_buffer", "llm_sample", "sampling_c3_sample",
+        "noisy_object", "c3_forces"})
+    hidden.push_back(path);
+  for (const std::string system :
+       {"c3_mode", "samples", "plans/curr_planned",
+        "plans/dynamically_feasible_curr_plan", "plans/best_planned",
+        "plans/dynamically_feasible_best_plan"})
+    hidden.push_back("visualizer/" + system + "_pose_trace");
+  for (const std::string line :
+       {"c3_exec_end_effector_position_target",
+        "repos_exec_end_effector_position_target",
+        "curr_end_effector_position_target", "curr_object_position_target",
+        "best_end_effector_position_target", "best_object_position_target"})
+    hidden.push_back("/trajectories/" + line);
+  systems::MeshcatFigureControls figure(meshcat, FLAGS_demo_name, object_paths,
+                                        {"goal_object"}, hidden);
+  while (true) {
+    simulator->AdvanceTo(simulator->get_context().get_time() + 0.05);
+    figure.Poll();
+  }
 }
 
 }  // namespace dairlib

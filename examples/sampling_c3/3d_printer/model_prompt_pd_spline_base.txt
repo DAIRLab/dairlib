@@ -156,3 +156,5 @@ object 0 goal position: [x, y, z]
 The sample must equal knots[0].position. The object subgoal must describe the estimated endpoint of this trajectory. Use finite numbers and a normalized quaternion.
 
 Do not include the qualitative route or planning narrative. If file creation is unavailable, provide one JSON code block followed by the three lines.
+
+Output length: your whole response, including your private reasoning, is limited to 20,000 tokens. Anything past that limit is cut off, and a cut-off response cannot be used. Keep your reasoning brief and leave room to write the complete required output.

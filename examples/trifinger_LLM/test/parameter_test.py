@@ -14,6 +14,15 @@ from model import task_root, ROOT, REPO
 ROOT = task_root()
 
 class ParameterTest(unittest.TestCase):
+    def test_anything_retains_shared_noise_toggle_without_airborne_launchers(self):
+        from model import parameters
+        self.assertIs(parameters("sampling_c3_controller_params.yaml", "anything")["enable_object_pose_noise"], False)
+        for pmd in task_root("anything").glob("*.pmd"):
+            text = pmd.read_text()
+            self.assertNotIn("--airborne-goals", text)
+            self.assertNotIn("--goal_height", text)
+            self.assertNotIn("--goal_initial_orientation", text)
+
     def test_pivot_assets_are_separate_and_share_models(self):
         pivot = task_root("pivot")
         for path in (pivot / "parameters").glob("*.yaml"):
@@ -26,7 +35,14 @@ class ParameterTest(unittest.TestCase):
             for path in task_root(task).glob("*.pmd"):
                 commands = [line for line in path.read_text().splitlines()
                             if 'exec = ' in line and "examples/trifinger_LLM/" in line]
-                self.assertEqual(len(commands), 5)
+                expected = (9 if path.name == "trifinger_LLM_pd_air_sim.pmd" else
+                            # both C3 and PD experiments, for figures
+                            8 if path.name == "trifinger_LLM_figures.pmd" else
+                            6 if path.name == "trifinger_LLM_c3_air_sim.pmd" else
+                            7 if path.name == "trifinger_LLM_pd_sim.pmd" else
+                            # sampling C3 replaces the LLM query client
+                            4 if path.name == "trifinger_sampling_c3_sim.pmd" else 5)
+                self.assertEqual(len(commands), expected, path.name)
                 self.assertTrue(all(f"--task={task}" in line for line in commands))
         from model import parameters
         for name, key in (("sim_params.yaml", "object_models"),
@@ -57,7 +73,9 @@ class ParameterTest(unittest.TestCase):
         jack = task_root("jack")
         self.assertEqual({path.name for path in jack.glob("*.pmd")},
                          {"trifinger_LLM_c3_sim.pmd", "trifinger_LLM_pd_sim.pmd",
-                          "trifinger_manual_c3_sim.pmd"})
+                          "trifinger_manual_c3_sim.pmd", "trifinger_LLM_c3_air_sim.pmd",
+                          "trifinger_LLM_pd_air_sim.pmd", "trifinger_sampling_c3_sim.pmd",
+                          "trifinger_LLM_figures.pmd"})
         for path in (jack / "parameters").glob("*.yaml"):
             with self.subTest(file=path.name):
                 self.assertNotIn("pivot/", path.read_text())

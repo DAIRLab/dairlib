@@ -18,10 +18,13 @@ lcm_channels_simulation_file: examples/trifinger_LLM/anything/parameters/lcm_cha
 # sim/vis/goal parameters to match. The C3 model has 10 convex pieces for
 # fingertip contact plus up to 15 ground-contact spheres, with the jack C3
 # model's mass and inertia.
-object_models: [examples/trifinger_LLM/anything/urdf/bunny/bunny_controller.sdf]
+object_models: [examples/trifinger_LLM/anything/urdf/rubber_duck/rubber_duck_controller.sdf]
 
-base_names: [bunny]
+base_names: [rubber_duck]
 
 include_end_effector_orientation: false
 
 control_loop_delay_ms: 0
+
+# Controller measurement noise: std 2.5 mm xy, 1 mm z, 3 deg RPY (Gaussian).
+enable_object_pose_noise: false

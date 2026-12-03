@@ -27,6 +27,7 @@
 #include "examples/wuji/wuji_utils.h"
 #include "systems/controllers/LLM_c3_controller.h"
 #include "systems/controllers/LLM_pd_controller.h"
+#include "systems/primitives/object_pose_noise.h"
 #include "systems/robot_lcm_systems.h"
 
 #include "drake/lcm/drake_lcm.h"
@@ -43,6 +44,13 @@ DEFINE_string(grasp, "designed",
 DEFINE_string(joint_contacts, "meshes",
               "Joint model: the finger contact geometry, meshes (URDF "
               "collision meshes) or spheres (the fitted contact spheres)");
+DEFINE_string(joint_contact_links, "",
+              "Joint model: comma-separated links (proximal, proximal_abd, "
+              "middle, distal) whose geometry may be an index-pinky finger "
+              "contact; C3 resolves each finger's closest pairs among them. "
+              "Empty: every link");
+DEFINE_string(joint_thumb_contact_links, "",
+              "Joint model: as --joint_contact_links, for the thumb");
 DEFINE_string(model, "fingertip",
               "C3 model: fingertip (XYZ spheres) or joint (articulated hand, "
               "URDF collision meshes, joint torques)");
@@ -71,9 +79,14 @@ DEFINE_bool(yaw_mpc, false, "Yaw task (yaw grasp, 4 cm cube)");
 DEFINE_bool(roll_mpc, false, "Roll task (roll grasp, 4 cm cube)");
 DEFINE_double(yaw_degrees, -30., "Signed yaw goal");
 DEFINE_double(roll_degrees, -90., "Signed roll goal");
-DEFINE_string(c3_options_file,
-              "examples/wuji/parameters/fingertip_c3plus_options.yaml",
-              "Fingertip-model C3 options");
+DEFINE_string(c3_options_file, "",
+              "C3 options (default: --model=fingertip, "
+              "parameters/fingertip_c3plus_options.yaml; --model=joint, "
+              "parameters/sampling_c3_controller_params.yaml's "
+              "sampling_c3_options_file, parameters/sampling_c3plus_options.yaml)");
+DEFINE_string(osqp_settings_file, "",
+              "Override the C3 OSQP settings file (default: "
+              "parameters/sampling_c3_controller_params.yaml's); diagnostics");
 DEFINE_double(max_reach, .03, "Largest per-axis fingertip workspace (m)");
 DEFINE_double(tip_mass, .001,
               "Planner fingertip mass (kg); small so u is ~ the contact push");
@@ -95,7 +108,7 @@ DEFINE_double(success_yaw_degrees, 0.,
 DEFINE_string(thumb_face, "+x",
               "Regrasps put the thumb on the cube face whose normal is within "
               "45 deg of this world direction (+x, -x, +y, -y; any: no "
-              "restriction)");
+              "restriction; --grasp=shelf default: any, i.e. its fitted face)");
 DEFINE_double(c3_acceleration_cost, 0.,
               "C3 cost weight on the plan's state accelerations, "
               "sum_i |v[i+1] - v[i]|^2 (C3::AddAccelerationCost; 0: off)");
@@ -206,6 +219,12 @@ DEFINE_double(finger_separation, .013,
               "Jacobians in the joint model). C3's models have no "
               "finger/finger contact, so it otherwise plans tips through each "
               "other and the real fingers jam");
+DEFINE_bool(c3_joint_limits, true,
+            "Joint model: joint position limits as C3 state constraints at "
+            "every knot. Off: the executor (wuji_osc_controller) clamps the "
+            "plan to them instead");
+DEFINE_bool(c3_joint_velocity_limits, true,
+            "Joint model: joint velocity limits as C3 state constraints");
 DEFINE_bool(reachable_workspace, true,
             "Fingertip model: C3's tip boxes are those reachable within the "
             "URDF joint limits (FingertipWorkspace, up to --max_reach) from "
@@ -340,6 +359,11 @@ struct JointLcsModel {
                           .at(0);
     const auto palm = AddLcsPalmContacts(plant, &scene_graph, cube, settings);
     pairs = HandCubeContactPairs(*plant, hand, cube, settings.hand, palm);
+    // --joint_contact_links / --joint_thumb_contact_links: only those links'
+    // geometry stays a finger contact candidate.
+    FilterFingerContactLinks(*plant, scene_graph, settings.hand,
+                             FLAGS_joint_contact_links,
+                             FLAGS_joint_thumb_contact_links, &pairs);
     plant->Finalize();
     DRAKE_THROW_UNLESS(plant->num_positions() == 27 &&
                        plant->num_velocities() == 26 &&
@@ -369,9 +393,16 @@ int DoMain(int argc, char** argv) {
   settings.lcs_palm_offset = FLAGS_lcs_palm_offset;
   settings.lcs_cube_edge_spheres = FLAGS_lcs_cube_edge_spheres;
   auto& params = settings.controller;
-  params.sampling_c3_options = Load<SamplingC3Options>(FLAGS_c3_options_file);
   DRAKE_THROW_UNLESS(FLAGS_model == "fingertip" || FLAGS_model == "joint");
   const bool joint = FLAGS_model == "joint";
+  // Joint model: the master params file's options, already loaded.
+  if (!FLAGS_c3_options_file.empty() || !joint)
+    params.sampling_c3_options = Load<SamplingC3Options>(
+        FLAGS_c3_options_file.empty()
+            ? "examples/wuji/parameters/fingertip_c3plus_options.yaml"
+            : FLAGS_c3_options_file);
+  if (!FLAGS_osqp_settings_file.empty())
+    params.osqp_settings_file = FLAGS_osqp_settings_file;
   DRAKE_THROW_UNLESS(!FLAGS_llm || !joint);
   DRAKE_THROW_UNLESS(!FLAGS_pd || FLAGS_llm);
   DRAKE_THROW_UNLESS(!FLAGS_spline || FLAGS_pd);
@@ -380,15 +411,17 @@ int DoMain(int argc, char** argv) {
   if (FLAGS_llm)
     params.reposition_params =
         Load<SamplingC3RepositionParams>(FLAGS_llm_reposition_params_file);
-  // Fingertip: one sphere/cube pair per finger. Joint: the one or two
-  // closest segment/cube pairs per finger. Both: the closest palm pairs.
+  // Fingertip: one sphere/cube pair per finger. Joint: the one to four
+  // closest segment/cube pairs per finger (one per link). Both: the closest
+  // palm pairs.
   {
     const auto& lists = params.sampling_c3_options.resolve_contacts_to_lists;
     DRAKE_THROW_UNLESS(lists.size() == 1 && lists[0].size() == kFingers + 1);
     const int per_finger = lists[0][0];
     for (int f = 0; f < kFingers; ++f)
       DRAKE_THROW_UNLESS(lists[0][f] == per_finger);
-    DRAKE_THROW_UNLESS(joint ? per_finger == 1 || per_finger == 2
+    // Joint: up to one contact per finger link (closest sphere per link).
+    DRAKE_THROW_UNLESS(joint ? per_finger >= 1 && per_finger <= 4
                              : per_finger == 1);
     DRAKE_THROW_UNLESS(lists[0][kFingers] > 0);
   }
@@ -396,7 +429,7 @@ int DoMain(int argc, char** argv) {
   const auto spheres = FingertipSpheres(settings);
   // The tip spheres come from the designed grasp; the shelf grasp then
   // replaces the posture (the regrasps' target) and the cube position.
-  const bool shelf = FLAGS_grasp == "shelf";
+  const bool shelf = FLAGS_grasp.rfind("shelf", 0) == 0;  // shelf, shelf_yaw<deg>
   UseGrasp(FLAGS_grasp, &settings);
   const VectorXd grasp_q = settings.initial_q;
   const VectorXd grasp_tips =
@@ -434,7 +467,12 @@ int DoMain(int argc, char** argv) {
     direction[face[1] - 'x'] = face[0] == '+' ? 1 : -1;
     return direction;
   };
-  const Vector3d thumb_face = face_direction(FLAGS_thumb_face);
+  // Shelf grasp: unless set, the thumb keeps its fitted face (the back, -y;
+  // the +x default would move it off the back at the first regrasp).
+  const Vector3d thumb_face = face_direction(
+      shelf && gflags::GetCommandLineFlagInfoOrDie("thumb_face").is_default
+          ? std::string("any")
+          : FLAGS_thumb_face);
   const Vector3d pinky_face = face_direction(FLAGS_pinky_face);
   bool resume = false;
   double settle_ready = 0, settle_end = -1;
@@ -639,6 +677,18 @@ int DoMain(int argc, char** argv) {
   DRAKE_THROW_UNLESS(FLAGS_plan_clock == "solve" || FLAGS_plan_clock == "measurement");
   controller.set_measurement_clock(FLAGS_plan_clock == "measurement");
   controller.set_workspace_checks_enabled(false);
+  if (joint) {
+    // The palm group (last) pairs every cube corner sphere with every palm
+    // tile; resolve its contacts on distinct corner spheres (otherwise one
+    // corner over several tiles takes most of them). Each finger group pairs
+    // that finger's contact spheres with the cube: its closest spheres on
+    // distinct links (neighboring spheres on one link overlap, so the two
+    // closest are otherwise often the same patch counted twice).
+    controller.set_one_contact_per_object_geometry_groups({kFingers});
+    controller.set_one_contact_per_body_pair_groups({0, 1, 2, 3, 4});
+    controller.set_joint_limit_constraints_enabled(FLAGS_c3_joint_limits);
+    controller.set_velocity_constraints_enabled(FLAGS_c3_joint_velocity_limits);
+  }
   auto context = controller.CreateDefaultContext();
   lcmt_radio_out radio{};
   // Continuous C3 (no repositioning), except in LLM mode: there
@@ -667,6 +717,9 @@ int DoMain(int argc, char** argv) {
   hand_plant.Finalize();
   systems::RobotOutputReceiver receiver(hand_plant);
   auto receiver_context = receiver.CreateDefaultContext();
+  systems::ObjectPoseNoise pose_noise(
+      settings.controller.enable_object_pose_noise.value_or(false));
+  auto noise_context = pose_noise.CreateDefaultContext();
   drake::lcm::DrakeLcm bus(FLAGS_lcm_url);
   drake::lcm::Subscriber<lcmt_robot_output> hand(
       &bus, settings.channels.wuji_state_channel);
@@ -850,9 +903,17 @@ int DoMain(int argc, char** argv) {
     const auto& state =
         receiver.get_output_port().Eval<systems::OutputVector<double>>(
             *receiver_context);
+    pose_noise.get_input_port().FixValue(noise_context.get(), cube.message());
+    const auto& measured_object =
+        pose_noise.get_output_port().Eval<lcmt_object_state>(*noise_context);
+    if (settings.controller.enable_object_pose_noise.value_or(false))
+      drake::lcm::Publish(
+          &bus, systems::NoisyObjectStateChannel(
+                    settings.channels.object_state_channels.at(0)),
+          measured_object);
     VectorXd object(13);
-    object << Eigen::Map<const VectorXd>(cube.message().position.data(), 7),
-        Eigen::Map<const VectorXd>(cube.message().velocity.data(), 6);
+    object << Eigen::Map<const VectorXd>(measured_object.position.data(), 7),
+        Eigen::Map<const VectorXd>(measured_object.velocity.data(), 6);
     object.head<4>().normalize();
     const VectorXd q = state.GetPositions();
     VectorXd x = kinematics.State(q, state.GetVelocities(), object);

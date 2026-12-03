@@ -21,3 +21,6 @@ base_names: [vertical_link]
 include_end_effector_orientation: false
 
 control_loop_delay_ms: 0
+
+# Controller measurement noise: std 5 mm xy, 2 mm z, 3 deg RPY (Gaussian).
+enable_object_pose_noise: false

@@ -1,0 +1,75 @@
+{
+  "description": "Shelf yaw grasp in contact (fit_contact_grasp.py): cube on the middle/ring first links and the palm; every finger's two closest C3 contact spheres on distinct links 0.5 mm off the cube; joints 0.10 rad inside their limits",
+  "joint_positions": [
+    0.9287533274882367,
+    0.3300221354692623,
+    0.006121467184736924,
+    1.4697495392325404,
+    -0.036244808042842296,
+    0.5979719486748475,
+    1.8063932205964526,
+    -0.4414309225750754,
+    0.1,
+    0.5465844303122237,
+    -0.350322711115668,
+    1.4438238746919667,
+    -0.1,
+    0.2556667310802932,
+    1.7939246519219112,
+    0.8116544050210746,
+    0.6883107854362862,
+    -0.0012688768759768782,
+    1.3409602681111188,
+    -0.4950282127030553
+  ],
+  "cube_center": [
+    0.002,
+    0.1,
+    0.047
+  ],
+  "cube_yaw_degrees": 30.0,
+  "contact_gaps_mm": [
+    [
+      0.4788255169445952,
+      1.4150653172977135
+    ],
+    [
+      1.0889738919901142,
+      2.9507672772077664
+    ],
+    [
+      0.22471711757557758,
+      0.492708122559379
+    ],
+    [
+      0.4864107742850064,
+      2.274490015933102
+    ],
+    [
+      1.7093693707635376,
+      2.7461828084477666
+    ]
+  ],
+  "contact_links": [
+    [
+      "thumb_middle",
+      "thumb_distal"
+    ],
+    [
+      "index_finger_distal",
+      "index_finger_middle"
+    ],
+    [
+      "middle_finger_proximal",
+      "middle_finger_proximal_abd"
+    ],
+    [
+      "ring_finger_distal",
+      "ring_finger_proximal"
+    ],
+    [
+      "pinky_middle",
+      "pinky_proximal_abd"
+    ]
+  ]
+}

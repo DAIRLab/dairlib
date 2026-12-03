@@ -1,3 +1,7 @@
+#include <chrono>
+#include <csignal>
+#include <cstdio>
+#include <set>
 #include <sstream>
 
 #include <gflags/gflags.h>
@@ -7,11 +11,13 @@
 #include "examples/wuji/wuji_fingertip_model.h"
 #include "examples/wuji/wuji_utils.h"
 #include "examples/wuji/wuji_reduced_model.h"
+#include "examples/wuji/wuji_reposition.h"
 #include "systems/robot_lcm_systems.h"
 
 #include "drake/geometry/meshcat_visualizer.h"
 #include "drake/geometry/proximity_properties.h"
 #include "drake/lcm/drake_lcm.h"
+#include "drake/lcm/lcm_messages.h"
 #include "drake/multibody/meshcat/contact_visualizer.h"
 #include "drake/multibody/parsing/parser.h"
 #include "drake/systems/analysis/simulator.h"
@@ -84,6 +90,13 @@ drake::systems::EventStatus Actuation::Update(
   state->get_mutable_vector().SetFromVector(
       tau.cwiseMax(-efforts_).cwiseMin(efforts_));
   return drake::systems::EventStatus::Succeeded();
+}
+void Actuation::Restart(const VectorXd& q, double time) const {
+  pending_.clear();
+  command_.reset();
+  standby_q_ = q;
+  was_active_ = false;
+  received_stamp_ = std::max(received_stamp_, time);
 }
 void Actuation::Output(const Context& context,
                        drake::systems::BasicVector<double>* out) const {
@@ -167,6 +180,87 @@ drake::systems::EventStatus SimulationHorizon::Update(
   values->get_mutable_vector().SetAtIndex(0, finish);
   return drake::systems::EventStatus::Succeeded();
 }
+// Diagnostics: the contact wrench on the cube from each finger and the palm
+// (6 groups x [force on the cube (3), torque about the cube center (3)],
+// world frame) from the point contacts (finger links) and the hydroelastic
+// cube/palm contact. Instrumentation only; the physics is unchanged.
+class CubeContactWrench final : public drake::systems::LeafSystem<double> {
+ public:
+  CubeContactWrench(const Plant& plant, Index hand, Index cube,
+                    const std::string& side)
+      : plant_(plant), context_(plant.CreateDefaultContext()) {
+    cube_ = plant.GetBodyByName("cube", cube).index();
+    for (int i = 0; i < plant.num_bodies(); ++i) {
+      const auto& body = plant.get_body(drake::multibody::BodyIndex(i));
+      for (const auto id : plant.GetCollisionGeometriesForBody(body))
+        body_of_[id] = body.index();
+    }
+    for (const auto& index : plant.GetBodyIndices(hand)) {
+      const std::string name = plant.get_body(index).name();
+      int group = 5;  // palm: the wrist and mount
+      for (int f = 0; f < 5; ++f)
+        if (name.rfind(side.substr(0, 1) + "_" + kFingerNames[f] + "_", 0) == 0)
+          group = f;
+      group_[index] = group;
+    }
+    DeclareAbstractInputPort(
+        "contact_results",
+        drake::Value<drake::multibody::ContactResults<double>>{});
+    DeclareVectorInputPort(
+        "plant_state", drake::systems::BasicVector<double>(
+                           plant.num_positions() + plant.num_velocities()));
+    DeclareVectorOutputPort("wrench", systems::TimestampedVector<double>(36),
+                            &CubeContactWrench::Output);
+  }
+
+ private:
+  void Output(const Context& context,
+              systems::TimestampedVector<double>* out) const {
+    const auto& results =
+        get_input_port(0).Eval<drake::multibody::ContactResults<double>>(context);
+    plant_.SetPositions(context_.get(),
+                        get_input_port(1).Eval(context).head(plant_.num_positions()));
+    const Vector3d center =
+        plant_.EvalBodyPoseInWorld(*context_, plant_.get_body(cube_)).translation();
+    VectorXd w = VectorXd::Zero(36);
+    // Adds force f on the cube at point p, plus a pure torque, to the group of
+    // the body `other` touching it.
+    const auto add = [&](drake::multibody::BodyIndex other, const Vector3d& f,
+                         const Vector3d& p, const Vector3d& torque) {
+      const auto it = group_.find(other);
+      if (it == group_.end()) return;
+      w.segment<3>(6 * it->second) += f;
+      w.segment<3>(6 * it->second + 3) += (p - center).cross(f) + torque;
+    };
+    for (int k = 0; k < results.num_point_pair_contacts(); ++k) {
+      const auto& c = results.point_pair_contact_info(k);
+      // contact_force(): the force on body B at the contact point.
+      if (c.bodyB_index() == cube_)
+        add(c.bodyA_index(), c.contact_force(), c.contact_point(), Vector3d::Zero());
+      else if (c.bodyA_index() == cube_)
+        add(c.bodyB_index(), -c.contact_force(), c.contact_point(), Vector3d::Zero());
+    }
+    for (int k = 0; k < results.num_hydroelastic_contacts(); ++k) {
+      const auto& c = results.hydroelastic_contact_info(k);
+      const auto& surface = c.contact_surface();
+      const auto m = body_of_.find(surface.id_M()), n = body_of_.find(surface.id_N());
+      if (m == body_of_.end() || n == body_of_.end()) continue;
+      // F_Ac_W: the spatial force on geometry M's body at the centroid.
+      const auto& F = c.F_Ac_W();
+      if (m->second == cube_)
+        add(n->second, F.translational(), surface.centroid(), F.rotational());
+      else if (n->second == cube_)
+        add(m->second, -F.translational(), surface.centroid(), -F.rotational());
+    }
+    out->get_mutable_data() = w;
+    out->set_timestamp(context.get_time());
+  }
+  const Plant& plant_;
+  std::unique_ptr<Context> context_;
+  drake::multibody::BodyIndex cube_;
+  std::map<drake::geometry::GeometryId, drake::multibody::BodyIndex> body_of_;
+  std::map<drake::multibody::BodyIndex, int> group_;
+};
 }  // namespace dairlib::wuji
 
 #ifndef DAIRLIB_WUJI_NO_MAIN
@@ -213,11 +307,33 @@ DEFINE_double(cube_drop_height, .01,
               "falls onto the palm");
 DEFINE_double(cube_hunt_crossley_dissipation, 5.,
               "Cube Hunt-Crossley dissipation (s/m)");
+DEFINE_string(cube_wrench_channel, "WUJI_CUBE_CONTACT_WRENCH",
+              "Diagnostics: lcmt_c3_state of the contact wrench on the cube "
+              "per finger (thumb..pinky) and the palm, 6 x [force (3), torque "
+              "about the cube center (3)], world frame (N, N m)");
 DEFINE_double(duration_from_c3_target, 0,
               "Simulated seconds after the first C3 target (0: disabled)");
+DEFINE_double(edit_clearance, .001,
+              "Paused cube yaw edits (figure mode): the fingers' clearance "
+              "from the turned cube (m)");
+DEFINE_double(edit_budget, 2., "Paused cube yaw edits: IK time limit (s)");
+DEFINE_double(edit_max_lift, .005,
+              "Paused cube yaw edits: the most the turned cube is lifted to "
+              "rest on the palm and first links as before (m)");
 
 namespace dairlib::wuji {
+namespace {
+volatile std::sig_atomic_t g_paused = 0;
+void OnPauseSignal(int signal) { g_paused = signal == SIGUSR1; }
+}  // namespace
 int DoMain(int argc, char** argv) {
+  // First, so a pause signal never finds the default action (terminate).
+  struct sigaction action {};
+  action.sa_handler = OnPauseSignal;
+  action.sa_flags = SA_RESTART;
+  sigemptyset(&action.sa_mask);
+  sigaction(SIGUSR1, &action, nullptr);
+  sigaction(SIGUSR2, &action, nullptr);
   gflags::ParseCommandLineFlags(&argc, &argv, true);
   auto settings =
       FLAGS_reduced_model ? ReducedSettings(FLAGS_hand)
@@ -339,6 +455,7 @@ int DoMain(int argc, char** argv) {
   using drake::systems::lcm::LcmSubscriberSystem;
   auto* lcm = builder.AddSystem<drake::systems::lcm::LcmInterfaceSystem>(&bus);
   const drake::systems::OutputPort<double>* actuation_port;
+  Actuation* actuation_system = nullptr;
   if (FLAGS_reduced_model) {
     auto* subscriber = builder.AddSystem(
         LcmSubscriberSystem::Make<lcmt_timestamped_saved_traj>(
@@ -355,6 +472,7 @@ int DoMain(int argc, char** argv) {
     auto* command_receiver =
         builder.AddSystem<systems::RobotInputReceiver>(plant);
     auto* actuation = builder.AddSystem<Actuation>(settings);
+    actuation_system = actuation;
     builder.Connect(command_sub->get_output_port(),
                     command_receiver->get_input_port());
     builder.Connect(command_receiver->get_output_port(),
@@ -409,6 +527,19 @@ int DoMain(int argc, char** argv) {
                   state_sender->get_input_port());
   builder.Connect(state_sender->get_output_port(), state_pub->get_input_port());
 
+  // Diagnostics: per-finger and palm contact wrench on the cube.
+  auto* cube_wrench = builder.AddSystem<CubeContactWrench>(plant, hand, cube,
+                                                           settings.hand);
+  auto* cube_wrench_sender = builder.AddSystem<WujiStateSender>(36, "cube_wrench");
+  auto* cube_wrench_pub = builder.AddSystem(LcmPublisherSystem::Make<lcmt_c3_state>(
+      FLAGS_cube_wrench_channel, lcm, 1 / settings.sim.wuji_publish_rate));
+  builder.Connect(plant.get_contact_results_output_port(),
+                  cube_wrench->get_input_port(0));
+  builder.Connect(plant.get_state_output_port(), cube_wrench->get_input_port(1));
+  builder.Connect(cube_wrench->get_output_port(0),
+                  cube_wrench_sender->get_input_port());
+  builder.Connect(cube_wrench_sender->get_output_port(),
+                  cube_wrench_pub->get_input_port());
   auto* contact_sampler =
       builder.AddSystem<FingerForceSampler>(plant, hand, settings);
   auto* force_sender =
@@ -481,26 +612,182 @@ int DoMain(int argc, char** argv) {
   VectorXd cube_start = settings.initial_cube;
   cube_start[6] += FLAGS_cube_drop_height;
   plant.SetPositions(&pc, cube, cube_start);
+  // After a pause (e.g. figure mode's freeze, SIGSTOP), re-baseline realtime
+  // pacing instead of fast-forwarding to catch up with the wall clock.
+  auto last_step = std::chrono::steady_clock::now();
+  simulator.set_monitor([&](const drake::systems::Context<double>&) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last_step > std::chrono::milliseconds(250))
+      simulator.ResetStatistics();
+    last_step = now;
+    return drake::systems::EventStatus::Succeeded();
+  });
   simulator.Initialize();
-  if (!horizon) {
-    simulator.AdvanceTo(FLAGS_duration);
-  } else {
-    // LCM and all publishers remain diagram systems. This bounded AdvanceTo
-    // only supplies the finite tuning horizon; it never polls or publishes LCM.
-    const auto& hc = horizon->GetMyContextFromRoot(simulator.get_context());
-    while (simulator.get_context().get_time() <
-           std::min(FLAGS_duration, horizon->end_time(hc)) - 1e-12) {
-      const double next = std::min({simulator.get_context().get_time() +
-                                        1 / settings.sim.wuji_publish_rate,
-                                    FLAGS_duration, horizon->end_time(hc)});
-      simulator.AdvanceTo(next);
+  // The run advances in publish periods so it can pause between them:
+  // SIGUSR1 pauses (figure mode's freeze, freeze_experiment.py "pause:"),
+  // SIGUSR2 resumes. While paused, LCM is still served: the visualizer may
+  // turn the cube about the world z axis (kSimEditRequestChannel: degrees
+  // from its pose at the pause), and the fingers are moved clear of it.
+  const double period = 1 / settings.sim.wuji_publish_rate;
+  const auto end_time = [&] {
+    return horizon ? std::min(FLAGS_duration,
+                              horizon->end_time(horizon->GetMyContextFromRoot(
+                                  simulator.get_context())))
+                   : FLAGS_duration;
+  };
+  drake::lcm::Subscriber<lcmt_c3_state> edit_requests(&bus, kSimEditRequestChannel);
+  std::unique_ptr<JointRepositionPlanner> clearance_planner;
+  int edit_count = 0;
+  double edit_time = 0, last_status = -1;
+  const auto publish_status = [&](bool paused, double yaw_degrees) {
+    lcmt_c3_state status{};
+    status.utime = std::llround(edit_time * 1e6);
+    status.num_states = 3;
+    status.state = {static_cast<float>(edit_count), paused ? 1.f : 0.f,
+                    static_cast<float>(yaw_degrees)};
+    status.state_names = {"edit_count", "paused", "cube_yaw_degrees"};
+    drake::lcm::Publish(&bus, kSimEditChannel, status);
+  };
+  // Publishes the hand and cube states now (the visualizer draws them).
+  const auto publish_state = [&] {
+    const auto& root = simulator.get_context();
+    drake::lcm::Publish(&bus, settings.channels.wuji_state_channel,
+                        hand_sender->get_output_port().Eval<lcmt_robot_output>(
+                            hand_sender->GetMyContextFromRoot(root)));
+    drake::lcm::Publish(&bus, settings.channels.object_state_channels.at(0),
+                        cube_sender->get_output_port().Eval<lcmt_object_state>(
+                            cube_sender->GetMyContextFromRoot(root)));
+  };
+  // How hard the hand holds the cube up: the palm's hydroelastic force
+  // estimate (N, the pressure integrated over the contact surface) and the
+  // deepest point contact pushing the cube up (m, first links).
+  std::set<drake::geometry::GeometryId> cube_geometry;
+  for (const auto id : plant.GetCollisionGeometriesForBody(plant.GetBodyByName("cube", cube)))
+    cube_geometry.insert(id);
+  const auto support = [&](const Context& context) {
+    const auto& query = plant.get_geometry_query_input_port()
+                            .Eval<drake::geometry::QueryObject<double>>(context);
+    std::vector<drake::geometry::ContactSurface<double>> surfaces;
+    std::vector<drake::geometry::PenetrationAsPointPair<double>> pairs;
+    query.ComputeContactSurfacesWithFallback(
+        drake::geometry::HydroelasticContactRepresentation::kTriangle, &surfaces, &pairs);
+    double force = 0, depth = 0;
+    for (const auto& surface : surfaces) {
+      if (!cube_geometry.count(surface.id_M()) && !cube_geometry.count(surface.id_N()))
+        continue;
+      for (int f = 0; f < surface.num_faces(); ++f)
+        force += surface.area(f) *
+                 std::max(0., surface.tri_e_MN().EvaluateCartesian(f, surface.centroid(f)));
     }
+    for (const auto& pair : pairs) {
+      // nhat_BA_W: the direction of the force on A.
+      const double up = cube_geometry.count(pair.id_A)   ? pair.nhat_BA_W.z()
+                        : cube_geometry.count(pair.id_B) ? -pair.nhat_BA_W.z()
+                                                         : 0;
+      if (up > .5) depth = std::max(depth, pair.depth);
+    }
+    return std::pair(force, depth);
+  };
+  const auto pause = [&] {
+    auto& context = plant.GetMyMutableContextFromRoot(&simulator.get_mutable_context());
+    const double t = simulator.get_context().get_time();
+    const VectorXd hand_q = plant.GetPositions(context, hand),
+                   hand_v = plant.GetVelocities(context, hand),
+                   cube_q = plant.GetPositions(context, cube),
+                   cube_v = plant.GetVelocities(context, cube);
+    const auto [paused_force, paused_depth] = support(context);
+    std::printf("[wuji_sim] paused at t = %.3f s\n", t);
+    std::fflush(stdout);
+    // Requests sent while running are ignored.
+    int64_t seen = edit_requests.count();
+    double yaw = 0;
+    bool edited = false;
+    for (int k = 0; k < 3; ++k) publish_status(true, yaw);
+    while (g_paused) {
+      bus.HandleSubscriptions(20);
+      if (edit_requests.count() == seen) continue;
+      seen = edit_requests.count();
+      const auto& request = edit_requests.message();
+      if (request.state.empty() || !std::isfinite(request.state[0])) continue;
+      const double degrees = request.state[0];
+      if (degrees == yaw) continue;
+      yaw = degrees;
+      if (degrees == 0) {
+        // Back to the paused state, velocities included.
+        plant.SetPositions(&context, hand, hand_q);
+        plant.SetVelocities(&context, hand, hand_v);
+        plant.SetPositions(&context, cube, cube_q);
+        plant.SetVelocities(&context, cube, cube_v);
+        std::printf("[wuji_sim] cube yaw edit 0: the paused state\n");
+      } else {
+        const Eigen::Quaterniond start(cube_q[0], cube_q[1], cube_q[2], cube_q[3]);
+        const Eigen::Quaterniond turned =
+            Eigen::Quaterniond(Eigen::AngleAxisd(degrees * M_PI / 180, Vector3d::UnitZ())) *
+            start.normalized();
+        VectorXd turned_q = cube_q;
+        turned_q.head<4>() << turned.w(), turned.x(), turned.y(), turned.z();
+        // Turned in place, its corners may sink into the palm or a first
+        // link: lift it until they hold it about as at the pause (it settles
+        // back that far on resume).
+        double lift = 0;
+        plant.SetPositions(&context, hand, hand_q);
+        for (; lift < FLAGS_edit_max_lift; lift += 1e-4) {
+          VectorXd lifted = turned_q;
+          lifted[6] += lift;
+          plant.SetPositions(&context, cube, lifted);
+          const auto [force, depth] = support(context);
+          if (force <= std::max(1.5 * paused_force, paused_force + .05) &&
+              depth <= paused_depth + 1e-4)
+            break;
+        }
+        turned_q[6] += lift;
+        if (!clearance_planner)
+          clearance_planner = std::make_unique<JointRepositionPlanner>(settings);
+        const auto tic = std::chrono::steady_clock::now();
+        const auto clear = clearance_planner->ClearOfCube(
+            hand_q, cube_q, turned_q, FLAGS_edit_clearance, FLAGS_edit_budget);
+        plant.SetPositions(&context, hand, clear.q);
+        plant.SetVelocities(&context, hand, VectorXd::Zero(hand_v.size()));
+        plant.SetPositions(&context, cube, turned_q);
+        plant.SetVelocities(&context, cube, VectorXd::Zero(cube_v.size()));
+        std::printf("[wuji_sim] cube yaw edit %+.0f deg (lifted %.1f mm): fingers %s "
+                    "(largest joint move %.2f rad, closest finger-cube distance %.1f mm, "
+                    "%.0f ms)\n",
+                    degrees, 1e3 * lift, clear.success ? "moved clear" : "NOT fully clear",
+                    (clear.q - hand_q).cwiseAbs().maxCoeff(), 1e3 * clear.cube_distance,
+                    1e3 * std::chrono::duration<double>(std::chrono::steady_clock::now() - tic)
+                              .count());
+      }
+      std::fflush(stdout);
+      edited = true;
+      ++edit_count;
+      edit_time = t;
+      // The edit notice first: a controller reading the new state then
+      // already knows it was edited.
+      publish_status(true, yaw);
+      publish_state();
+    }
+    if (edited && actuation_system)
+      actuation_system->Restart(plant.GetPositions(context, hand), t);
+    simulator.ResetStatistics();
+    std::printf("[wuji_sim] resumed%s\n", edited ? " from the edited state" : "");
+    std::fflush(stdout);
+  };
+  while (simulator.get_context().get_time() < end_time() - 1e-12) {
+    if (g_paused) pause();
+    const double next = std::min(simulator.get_context().get_time() + period, end_time());
+    simulator.AdvanceTo(next);
+    if (next - last_status >= .05 - 1e-9) {
+      last_status = next;
+      publish_status(false, 0);
+    }
+  }
+  if (horizon) {
     // AdvanceTo can merge the endpoint with a nearby periodic event (a few
     // floating-point ulps earlier). Pin the publication clock to the requested
     // boundary; the physical state is already there to the loop's 1 ps
     // tolerance.
-    simulator.get_mutable_context().SetTime(
-        std::min(FLAGS_duration, horizon->end_time(hc)));
+    simulator.get_mutable_context().SetTime(end_time());
     // Publish the terminal state even when the endpoint is between events.
     diagram->ForcedPublish(simulator.get_context());
   }

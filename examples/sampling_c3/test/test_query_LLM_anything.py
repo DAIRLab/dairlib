@@ -38,7 +38,7 @@ class AnythingObjectCountTest(unittest.TestCase):
             models.append(str(sdf))
         (params / "sim_params.yaml").write_text(yaml.safe_dump({"object_models": models}))
         argv = ["query_LLM_pd.py" if use_pd else "query_LLM.py", "--demo-name=anything",
-                f"--provider={provider}", "--api-key=test", "--token-log-file="]
+                f"--provider={provider}", "--llm-backend=api", "--api-key=test", "--token-log-file="]
         if use_pd:
             for kind in ("base", "update"):
                 argv.extend([f"--prompt-{kind}-file", str(demo / f"model_prompt_pd_{kind}.txt")])

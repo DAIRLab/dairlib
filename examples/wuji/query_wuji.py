@@ -258,9 +258,7 @@ def validate_joint_path(model, start, goal, check_cube=False, knots=31, self_all
 
 
 def osc_tracking_details(model, actual):
-    """The joint-PD executor's parameters (osc_params: joint_pd_kp/kd, the
-    reference speed limit) and, at the measured posture, each joint's
-    effective inertia."""
+    """Fixed joint OSC tracking gains and effective inertia at the measured posture."""
     osc = load_parameters("osc_params_file")
     q = actual.get("joint_positions") or model.config["initial_q"]
     model.set_state(np.asarray(q, dtype=float))
@@ -272,9 +270,9 @@ def osc_tracking_details(model, actual):
     round3 = lambda values: [float(f"{v:.3g}") for v in values]
     return {
         "control_rate_hz": osc["controller_frequency"],
-        "joint_kp_nm_per_rad": round3(osc["joint_pd_kp"]),
-        "joint_kd_nm_s_per_rad": round3(osc["joint_pd_kd"]),
-        "reference_speed_limit_rad_per_s": osc["joint_pd_reference_speed"],
+        "joint_acceleration_kp_per_s2": round3(osc["JointSpaceKp"]),
+        "joint_acceleration_kd_per_s": round3(osc["JointSpaceKd"]),
+        "joint_limit_horizon_s": osc["joint_limit_horizon"],
         "joint_velocity_cap_rad_per_s": round3(np.minimum(model.velocity_limits, osc["joint_velocity"])),
         "effective_joint_inertia_kg_m2": round3(inertia),
     }

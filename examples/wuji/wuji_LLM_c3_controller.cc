@@ -31,30 +31,18 @@ WujiC3Controller::WujiC3Controller(const Settings& settings)
   drake::systems::DiagramBuilder<double> builder;
   auto [plant, scene_graph] =
       drake::multibody::AddMultibodyPlantSceneGraph(&builder, 0.0);
-  // The URDF collision meshes (convex hulls), or the fitted contact spheres
-  // inside them (settings.joint_contact_spheres): C3 resolves the closest
-  // link/cube contacts per finger, among the configured links.
-  const auto hand = AddHand(&plant, &scene_graph, settings.hand, "",
-                            settings.joint_contact_spheres);
+  const auto hand = AddHand(&plant, &scene_graph, settings.hand);
   const auto cube = drake::multibody::Parser(&plant)
                         .AddModels(params.object_models.at(0))
                         .at(0);
   const auto palm_contacts = AddLcsPalmContacts(&plant, &scene_graph, cube, settings);
   pairs_ = HandCubeContactPairs(plant, hand, cube, settings.hand, palm_contacts);
-  FilterFingerContactLinks(plant, scene_graph, settings.hand,
-                           settings.joint_contact_links,
-                           settings.joint_thumb_contact_links, &pairs_);
-  // Selection is refreshed by GetNClosestContactPairs at every C3 solve and
-  // contact/cost query, independently for each finger (one to four closest
-  // links) and the palm.
-  {
-    const auto& lists = options.resolve_contacts_to_lists;
-    DRAKE_THROW_UNLESS(lists.size() == 1 && lists[0].size() == 6);
-    for (int f = 0; f < 5; ++f)
-      DRAKE_THROW_UNLESS(lists[0][f] == lists[0][0] && lists[0][f] >= 1 &&
-                         lists[0][f] <= 4);
-    DRAKE_THROW_UNLESS(lists[0][5] > 0);
-  }
+  // Resolve two of the four link/cube pairs for each finger.
+  const auto& lists = options.resolve_contacts_to_lists;
+  DRAKE_THROW_UNLESS(lists.size() == 1 && lists[0].size() == kFingers + 1);
+  for (int f = 0; f < kFingers; ++f)
+    DRAKE_THROW_UNLESS(lists[0][f] == 2);
+  DRAKE_THROW_UNLESS(lists[0][kFingers] > 0);
   plant.Finalize();
   DRAKE_THROW_UNLESS(plant.num_positions() == 27 &&
                      plant.num_velocities() == 26 &&
@@ -69,15 +57,13 @@ WujiC3Controller::WujiC3Controller(const Settings& settings)
   controller_ = std::make_unique<dairlib::systems::LLMC3Controller>(
       plant, &pc, *plant_ad_, autodiff_context_.get(), pairs_, params,
       systems::LLMC3Controller::JointSpaceActor{20, 5});
-  // The tuned joint model (contact spheres), as wuji_fingertip_c3_controller
-  // --model=joint: the palm group resolves distinct cube corner spheres; each
-  // finger group its closest pair on distinct links. Plans are timed from the
-  // measurement they were solved from (--plan_clock=measurement).
-  if (settings.joint_contact_spheres) {
-    controller_->set_one_contact_per_object_geometry_groups({5});
-    controller_->set_one_contact_per_body_pair_groups({0, 1, 2, 3, 4});
-    controller_->set_measurement_clock(true);
-  }
+  // The palm group resolves distinct cube spheres (a sphere over a seam
+  // between two palm pieces is not counted twice); each finger group its
+  // closest pairs on distinct links. Plans are timed from the measurement
+  // they were solved from (--plan_clock=measurement).
+  controller_->set_one_contact_per_object_geometry_groups({5});
+  controller_->set_one_contact_per_body_pair_groups({0, 1, 2, 3, 4});
+  controller_->set_measurement_clock(true);
   context_ = controller_->CreateDefaultContext();
 }
 void WujiC3Controller::Update(const VectorXd& measured, const VectorXd& sample,
@@ -440,20 +426,17 @@ DEFINE_string(grasp, "",
               "Start grasp, as wuji_sim/wuji_osc_controller --grasp (e.g. "
               "shelf_user_yaw0): initial joints and cube center; the final "
               "goal keeps that center");
-DEFINE_string(lcs_palm, "box", "LCS palm geometry: box, boxes, tiles or urdf");
-DEFINE_bool(joint_contact_spheres, false,
-            "Finger contacts on the fitted contact spheres instead of the URDF "
-            "collision meshes");
-DEFINE_string(joint_contact_links, "",
-              "Comma-separated links (proximal, proximal_abd, middle, distal) "
-              "whose geometry may be an index-pinky contact (empty: all)");
-DEFINE_string(joint_thumb_contact_links, "",
-              "As --joint_contact_links, for the thumb");
+DEFINE_string(lcs_palm, "",
+              "LCS palm geometry: tiles, box, boxes or urdf "
+              "(default: tiles for right, box for left)");
+DEFINE_bool(lcs_cube_edge_spheres, true,
+            "LCS cube/palm contact spheres on the twelve edge midpoints as "
+            "well as the eight corners");
 DEFINE_string(osqp_settings_file, "",
               "OSQP settings for C3 (empty: the controller params file's)");
 DEFINE_bool(controller_reposition, false,
             "LLM mode: plan collision-free joint paths to LLM samples here and "
-            "publish them for the joint-PD executor (wuji_osc_controller "
+            "publish them for the joint OSC (wuji_osc_controller "
             "--controller_reposition), instead of the OSC's flatten-then-move");
 DEFINE_double(reposition_speed, .3, "Reposition path speed (rad/s, fastest joint)");
 DEFINE_double(reposition_clearance, -.0005,
@@ -525,10 +508,11 @@ int DoMain(int argc, char** argv) {
   if (!FLAGS_optuna_scenario && !FLAGS_c3_options_file.empty())
     settings.controller.sampling_c3_options =
         Load<SamplingC3Options>(FLAGS_c3_options_file);
-  settings.lcs_palm = FLAGS_lcs_palm;
-  settings.joint_contact_spheres = FLAGS_joint_contact_spheres;
-  settings.joint_contact_links = FLAGS_joint_contact_links;
-  settings.joint_thumb_contact_links = FLAGS_joint_thumb_contact_links;
+  if (!FLAGS_lcs_palm.empty())
+    settings.lcs_palm = FLAGS_lcs_palm;
+  else if (settings.hand == "right")
+    settings.lcs_palm = "tiles";
+  settings.lcs_cube_edge_spheres = FLAGS_lcs_cube_edge_spheres;
   if (!FLAGS_osqp_settings_file.empty())
     settings.controller.osqp_settings_file = FLAGS_osqp_settings_file;
   if (!FLAGS_grasp.empty()) {

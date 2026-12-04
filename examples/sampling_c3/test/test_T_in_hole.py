@@ -31,7 +31,7 @@ class TInHoleTest(unittest.TestCase):
         cls = pd.LLMPDQueryController if use_pd else base.LLMQueryController
         with mock.patch.object(sys, "argv", [
             "query_LLM_pd.py" if use_pd else "query_LLM.py",
-            "--demo-name", "T_in_hole", "--api-key", "test", "--token-log-file", "",
+            "--demo-name", "T_in_hole", "--llm-backend", "api", "--api-key", "test", "--token-log-file", "",
         ]), mock.patch.object(base.lcm, "LCM"), mock.patch.object(base, "ReasoningTraceLogger"), \
                 mock.patch.object(cls, "run", autospec=True) as run, redirect_stdout(io.StringIO()):
             base.main(controller_cls=cls, configure_parser=pd.configure_parser if use_pd else None)

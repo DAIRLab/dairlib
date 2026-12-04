@@ -375,30 +375,6 @@ VectorXd ImplicitJointServo(const Plant& plant, Context* pc, const VectorXd& q,
   }
   return torque;
 }
-void FilterFingerContactLinks(const Plant& plant, const SceneGraph& scene_graph,
-                              const std::string& hand, const std::string& finger_links,
-                              const std::string& thumb_links, ContactGroups* pairs) {
-  const auto& inspector = scene_graph.model_inspector();
-  for (int f = 0; f < kFingers; ++f) {
-    const std::string& list = f == 0 ? thumb_links : finger_links;
-    if (list.empty()) continue;
-    std::vector<std::string> bodies;
-    std::stringstream stream(list);
-    for (std::string link; std::getline(stream, link, ',');)
-      bodies.push_back(hand.substr(0, 1) + "_" + kFingerNames[f] + "_" + link);
-    ContactPairs kept;
-    for (const auto& pair : pairs->at(f))
-      for (const auto id : {pair.first(), pair.second()})
-        if (std::find(bodies.begin(), bodies.end(),
-                      plant.GetBodyFromFrameId(inspector.GetFrameId(id))->name()) !=
-            bodies.end()) {
-          kept.push_back(pair);
-          break;
-        }
-    DRAKE_THROW_UNLESS(!kept.empty());
-    pairs->at(f) = kept;
-  }
-}
 ContactGroups HandCubeContactPairs(
     const Plant& plant, Index hand, Index cube, const std::string& side,
     const ContactPairs& palm_contacts) {
@@ -418,15 +394,12 @@ ContactGroups HandCubeContactPairs(
       const auto& body = plant.get_body(index);
       if (body.name().compare(0, prefix.size(), prefix) != 0) continue;
       const auto geometries = plant.GetCollisionGeometriesForBody(body);
-      const bool has_spheres = geometries.size() > 1;
-      for (const auto geometry : geometries) {
-        // The URDF mesh is registered first; additional shapes are the
-        // fitted contact spheres. Retain mesh-only callers for CAD audits.
-        if (has_spheres && geometry == geometries.front()) continue;
-        groups[finger].emplace_back(geometry, cube_geometries[0]);
-      }
+      // The URDF's fingertip frames are bodies without collision geometry.
+      if (geometries.empty()) continue;
+      DRAKE_THROW_UNLESS(geometries.size() == 1);
+      groups[finger].emplace_back(geometries.front(), cube_geometries.front());
     }
-    DRAKE_THROW_UNLESS(groups[finger].size() >= 2);
+    DRAKE_THROW_UNLESS(groups[finger].size() == 4);
   }
   groups[5] = palm_contacts;
   return groups;

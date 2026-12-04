@@ -41,16 +41,6 @@ DEFINE_string(grasp, "designed",
               "--tip_standoff) or shelf (the cube on the middle/ring first "
               "links, the thumb behind it; regrasps keep those two fingers' "
               "MCPs at the grasp's); also the regrasps' target");
-DEFINE_string(joint_contacts, "meshes",
-              "Joint model: the finger contact geometry, meshes (URDF "
-              "collision meshes) or spheres (the fitted contact spheres)");
-DEFINE_string(joint_contact_links, "",
-              "Joint model: comma-separated links (proximal, proximal_abd, "
-              "middle, distal) whose geometry may be an index-pinky finger "
-              "contact; C3 resolves each finger's closest pairs among them. "
-              "Empty: every link");
-DEFINE_string(joint_thumb_contact_links, "",
-              "Joint model: as --joint_contact_links, for the thumb");
 DEFINE_string(model, "fingertip",
               "C3 model: fingertip (XYZ spheres) or joint (articulated hand, "
               "URDF collision meshes, joint torques)");
@@ -344,26 +334,17 @@ MatrixXd JointPath(FingertipKinematics* kin, const VectorXd& q_now,
 // The articulated hand with its URDF collision meshes, the cube and the LCS
 // palm: the joint-space C3 model.
 struct JointLcsModel {
-  JointLcsModel(const Settings& settings, bool contact_spheres) {
+  explicit JointLcsModel(const Settings& settings) {
     drake::systems::DiagramBuilder<double> builder;
     auto [p, scene_graph] =
         drake::multibody::AddMultibodyPlantSceneGraph(&builder, 0.0);
     plant = &p;
-    // The URDF collision meshes (convex hulls), or the fitted contact
-    // spheres inside them (calibration/<hand>_contact_spheres.json): C3
-    // resolves the closest link/cube contacts per finger.
-    const auto hand =
-        AddHand(plant, &scene_graph, settings.hand, "", contact_spheres);
+    const auto hand = AddHand(plant, &scene_graph, settings.hand);
     const auto cube = drake::multibody::Parser(plant)
                           .AddModels(settings.controller.object_models.at(0))
                           .at(0);
     const auto palm = AddLcsPalmContacts(plant, &scene_graph, cube, settings);
     pairs = HandCubeContactPairs(*plant, hand, cube, settings.hand, palm);
-    // --joint_contact_links / --joint_thumb_contact_links: only those links'
-    // geometry stays a finger contact candidate.
-    FilterFingerContactLinks(*plant, scene_graph, settings.hand,
-                             FLAGS_joint_contact_links,
-                             FLAGS_joint_thumb_contact_links, &pairs);
     plant->Finalize();
     DRAKE_THROW_UNLESS(plant->num_positions() == 27 &&
                        plant->num_velocities() == 26 &&
@@ -411,18 +392,14 @@ int DoMain(int argc, char** argv) {
   if (FLAGS_llm)
     params.reposition_params =
         Load<SamplingC3RepositionParams>(FLAGS_llm_reposition_params_file);
-  // Fingertip: one sphere/cube pair per finger. Joint: the one to four
-  // closest segment/cube pairs per finger (one per link). Both: the closest
-  // palm pairs.
+  // Resolve two mesh contacts per finger in joint space, or one sphere
+  // contact per finger in fingertip space.
   {
     const auto& lists = params.sampling_c3_options.resolve_contacts_to_lists;
     DRAKE_THROW_UNLESS(lists.size() == 1 && lists[0].size() == kFingers + 1);
-    const int per_finger = lists[0][0];
+    const int per_finger = joint ? 2 : 1;
     for (int f = 0; f < kFingers; ++f)
       DRAKE_THROW_UNLESS(lists[0][f] == per_finger);
-    // Joint: up to one contact per finger link (closest sphere per link).
-    DRAKE_THROW_UNLESS(joint ? per_finger >= 1 && per_finger <= 4
-                             : per_finger == 1);
     DRAKE_THROW_UNLESS(lists[0][kFingers] > 0);
   }
   DRAKE_THROW_UNLESS(!joint || !FLAGS_probe);
@@ -658,10 +635,7 @@ int DoMain(int argc, char** argv) {
   std::unique_ptr<JointLcsModel> joint_model;
   std::unique_ptr<systems::LLMC3Controller> c3;
   if (joint) {
-    DRAKE_THROW_UNLESS(FLAGS_joint_contacts == "meshes" ||
-                       FLAGS_joint_contacts == "spheres");
-    joint_model = std::make_unique<JointLcsModel>(
-        settings, FLAGS_joint_contacts == "spheres");
+    joint_model = std::make_unique<JointLcsModel>(settings);
     c3 = std::make_unique<systems::LLMC3Controller>(
         *joint_model->plant, joint_model->context, *joint_model->autodiff,
         joint_model->ad_context.get(), joint_model->pairs, params,
@@ -680,10 +654,8 @@ int DoMain(int argc, char** argv) {
   if (joint) {
     // The palm group (last) pairs every cube corner sphere with every palm
     // tile; resolve its contacts on distinct corner spheres (otherwise one
-    // corner over several tiles takes most of them). Each finger group pairs
-    // that finger's contact spheres with the cube: its closest spheres on
-    // distinct links (neighboring spheres on one link overlap, so the two
-    // closest are otherwise often the same patch counted twice).
+    // corner over several tiles takes most of them). Each finger group
+    // resolves the two closest mesh/cube pairs from distinct links.
     controller.set_one_contact_per_object_geometry_groups({kFingers});
     controller.set_one_contact_per_body_pair_groups({0, 1, 2, 3, 4});
     controller.set_joint_limit_constraints_enabled(FLAGS_c3_joint_limits);
@@ -1560,8 +1532,11 @@ int DoMain(int argc, char** argv) {
                         StateMessage(x, time));
     drake::lcm::Publish(&bus, channels.c3_final_target_state_channel,
                         StateMessage(FLAGS_llm ? final_goal : goal, time));
+    // Publish the running target in the solver's state layout, including
+    // the lookahead adjustment applied before this solve.
     drake::lcm::Publish(&bus, channels.c3_target_state_channel,
-                        StateMessage(goal, time));
+                        StateMessage(controller.get_input_port_target()
+                                         .Eval(*context), time));
     last = time;
   }
   return 0;

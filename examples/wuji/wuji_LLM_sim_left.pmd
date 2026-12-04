@@ -7,7 +7,7 @@ group "simulations" {
 
 group "operator" {
     cmd "visualizer" {
-        exec = "bazel-bin/examples/wuji/wuji_visualizer --hand=left --reduced_model --meshcat_port=0";
+        exec = "bazel-bin/examples/wuji/wuji_visualizer --hand=left --reduced_model --meshcat_port=0 --show_tip_boxes=none";
         host = "localhost";
     }
     cmd "query_wuji" {

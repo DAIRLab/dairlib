@@ -82,7 +82,7 @@ If the next meaningful arrangement cannot be reached within eight seconds, advan
 
 Prefer a supported endpoint with an accessible continuation. When a maneuver depends on maintained end-effector contact, retain that support during the final hold instead of withdrawing unnecessarily.
 
-GEOMETRY AND HARD CONSTRAINTS
+GEOMETRY AND HARD CONSTRAINTSwh
 
 Use the complete collision bodies, including the cube’s filleted convex mesh and corner sphere colliders. Positions refer to model origins.
 

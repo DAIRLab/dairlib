@@ -7,7 +7,7 @@ group "simulations" {
 
 group "operator" {
     cmd "visualizer" {
-        exec = "bazel-bin/examples/wuji/wuji_visualizer --hand=right --meshcat_port=0";
+        exec = "bazel-bin/examples/wuji/wuji_visualizer --hand=right --meshcat_port=0 --show_tip_boxes=none";
         host = "localhost";
     }
     cmd "query_wuji" {
@@ -18,11 +18,11 @@ group "operator" {
 
 group "controllers" {
     cmd "wuji_osc" {
-        exec = "bazel-bin/examples/wuji/wuji_osc_controller --hand=right --yaw_grasp --force_tracking=false --grasp=shelf_user_yaw0 --torque_feedforward --joint_pd --controller_reposition --controller_frequency=1000";
+        exec = "bazel-bin/examples/wuji/wuji_osc_controller --hand=right --yaw_grasp --force_tracking=false --grasp=shelf_user_yaw0 --torque_feedforward --controller_reposition --controller_frequency=1000";
         host = "localhost";
     }
     cmd "wuji_LLM_c3" {
-        exec = "bazel-bin/examples/wuji/wuji_LLM_c3_controller --hand=right --yaw_grasp --grasp=shelf_user_yaw0 --lcs_palm=tiles --joint_contact_spheres --joint_contact_links=proximal_abd,distal --joint_thumb_contact_links=middle,distal --osqp_settings_file=examples/wuji/parameters/osqp_options_joint_c3.yaml --controller_reposition";
+        exec = "bazel-bin/examples/wuji/wuji_LLM_c3_controller --hand=right --yaw_grasp --grasp=shelf_user_yaw0 --lcs_palm=tiles --osqp_settings_file=examples/wuji/parameters/osqp_options_joint_c3.yaml --controller_reposition";
         host = "localhost";
     }
 }

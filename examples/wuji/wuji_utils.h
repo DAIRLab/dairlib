@@ -215,12 +215,6 @@ struct Settings {
   // LCS cube contact spheres: the eight corners, plus (true) the twelve
   // edge midpoints, which touch a cupped palm where corners cannot.
   bool lcs_cube_edge_spheres = false;
-  // Joint-space C3 (WujiC3Controller): finger contact geometry, the fitted
-  // contact spheres (true) or the URDF collision meshes, and the links whose
-  // geometry may be a finger contact (comma-separated proximal, proximal_abd,
-  // middle, distal; empty: all) for index-pinky and the thumb.
-  bool joint_contact_spheres = false;
-  std::string joint_contact_links, joint_thumb_contact_links;
 };
 struct MeshcatSettings {
   int meshcat_port;
@@ -316,14 +310,8 @@ VectorXd ImplicitJointServo(const Plant&, Context*, const VectorXd& q,
                            const VectorXd& v, const VectorXd& command,
                            const VectorXd& stiffness, double period,
                            double speed_fraction = .8, double damping_ratio = 1.);
-// Five separate finger groups contain every segment collision shape; the last
-// group contains all cube-corner/palm-box pairs. Resolve e.g. [2,2,2,2,2,4].
-// Keeps only the finger-group pairs whose hand body is one of the listed links
-// (finger_links for index-pinky, thumb_links for the thumb; comma-separated
-// link suffixes, empty: unchanged). The palm group is unchanged.
-void FilterFingerContactLinks(const Plant&, const SceneGraph&, const std::string& hand,
-                              const std::string& finger_links,
-                              const std::string& thumb_links, ContactGroups*);
+// Pair each finger's four URDF collision meshes with the object's
+// collision geometry. The last group holds the palm contact candidates.
 ContactGroups HandCubeContactPairs(
     const Plant& plant, Index hand, Index cube, const std::string& side,
     const ContactPairs& palm_contacts);

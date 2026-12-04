@@ -361,7 +361,7 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
   reposition_target_ = sample_input.get_value().head(n_ee_);
   const Eigen::VectorXd current_subgoal = x_lcs_des.get_value();
 
-  std::cout << "xd " << current_subgoal.segment(15, 7).transpose() << std::endl;
+  // std::cout << "xd " << current_subgoal.segment(15, 7).transpose() << std::endl;
 
   // Detect change in sample or subgoal input ports.
   if (!has_initialized_input_ports_) {
@@ -814,6 +814,8 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
     }
   }
 
+  // Joint space: state constraints act on the actor's joints only (limits
+  // here, velocities below). No object pose or fingertip position limits.
   if (joint_space_) {
     const VectorXd lower = plant_.GetPositionLowerLimits();
     const VectorXd upper = plant_.GetPositionUpperLimits();
@@ -825,17 +827,6 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
       c3_curr_plan_->AddLinearConstraint(row, lower[joint], upper[joint],
                                          c3::ConstraintVariable::STATE);
     }
-    for (const auto& limit : sampling_c3_options_.workspace_limits) {
-      for (int object = 0; object < controller_params_.num_objects; ++object) {
-        RowVectorXd row = RowVectorXd::Zero(n_x_);
-        row.segment<3>(n_ee_ + 7 * object + 4) = limit.head<3>();
-        c3_curr_plan_->AddLinearConstraint(row, limit[3], limit[4],
-                                           c3::ConstraintVariable::STATE);
-      }
-    }
-
-    
-
   }
   for (const auto& c : extra_state_constraints_)
     c3_curr_plan_->AddLinearConstraint(c.row, c.lower, c.upper,
@@ -991,10 +982,10 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
       B_N * z_plan[N_ - 1].segment(n_x_ + n_lambda_, n_u_) +
       D_N * z_plan[N_ - 1].segment(n_x_, n_lambda_) + d_N;
 
-  for (int i = 0; i < N_; i++) {
-    std::cout << "c3 x cube " << i << ": " << z_plan[i].segment(15, 7).transpose() << std::endl;
-  }
-  std::cout << std::endl;
+  // for (int i = 0; i < N_; i++) {
+  //   std::cout << "c3 x cube " << i << ": " << z_plan[i].segment(15, 7).transpose() << std::endl;
+  // }
+  // std::cout << std::endl;
 
   // Tuning diagnostic: per resolved contact, the current signed distance (mm)
   // and the planned normal force (sum of cone rays) at every stage.

@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Queries LLM (OpenAI API, Anthropic API, or local Ollama) to guide LLM_c3_controller during repositioning mode.
+"""Queries LLM (OpenAI, Anthropic, or local Ollama) to guide LLM_c3_controller during repositioning mode.
+
+OpenAI models run through the Codex CLI (`codex exec`) and Anthropic models
+other than Fable run through the Claude Code CLI (`claude -p`); Fable is not
+available in the Claude CLI by default and uses the Anthropic API. Pass
+--llm-backend=api to force the HTTP APIs (see resolve_llm_backend).
 
 Workflow:
   1. Monitors the LCM channel SAMPLING_C3_DEBUG. When LLM_c3_controller enters
@@ -26,6 +31,7 @@ LLMQueryController and pass --demo-dir.
 """
 
 import argparse
+import base64
 import copy
 import csv
 import json
@@ -33,9 +39,12 @@ import math
 import os
 import os.path as op
 import re
+import shutil
 import signal
 import socket
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -2231,6 +2240,331 @@ def read_json_http_response(request, timeout_seconds, max_timeout_retries=1):
             )
 
 
+# ---------------------------------------------------------------------------
+# CLI backends: Codex CLI for OpenAI models, Claude Code CLI for Anthropic
+# models other than Fable (not offered by the Claude CLI by default).
+# ---------------------------------------------------------------------------
+
+LLM_BACKENDS = ("auto", "cli", "api")
+CODEX_CLI_ENV = "CODEX_CLI"    # optional path override for the `codex` executable
+CLAUDE_CLI_ENV = "CLAUDE_CLI"  # optional path override for the `claude` executable
+# Both CLIs look sessions up from their working directory, so every call runs
+# in the same empty directory (also keeps repo files / CLAUDE.md / AGENTS.md
+# out of the model's context).
+LLM_CLI_WORKDIR = op.join(tempfile.gettempdir(), f"dairlib_llm_cli_{os.getuid()}")
+CLI_NO_TOOLS_NOTE = (
+    "\n\nAnswer directly in your final message from the information above. "
+    "Do not run commands, read files, or edit files."
+)
+
+
+class LLMCLIError(RuntimeError):
+    """A CLI backend failed (missing executable, non-zero exit, or error event)."""
+
+
+def anthropic_model_in_claude_cli(model):
+    """Fable is not available in the Claude CLI by default; every other supported model is."""
+    return not str(model).startswith("claude-fable")
+
+
+def resolve_llm_backend(provider, model, requested="auto"):
+    """Returns 'cli' or 'api' for a provider and normalized model.
+
+    auto: OpenAI -> Codex CLI; Anthropic -> Claude CLI, except Fable -> API;
+    Ollama -> its local HTTP API. 'api' forces the HTTP APIs; 'cli' is auto
+    but errors for Fable instead of silently using the API.
+    """
+    requested = (requested or "auto").lower()
+    if requested not in LLM_BACKENDS:
+        raise ValueError(f"Unknown LLM backend '{requested}' (choose from {', '.join(LLM_BACKENDS)}).")
+    if provider == "ollama":
+        return "api"
+    if provider == "anthropic" and not anthropic_model_in_claude_cli(model):
+        if requested == "cli":
+            raise ValueError(f"{model} is not available in the Claude CLI by default; use --llm-backend api.")
+        return "api"
+    return "api" if requested == "api" else "cli"
+
+
+def _cli_executable(env_var, name):
+    path = os.environ.get(env_var) or shutil.which(name)
+    if not path:
+        raise LLMCLIError(
+            f"'{name}' CLI not found on PATH. Install it, set {env_var} to its path, "
+            "or pass --llm-backend api."
+        )
+    return path
+
+
+def _cli_workdir():
+    os.makedirs(LLM_CLI_WORKDIR, exist_ok=True)
+    return LLM_CLI_WORKDIR
+
+
+def _split_prompt_content(content):
+    """Returns (text, [(media_type, bytes)]) from a string or Responses-style multimodal content."""
+    if not isinstance(content, list):
+        return str(content or ""), []
+    texts, images = [], []
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+        part_type = part.get("type")
+        if part_type in ("input_text", "text"):
+            texts.append(part.get("text", ""))
+        elif part_type == "input_image":
+            url = part.get("image_url") or ""
+            match = re.match(r"data:(image/[\w.+-]+);base64,(.*)", url, flags=re.DOTALL)
+            if not match:
+                raise LLMCLIError("CLI backends accept only inline base64 (data: URL) images.")
+            images.append((match.group(1), base64.b64decode(match.group(2))))
+    return "\n\n".join(texts), images
+
+
+def _parse_jsonl(stdout):
+    events = []
+    for line in (stdout or "").splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            events.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return events
+
+
+def _run_cli(cmd, stdin_text, timeout, label, env=None):
+    """Runs a CLI command in the shared work directory; TimeoutError on timeout."""
+    try:
+        return subprocess.run(
+            cmd, input=stdin_text, capture_output=True, text=True,
+            timeout=timeout, cwd=_cli_workdir(), env=env,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise TimeoutError(f"{label} did not finish within {timeout}s") from error
+
+
+def _cli_failure(label, proc, detail=None):
+    stderr_tail = (proc.stderr or "").strip()[-2000:]
+    msg = f"{label} exited with code {proc.returncode}"
+    if detail:
+        msg += f": {detail}"
+    if stderr_tail:
+        msg += f"\n  stderr: {stderr_tail}"
+    return LLMCLIError(msg)
+
+
+# Codex runs as a coding agent and by default sends ~12k tokens of tool
+# definitions and agent instructions with every request. These overrides
+# cut that to the system context, the prompt, and ~500 tokens for two tools
+# that cannot be switched off (request_user_input, view_image). Check with
+# `codex debug prompt-input` after a Codex upgrade.
+CODEX_LEAN_ARGS = [
+    "-c", "skills.include_instructions=false",
+    "-c", "include_environment_context=false",
+    "-c", "include_permissions_instructions=false",
+    "-c", "include_apps_instructions=false",
+    "-c", "include_collaboration_mode_instructions=false",
+    "-c", 'web_search="disabled"',
+    "--disable", "shell_tool",
+    "--disable", "plugins",
+    "--disable", "apps",
+    "--disable", "multi_agent",
+]
+_codex_catalog_lock = threading.Lock()
+_codex_catalog_path = {}
+
+
+def _codex_lean_catalog(exe):
+    """Returns a model catalog with the agent tooling removed, or None.
+
+    The catalog entry, not config, turns on the code-mode `exec` tool
+    (tool_mode), the multi-agent tools and instructions (multi_agent_version,
+    experimental_supported_tools), and apply_patch. Built once per process
+    from `codex debug models`, so it follows the installed Codex version.
+    """
+    with _codex_catalog_lock:
+        if exe in _codex_catalog_path:
+            return _codex_catalog_path[exe]
+        path = None
+        try:
+            proc = subprocess.run([exe, "debug", "models"], capture_output=True, text=True,
+                                  timeout=60, cwd=_cli_workdir())
+            catalog = json.loads(proc.stdout)
+            for entry in catalog["models"]:
+                entry.pop("tool_mode", None)
+                entry.pop("multi_agent_version", None)
+                entry.pop("apply_patch_tool_type", None)
+                entry["experimental_supported_tools"] = []
+            path = op.join(_cli_workdir(), "codex_model_catalog.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(catalog, f)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
+            print(f"[Codex CLI Warning] Could not build the lean model catalog ({error}); "
+                  "requests will carry Codex's full agent tooling.")
+        _codex_catalog_path[exe] = path
+        return path
+
+
+def codex_cli_request(model, prompt_content, system_context, resume_id=None, fork_id=None,
+                      reasoning_effort=None, reasoning_summary=False, service_tier=None,
+                      timeout=600):
+    """Runs one `codex exec` turn and returns a Responses-API-shaped dict.
+
+    system_context replaces Codex's built-in agent instructions
+    (model_instructions_file) on every turn. resume_id continues that thread;
+    fork_id continues a copy of it and leaves the original thread unchanged.
+    The returned dict's "id" is the thread id to pass as resume_id next turn.
+    """
+    exe = _cli_executable(CODEX_CLI_ENV, "codex")
+    text, images = _split_prompt_content(prompt_content)
+    with tempfile.TemporaryDirectory(prefix="llm_codex_") as tmp:
+        instructions_path = op.join(tmp, "instructions.md")
+        with open(instructions_path, "w", encoding="utf-8") as f:
+            f.write((system_context or "") + CLI_NO_TOOLS_NOTE)
+        image_paths = []
+        for i, (media_type, data) in enumerate(images):
+            ext = media_type.split("/", 1)[1].split("+", 1)[0]
+            path = op.join(tmp, f"image_{i}.{ext}")
+            with open(path, "wb") as f:
+                f.write(data)
+            image_paths.append(path)
+
+        # Exec-level options go before the resume/fork subcommand.
+        cmd = [exe, "exec", "--json", "--skip-git-repo-check", "--sandbox", "read-only",
+               "-C", _cli_workdir(), "-m", model,
+               "-c", f"model_instructions_file={json.dumps(instructions_path)}"]
+        cmd += CODEX_LEAN_ARGS
+        catalog_path = _codex_lean_catalog(exe)
+        if catalog_path:
+            cmd += ["-c", f"model_catalog_json={json.dumps(catalog_path)}"]
+        if reasoning_effort and reasoning_effort.lower() != "none":
+            cmd += ["-c", f"model_reasoning_effort={json.dumps(reasoning_effort.lower())}"]
+        cmd += ["-c", f"model_reasoning_summary={json.dumps('detailed' if reasoning_summary else 'none')}"]
+        tier = str(service_tier or "").lower().strip()
+        if tier in ("fast", "priority", "flex"):
+            cmd += ["-c", f"service_tier={json.dumps('fast' if tier == 'priority' else tier)}"]
+        if fork_id:
+            cmd += ["fork", fork_id]
+        elif resume_id:
+            cmd += ["resume", resume_id]
+        for path in image_paths:
+            cmd += ["-i", path]
+        cmd.append("-")  # prompt from stdin (no argv length limit)
+
+        proc = _run_cli(cmd, text, timeout, "codex exec")
+
+    events = _parse_jsonl(proc.stdout)
+    thread_id = None
+    messages, reasoning, usage, errors = [], [], {}, []
+    for ev in events:
+        ev_type = ev.get("type")
+        if ev_type == "thread.started":
+            thread_id = ev.get("thread_id") or thread_id
+        elif ev_type == "item.completed":
+            item = ev.get("item") or {}
+            if item.get("type") == "agent_message" and item.get("text"):
+                messages.append(item["text"])
+            elif item.get("type") == "reasoning":
+                summary = item.get("text") or item.get("summary") or ""
+                if isinstance(summary, list):
+                    summary = "\n".join(s.get("text", "") if isinstance(s, dict) else str(s) for s in summary)
+                if summary:
+                    reasoning.append(summary)
+        elif ev_type == "turn.completed":
+            usage = ev.get("usage") or usage
+        elif ev_type in ("turn.failed", "error"):
+            err = ev.get("error") or ev
+            errors.append(err.get("message") if isinstance(err, dict) else str(err))
+    if not messages:
+        raise _cli_failure("codex exec", proc, "; ".join(e for e in errors if e) or "no agent message returned")
+
+    input_tokens = usage.get("input_tokens", 0) or 0
+    output_tokens = usage.get("output_tokens", 0) or 0
+    output = [{"type": "reasoning", "summary": [{"type": "summary_text", "text": r}]} for r in reasoning]
+    output.append({"type": "message", "role": "assistant",
+                   "content": [{"type": "output_text", "text": messages[-1]}]})
+    return {
+        "id": thread_id or fork_id or resume_id,
+        "model": model,
+        "output": output,
+        "usage": {
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "total_tokens": input_tokens + output_tokens,
+            "input_tokens_details": {"cached_tokens": usage.get("cached_input_tokens", 0) or 0},
+            "output_tokens_details": {"reasoning_tokens": usage.get("reasoning_output_tokens", 0) or 0},
+        },
+    }
+
+
+def claude_cli_request(model, prompt_content, system_context, resume_id=None,
+                       reasoning_effort=None, max_tokens=None, timeout=600):
+    """Runs one `claude -p` turn with tools disabled and returns an Anthropic-Message-shaped dict.
+
+    system_context replaces Claude Code's system prompt on every turn.
+    resume_id continues a copy of that session (--fork-session), so the
+    original session is never modified and a rejected attempt can be retried
+    from it. The CLI records the system prompt on a session's first request and
+    reuses it on resume. The returned dict's "id" is the new session id.
+    reasoning_effort=None leaves the CLI's default effort.
+    """
+    exe = _cli_executable(CLAUDE_CLI_ENV, "claude")
+    blocks = _responses_content_to_anthropic(prompt_content)
+    if not isinstance(blocks, list):
+        blocks = [{"type": "text", "text": str(blocks or "")}]
+    stdin_line = json.dumps({"type": "user", "message": {"role": "user", "content": blocks},
+                             "parent_tool_use_id": None}) + "\n"
+
+    env = dict(os.environ)
+    env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"  # no user/project CLAUDE.md or auto memory
+    if max_tokens:
+        env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(int(max_tokens))
+    # The env var outranks --effort, so set it to keep a user's shell value from overriding ours.
+    env["CLAUDE_CODE_EFFORT_LEVEL"] = reasoning_effort.lower() if reasoning_effort else "auto"
+    with tempfile.TemporaryDirectory(prefix="llm_claude_") as tmp:
+        system_path = op.join(tmp, "system_prompt.md")
+        with open(system_path, "w", encoding="utf-8") as f:
+            f.write(system_context or "")
+        cmd = [exe, "-p", "--model", model,
+               "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+               "--system-prompt-file", system_path,
+               "--tools", "", "--disallowedTools", "mcp__*", "--strict-mcp-config",
+               "--disable-slash-commands"]
+        if resume_id:
+            cmd += ["--resume", resume_id, "--fork-session"]
+        proc = _run_cli(cmd, stdin_line, timeout, "claude -p", env=env)
+
+    events = _parse_jsonl(proc.stdout)
+    content_blocks, stop_reason, served_by, result = [], None, None, None
+    for ev in events:
+        if ev.get("type") == "assistant":
+            message = ev.get("message") or {}
+            content_blocks.extend(b for b in message.get("content") or [] if isinstance(b, dict))
+            stop_reason = message.get("stop_reason") or stop_reason
+            served_by = message.get("model") or served_by
+        elif ev.get("type") == "result":
+            result = ev
+    if result is None:
+        raise _cli_failure("claude -p", proc, "no result event returned")
+    if result.get("is_error") or result.get("subtype") not in (None, "success"):
+        detail = result.get("result") or result.get("errors") or result.get("subtype")
+        raise _cli_failure("claude -p", proc, str(detail))
+    if not any(b.get("type") == "text" for b in content_blocks) and result.get("result"):
+        content_blocks.append({"type": "text", "text": result["result"]})
+    return {
+        "type": "message",
+        "id": result.get("session_id"),
+        "model": served_by or model,
+        "content": content_blocks,
+        "stop_reason": result.get("stop_reason") or stop_reason,
+        "usage": result.get("usage") or {},
+        # Client-side estimate, cumulative over a resumed session's earlier turns.
+        "total_cost_usd": result.get("total_cost_usd"),
+    }
+
+
 def query_openai_with_reprompt(
     api_key,
     model,
@@ -2262,9 +2596,14 @@ def query_openai_with_reprompt(
     response_parser=None,
     response_format=None,
     reasoning_trace_logger=None,
+    backend="api",
 ):
     """Queries OpenAI Responses API (with reasoning persistence via previous_response_id and all_turns context),
-    falling back to Chat Completions API if the endpoint does not support /responses."""
+    falling back to Chat Completions API if the endpoint does not support /responses.
+
+    backend="cli" runs each request through the Codex CLI instead (no API key;
+    last_response_id / the returned response_id are Codex thread ids)."""
+    use_cli = backend == "cli"
     # Freeze geometry transforms once for every response and retry in this call.
     object_poses = copy.deepcopy(object_poses)
     base = api_base.rstrip('/')
@@ -2376,82 +2715,106 @@ def query_openai_with_reprompt(
         ctx_info = f", context={len(turn_messages)} msgs"
         prev_info = f", prev_resp={current_response_id[:16]}..." if current_response_id else ", initial"
         obj_info = ", obj_geom=yes" if include_obj else ", obj_geom=retained"
-        print(f"\n[OpenAI Responses] Sending request to {model} (attempt {attempt + 1}/{max_reprompts + 1}{reason_info}{tier_info}{ctx_info}{prev_info}{obj_info})...")
+        via = "Codex CLI" if use_cli else "OpenAI Responses"
+        print(f"\n[{via}] Sending request to {model} (attempt {attempt + 1}/{max_reprompts + 1}{reason_info}{tier_info}{ctx_info}{prev_info}{obj_info})...")
         t0 = time.time()
 
-        req = urllib.request.Request(
-            responses_endpoint,
-            data=json.dumps(payload).encode("utf-8"),
-            headers=headers,
-        )
-
-        try:
-            resp_data = read_json_http_response(
-                req, request_timeout, max_timeout_retries
-            )
-        except urllib.error.HTTPError as e:
-            err_body = e.read().decode("utf-8", errors="ignore")
-            # If responses endpoint returns 404, fallback to chat/completions endpoint
-            if e.code == 404:
-                print(f"[OpenAI Warning] /responses endpoint not found (404), falling back to /chat/completions...")
-                cc_payload = {
-                    "model": model,
-                    "messages": adapted_messages,
-                }
-                if "service_tier" in payload:
-                    cc_payload["service_tier"] = payload["service_tier"]
-                if is_reasoning_model:
-                    if max_tokens is not None and max_tokens > 0:
-                        cc_payload["max_completion_tokens"] = max_tokens
-                    if reasoning_effort and reasoning_effort.lower() != "none":
-                        cc_payload["reasoning_effort"] = reasoning_effort.lower()
-                else:
-                    cc_payload["temperature"] = temperature
-                    if max_tokens is not None and max_tokens > 0:
-                        cc_payload["max_tokens"] = max_tokens
-                req = urllib.request.Request(
-                    completions_endpoint,
-                    data=json.dumps(cc_payload).encode("utf-8"),
-                    headers=headers,
-                )
-                try:
-                    resp_data = read_json_http_response(
-                        req, request_timeout, max_timeout_retries
-                    )
-                except Exception as cc_err:
-                    print(f"[OpenAI Error] Fallback /chat/completions failed: {cc_err}")
-                    raise
-            # If service_tier is rejected by an endpoint/model, retry without it
-            elif "service_tier" in err_body.lower() and "service_tier" in payload:
-                print("[OpenAI Warning] Endpoint rejected 'service_tier'. Retrying without service_tier...")
-                payload.pop("service_tier", None)
-                req = urllib.request.Request(
-                    responses_endpoint,
-                    data=json.dumps(payload).encode("utf-8"),
-                    headers=headers,
-                )
-                try:
-                    resp_data = read_json_http_response(
-                        req, request_timeout, max_timeout_retries
-                    )
-                except Exception as retry_err:
-                    print(f"[OpenAI Error] Retry without service_tier failed: {retry_err}")
-                    raise
+        if use_cli:
+            # Codex threads hold the context: resume the current thread, or
+            # fork the pre-call thread for a state-private retry so the
+            # rejected response is not in the model's context.
+            fork_id = last_response_id if is_state_private_retry else None
+            resume_id = None if is_state_private_retry else current_response_id
+            if attempt == 0 or is_state_private_retry:
+                cli_prompt = user_prompt
             else:
-                print(f"[OpenAI Error] HTTP Error {e.code} ({e.reason}): {err_body}")
-                if e.code == 401:
-                    print("[OpenAI Error] Invalid or unauthorized API key! Please check your OPENAI_API_KEY.")
-                raise
-        except urllib.error.URLError as e:
-            print(f"[OpenAI Error] Could not connect to OpenAI at {responses_endpoint}: {e}")
-            raise
-        except (TimeoutError, socket.timeout) as e:
-            print(
-                f"[OpenAI Error] Request did not complete after "
-                f"{max_timeout_retries + 1} attempt(s) with a "
-                f"{request_timeout}s read timeout: {e}"
+                cli_prompt = last_reprompt_feedback
+            try:
+                resp_data = codex_cli_request(
+                    model, cli_prompt,
+                    system_context=turn_messages[0]["content"],
+                    resume_id=resume_id, fork_id=fork_id,
+                    reasoning_effort=reasoning_effort if is_reasoning_model else None,
+                    reasoning_summary=reasoning_trace_logger is not None,
+                    service_tier=service_tier, timeout=request_timeout,
+                )
+            except TimeoutError as e:
+                print(f"[OpenAI Error] Codex CLI: {e}")
+                return None
+        else:
+            req = urllib.request.Request(
+                responses_endpoint,
+                data=json.dumps(payload).encode("utf-8"),
+                headers=headers,
             )
-            return None
+
+            try:
+                resp_data = read_json_http_response(
+                    req, request_timeout, max_timeout_retries
+                )
+            except urllib.error.HTTPError as e:
+                err_body = e.read().decode("utf-8", errors="ignore")
+                # If responses endpoint returns 404, fallback to chat/completions endpoint
+                if e.code == 404:
+                    print(f"[OpenAI Warning] /responses endpoint not found (404), falling back to /chat/completions...")
+                    cc_payload = {
+                        "model": model,
+                        "messages": adapted_messages,
+                    }
+                    if "service_tier" in payload:
+                        cc_payload["service_tier"] = payload["service_tier"]
+                    if is_reasoning_model:
+                        if max_tokens is not None and max_tokens > 0:
+                            cc_payload["max_completion_tokens"] = max_tokens
+                        if reasoning_effort and reasoning_effort.lower() != "none":
+                            cc_payload["reasoning_effort"] = reasoning_effort.lower()
+                    else:
+                        cc_payload["temperature"] = temperature
+                        if max_tokens is not None and max_tokens > 0:
+                            cc_payload["max_tokens"] = max_tokens
+                    req = urllib.request.Request(
+                        completions_endpoint,
+                        data=json.dumps(cc_payload).encode("utf-8"),
+                        headers=headers,
+                    )
+                    try:
+                        resp_data = read_json_http_response(
+                            req, request_timeout, max_timeout_retries
+                        )
+                    except Exception as cc_err:
+                        print(f"[OpenAI Error] Fallback /chat/completions failed: {cc_err}")
+                        raise
+                # If service_tier is rejected by an endpoint/model, retry without it
+                elif "service_tier" in err_body.lower() and "service_tier" in payload:
+                    print("[OpenAI Warning] Endpoint rejected 'service_tier'. Retrying without service_tier...")
+                    payload.pop("service_tier", None)
+                    req = urllib.request.Request(
+                        responses_endpoint,
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers=headers,
+                    )
+                    try:
+                        resp_data = read_json_http_response(
+                            req, request_timeout, max_timeout_retries
+                        )
+                    except Exception as retry_err:
+                        print(f"[OpenAI Error] Retry without service_tier failed: {retry_err}")
+                        raise
+                else:
+                    print(f"[OpenAI Error] HTTP Error {e.code} ({e.reason}): {err_body}")
+                    if e.code == 401:
+                        print("[OpenAI Error] Invalid or unauthorized API key! Please check your OPENAI_API_KEY.")
+                    raise
+            except urllib.error.URLError as e:
+                print(f"[OpenAI Error] Could not connect to OpenAI at {responses_endpoint}: {e}")
+                raise
+            except (TimeoutError, socket.timeout) as e:
+                print(
+                    f"[OpenAI Error] Request did not complete after "
+                    f"{max_timeout_retries + 1} attempt(s) with a "
+                    f"{request_timeout}s read timeout: {e}"
+                )
+                return None
 
         elapsed = time.time() - t0
         if reasoning_trace_logger is not None:
@@ -2748,8 +3111,16 @@ def query_anthropic_with_reprompt(
     response_parser=None,
     response_format=None,
     reasoning_trace_logger=None,
+    backend="api",
+    session_id=None,
+    request_timeout=600,
 ):
     """Queries the Anthropic Messages API (Opus / Fable), retaining multi-turn context and reprompting if needed.
+
+    backend="cli" runs each request through the Claude Code CLI instead (not
+    for Fable): session_id is the Claude CLI session to continue (None starts
+    one), and the returned response_id is the new session id. Fast mode, task
+    budgets, and refusal fallbacks are API-only.
 
     The API is stateless, so the whole history is resent each turn. Assistant
     turns are stored as full content blocks (thinking blocks included) so the
@@ -2757,10 +3128,14 @@ def query_anthropic_with_reprompt(
     the resent prefix (system context with mesh geometry + earlier turns) bill
     at cache-read rates.
     """
-    if anthropic is None:
+    use_cli = backend == "cli"
+    if anthropic is None and not use_cli:
         raise RuntimeError("The 'anthropic' package is required for --provider anthropic (pip install anthropic).")
     object_poses = copy.deepcopy(object_poses)
     model = normalize_anthropic_model(model)
+    if use_cli and not anthropic_model_in_claude_cli(model):
+        raise ValueError(f"{model} is not available in the Claude CLI by default; use the API backend.")
+    current_session = session_id
     spec = ANTHROPIC_MODEL_SPECS[model]
     thinking, effort = anthropic_reasoning_config(
         model, reasoning_effort, summarize=reasoning_trace_logger is not None
@@ -2768,16 +3143,22 @@ def query_anthropic_with_reprompt(
     effort_label = effort or "none"
 
     use_fast = bool(service_tier and str(service_tier).lower() == "fast")
+    if use_fast and use_cli:
+        print("[Anthropic Warning] Fast mode is API-only; the Claude CLI uses standard speed.")
+        use_fast = False
     if use_fast and not spec["fast"]:
         print(f"[Anthropic Warning] Fast mode is not available for {model}; using standard speed.")
         use_fast = False
-    use_fallbacks = bool(fallbacks and fallbacks != "none" and spec["fallbacks"])
+    use_fallbacks = bool(fallbacks and fallbacks != "none" and spec["fallbacks"] and not use_cli)
 
     if max_tokens is None or max_tokens <= 0:
         max_tokens = 64000
-    task_budget, task_budget_skip = anthropic_task_budget(model, max_tokens)
-    if task_budget_skip:
-        print(f"[Anthropic] No task budget: {task_budget_skip}.")
+    if use_cli:
+        task_budget = None  # API-only beta
+    else:
+        task_budget, task_budget_skip = anthropic_task_budget(model, max_tokens)
+        if task_budget_skip:
+            print(f"[Anthropic] No task budget: {task_budget_skip}.")
 
     t_query_total = time.time()
     last_reprompt_feedback = ""
@@ -2835,60 +3216,107 @@ def query_anthropic_with_reprompt(
         fb_info = ", fallbacks=default" if use_fallbacks else ""
         fast_info = ", speed=fast" if use_fast else ""
         tb_info = f", task_budget={task_budget}" if task_budget is not None else ""
-        print(f"\n[Anthropic] Sending request to {model} (attempt {attempt + 1}/{max_reprompts + 1}, "
+        via = "Claude CLI" if use_cli else "Anthropic"
+        print(f"\n[{via}] Sending request to {model} (attempt {attempt + 1}/{max_reprompts + 1}, "
               f"effort={effort_label}{fast_info}{fb_info}{tb_info}, context={len(turn_messages)} msgs, "
               f"obj_geom={'yes' if include_obj else 'retained'}, max_tokens={max_tokens})...")
         t0 = time.time()
-        try:
-            if betas:
-                stream_ctx = client.beta.messages.stream(betas=betas, **request)
+        if use_cli:
+            # Each request forks a session (claude_cli_request), so the
+            # pre-call session stays clean for a state-private retry.
+            if attempt == 0 or is_state_private_retry:
+                resume_id, cli_prompt = session_id, user_prompt
             else:
-                stream_ctx = client.messages.stream(**request)
-            with stream_ctx as stream:
-                message = stream.get_final_message()
-        except anthropic.APITimeoutError as e:
-            print(f"[Anthropic Error] Request timed out after SDK retries: {e}")
-            return None
-        except anthropic.AuthenticationError as e:
-            print(f"[Anthropic Error] Invalid or unauthorized API key ({e.message}). Check ANTHROPIC_API_KEY.")
-            raise
-        except anthropic.APIStatusError as e:
-            print(f"[Anthropic Error] HTTP {e.status_code}: {e.message} (request id: {getattr(e, 'request_id', None)})")
-            raise
-        except anthropic.APIConnectionError as e:
-            print(f"[Anthropic Error] Could not connect to the Anthropic API: {e}")
-            raise
-        elapsed = time.time() - t0
+                resume_id, cli_prompt = current_session, last_reprompt_feedback
+            try:
+                resp_data = claude_cli_request(
+                    model, cli_prompt,
+                    system_context=turn_messages[0]["content"],
+                    resume_id=resume_id, reasoning_effort=effort,
+                    max_tokens=max_tokens, timeout=request_timeout,
+                )
+            except TimeoutError as e:
+                print(f"[Anthropic Error] Claude CLI: {e}")
+                return None
+            elapsed = time.time() - t0
+            current_session = resp_data.get("id") or current_session
+            if reasoning_trace_logger is not None:
+                reasoning_trace_logger.log_response(resp_data, "anthropic", model, event_idx, attempt + 1)
+            content = extract_response_content(resp_data)
+            # History is bookkeeping only here (the CLI session holds the
+            # context), so keep plain text rather than signed thinking blocks.
+            assistant_blocks = [{"type": "text", "text": content}]
+            usage = resp_data.get("usage") or {}
+            served_by = resp_data.get("model") or model
+            uncached_in = usage.get("input_tokens", 0) or 0
+            cache_read = usage.get("cache_read_input_tokens", 0) or 0
+            cache_write = usage.get("cache_creation_input_tokens", 0) or 0
+            completion_tokens = usage.get("output_tokens", 0) or 0
+            prompt_tokens = uncached_in + cache_read + cache_write
+            total_tokens = prompt_tokens + completion_tokens
+            reasoning_tokens = 0
+            fast_billed = False
+            # API-equivalent cost from this turn's tokens (the CLI's
+            # total_cost_usd is cumulative over the resumed session).
+            cost_usd = estimate_anthropic_cost(
+                served_by if served_by in ANTHROPIC_MODEL_SPECS else model,
+                uncached_in, cache_read, cache_write, completion_tokens,
+            )
+            call_total_tokens += total_tokens
+            call_prompt_tokens += prompt_tokens
+            call_completion_tokens += completion_tokens
+            stop_reason = resp_data.get("stop_reason")
+        else:
+            try:
+                if betas:
+                    stream_ctx = client.beta.messages.stream(betas=betas, **request)
+                else:
+                    stream_ctx = client.messages.stream(**request)
+                with stream_ctx as stream:
+                    message = stream.get_final_message()
+            except anthropic.APITimeoutError as e:
+                print(f"[Anthropic Error] Request timed out after SDK retries: {e}")
+                return None
+            except anthropic.AuthenticationError as e:
+                print(f"[Anthropic Error] Invalid or unauthorized API key ({e.message}). Check ANTHROPIC_API_KEY.")
+                raise
+            except anthropic.APIStatusError as e:
+                print(f"[Anthropic Error] HTTP {e.status_code}: {e.message} (request id: {getattr(e, 'request_id', None)})")
+                raise
+            except anthropic.APIConnectionError as e:
+                print(f"[Anthropic Error] Could not connect to the Anthropic API: {e}")
+                raise
+            elapsed = time.time() - t0
 
-        resp_data = message.model_dump(mode="json", by_alias=True, exclude_none=True)
-        if reasoning_trace_logger is not None:
-            reasoning_trace_logger.log_response(resp_data, "anthropic", model, event_idx, attempt + 1)
-        content = "".join(b.text for b in message.content if b.type == "text").strip()
-        assistant_blocks = resp_data.get("content", [])
+            resp_data = message.model_dump(mode="json", by_alias=True, exclude_none=True)
+            if reasoning_trace_logger is not None:
+                reasoning_trace_logger.log_response(resp_data, "anthropic", model, event_idx, attempt + 1)
+            content = "".join(b.text for b in message.content if b.type == "text").strip()
+            assistant_blocks = resp_data.get("content", [])
 
-        usage = message.usage
-        rows = _anthropic_usage_breakdown(usage, model)
-        fast_billed = getattr(usage, "speed", None) == "fast"
-        uncached_in = sum(r[1] for r in rows)
-        cache_read = sum(r[2] for r in rows)
-        cache_write = sum(r[3] for r in rows)
-        completion_tokens = sum(r[4] for r in rows)
-        prompt_tokens = uncached_in + cache_read + cache_write
-        total_tokens = prompt_tokens + completion_tokens
-        out_details = getattr(usage, "output_tokens_details", None)
-        reasoning_tokens = (getattr(out_details, "thinking_tokens", 0) or 0) if out_details else 0
-        cost_usd = sum(
-            estimate_anthropic_cost(m, i, cr, cw, o, fast=fast_billed) for m, i, cr, cw, o in rows
-        )
-        call_total_tokens += total_tokens
-        call_prompt_tokens += prompt_tokens
-        call_completion_tokens += completion_tokens
+            usage = message.usage
+            rows = _anthropic_usage_breakdown(usage, model)
+            fast_billed = getattr(usage, "speed", None) == "fast"
+            uncached_in = sum(r[1] for r in rows)
+            cache_read = sum(r[2] for r in rows)
+            cache_write = sum(r[3] for r in rows)
+            completion_tokens = sum(r[4] for r in rows)
+            prompt_tokens = uncached_in + cache_read + cache_write
+            total_tokens = prompt_tokens + completion_tokens
+            out_details = getattr(usage, "output_tokens_details", None)
+            reasoning_tokens = (getattr(out_details, "thinking_tokens", 0) or 0) if out_details else 0
+            cost_usd = sum(
+                estimate_anthropic_cost(m, i, cr, cw, o, fast=fast_billed) for m, i, cr, cw, o in rows
+            )
+            call_total_tokens += total_tokens
+            call_prompt_tokens += prompt_tokens
+            call_completion_tokens += completion_tokens
 
-        served_by = getattr(message, "model", model)
-        if served_by and served_by != model:
-            print(f"[Anthropic] {model} declined; response served by fallback model {served_by}.")
+            served_by = getattr(message, "model", model)
+            if served_by and served_by != model:
+                print(f"[Anthropic] {model} declined; response served by fallback model {served_by}.")
 
-        stop_reason = message.stop_reason
+            stop_reason = message.stop_reason
         refused = stop_reason == "refusal"
         truncated = stop_reason == "max_tokens"
 
@@ -2998,7 +3426,8 @@ def query_anthropic_with_reprompt(
             print("[Anthropic] Successfully verified output format, workspace limits, and object clearance!")
             turn_messages.append({"role": "assistant", "content": assistant_blocks})
             parsed["updated_history"] = turn_messages
-            parsed["response_id"] = None  # Stateless API: context lives in updated_history.
+            # Stateless API: context lives in updated_history. CLI: the session holds it.
+            parsed["response_id"] = current_session if use_cli else None
             parsed["context_tokens"] = total_tokens
             parsed["call_total_tokens"] = call_total_tokens
             parsed["call_prompt_tokens"] = call_prompt_tokens
@@ -3776,16 +4205,33 @@ class LLMQueryController:
         # None means "provider/model default": low for every provider and model.
         requested_effort = getattr(args, "reasoning_effort", None)
         self.reasoning_effort = requested_effort or "low"
-        if self.provider == "anthropic":
+        # Model and backend first: OpenAI -> Codex CLI, Anthropic -> Claude
+        # CLI except Fable -> API, unless --llm-backend api.
+        requested_backend = getattr(args, "llm_backend", "auto") or "auto"
+        try:
+            if self.provider == "anthropic":
+                self.model = normalize_anthropic_model(args.model)
+                self.reasoning_effort = (
+                    requested_effort or ANTHROPIC_MODEL_SPECS[self.model]["default_effort"]
+                )
+            elif self.provider == "openai":
+                self.model = normalize_model_name(args.model if args.model else "gpt-6.2-sol")
+            else:
+                self.model = args.model if args.model else "deepseek-r1:32b"
+            self.llm_backend = resolve_llm_backend(self.provider, self.model, requested_backend)
+        except ValueError as e:
+            raise SystemExit(f"[Error] {e}")
+        if self.provider == "anthropic" and self.llm_backend == "cli":
+            self.api_key = None
+            self.api_base = None
+            self.anthropic_fallbacks = "none"
+            self.anthropic_client = None
+            print(f"[Config] LLM Provider: Anthropic via Claude CLI (model: {self.model}, reasoning_effort: "
+                  f"{self.reasoning_effort}{' (model default)' if not requested_effort else ''}; "
+                  "API-only options (fast mode, refusal fallbacks, task budget) are off)")
+        elif self.provider == "anthropic":
             if anthropic is None:
                 raise SystemExit("[Error] --provider anthropic requires the 'anthropic' package: pip install anthropic")
-            try:
-                self.model = normalize_anthropic_model(args.model)
-            except ValueError as e:
-                raise SystemExit(f"[Error] {e}")
-            self.reasoning_effort = (
-                requested_effort or ANTHROPIC_MODEL_SPECS[self.model]["default_effort"]
-            )
             self.api_key = resolve_anthropic_api_key(getattr(args, "anthropic_api_key", None))
             self.api_base = None
             self.anthropic_fallbacks = getattr(args, "anthropic_fallbacks", "default")
@@ -3804,13 +4250,16 @@ class LLMQueryController:
             else:
                 print("[WARNING] No ANTHROPIC_API_KEY found in the environment or .env; "
                       "relying on the SDK's credential chain (e.g. `ant auth login`).")
+        elif self.provider == "openai" and self.llm_backend == "cli":
+            self.api_key = None
+            self.api_base = None
+            print(f"[Config] LLM Provider: OpenAI via Codex CLI (model: {self.model}, "
+                  f"service_tier: {self.service_tier}, reasoning_effort: {self.reasoning_effort})")
         elif self.provider == "openai":
             self.api_key = resolve_openai_api_key(
                 getattr(args, "api_key", None), getattr(args, "api_key_file", None)
             )
             self.api_base = getattr(args, "api_base", "https://api.openai.com/v1")
-            raw_model = args.model if args.model else "gpt-6.2-sol"
-            self.model = normalize_model_name(raw_model)
             print(f"[Config] LLM Provider: OpenAI (model: {self.model}, service_tier: {self.service_tier}, reasoning_effort: {self.reasoning_effort}, API base: {self.api_base})")
             if self.api_key:
                 masked = self.api_key[:7] + "..." + self.api_key[-4:] if len(self.api_key) > 12 else "***"
@@ -3824,8 +4273,16 @@ class LLMQueryController:
         else:
             self.api_key = None
             self.api_base = None
-            self.model = args.model if args.model else "deepseek-r1:32b"
             print(f"[Config] LLM Provider: Ollama (model: {self.model}, URL: {args.ollama_url})")
+        if self.llm_backend == "cli":
+            cli_name, cli_env = (("claude", CLAUDE_CLI_ENV) if self.provider == "anthropic"
+                                 else ("codex", CODEX_CLI_ENV))
+            try:
+                print(f"[Config] {cli_name} CLI: {_cli_executable(cli_env, cli_name)}")
+            except LLMCLIError as e:
+                # Not fatal here (mocked/offline runs never query); a real
+                # query raises the same error.
+                print(f"\n[WARNING] {e}\n")
 
         # Broadcaster
         self.broadcaster = LCMBroadcaster(
@@ -4533,6 +4990,9 @@ class LLMQueryController:
                 max_tokens=max_tokens,
                 reasoning_effort=self.reasoning_effort,
                 fallbacks=getattr(self, "anthropic_fallbacks", "default"),
+                backend=getattr(self, "llm_backend", "api"),
+                session_id=self.last_response_id,
+                request_timeout=getattr(self.args, "request_timeout", 600),
                 event_idx=self.event_count,
                 token_logger=self.token_logger,
                 workspace_limits=self.workspace_limits,
@@ -4550,7 +5010,7 @@ class LLMQueryController:
                 reasoning_trace_logger=getattr(self, "reasoning_trace_logger", None),
             )
         elif self.provider == "openai":
-            if not self.api_key:
+            if getattr(self, "llm_backend", "api") != "cli" and not self.api_key:
                 self.api_key = resolve_openai_api_key(
                     getattr(self.args, "api_key", None), getattr(self.args, "api_key_file", None)
                 )
@@ -4588,6 +5048,7 @@ class LLMQueryController:
                 response_format=getattr(self, "response_format", None),
                 request_timeout=getattr(self.args, "request_timeout", 600),
                 reasoning_trace_logger=getattr(self, "reasoning_trace_logger", None),
+                backend=getattr(self, "llm_backend", "api"),
             )
         else:
             parsed_llm = query_ollama_with_reprompt(
@@ -4766,6 +5227,16 @@ def main(controller_cls=LLMQueryController, configure_parser=None):
         choices=["openai", "anthropic", "ollama"],
         default="anthropic",
         help="LLM provider: 'openai' (default), 'anthropic' (Claude Opus / Fable), or 'ollama'",
+    )
+    parser.add_argument(
+        "--llm-backend", "--llm_backend",
+        type=str,
+        choices=list(LLM_BACKENDS),
+        default="auto",
+        help="How to reach the model: 'auto' (default: OpenAI models via the Codex CLI, Anthropic "
+             "models via the Claude CLI except Fable, which is not in the Claude CLI by default and "
+             "uses the Anthropic API), 'cli' (same, but error for Fable), or 'api' (HTTP APIs for all). "
+             f"Executables come from PATH or ${CODEX_CLI_ENV} / ${CLAUDE_CLI_ENV}.",
     )
     parser.add_argument(
         "--anthropic-api-key",

@@ -14,7 +14,6 @@
 #include "systems/primitives/subvector_pass_through.h"
 #include "systems/robot_lcm_systems.h"
 #include "systems/primitives/object_pose_noise.h"
-#include "systems/visualization/goal_object_ghost.h"
 #include "systems/visualization/meshcat_figure_controls.h"
 #include "systems/visualization/meshcat_hide.h"
 #include "systems/visualization/noisy_object_state_visualizer.h"
@@ -22,6 +21,7 @@
 
 #include "drake/common/yaml/yaml_io.h"
 #include "drake/geometry/meshcat_visualizer.h"
+#include "drake/geometry/proximity/obj_to_surface_mesh.h"
 #include "drake/lcm/drake_lcm.h"
 #include "drake/lcm/lcm_messages.h"
 #include "drake/multibody/parsing/parser.h"
@@ -48,14 +48,11 @@ DEFINE_bool(show_llm_subgoal, true,
 DEFINE_bool(show_llm_sample, true,
             "Draw the LLM's joint sample (LLM_sample, joint model only) as a "
             "translucent green hand: the posture repositioning moves to");
-DEFINE_bool(show_c3_plan, true,
-            "Draw C3's plan: fingertip model, the actor plan's knot positions "
-            "as spheres fading along the horizon; joint model (--model=joint), "
-            "a translucent orange hand and cube at the plan's last knot. "
-            "Hidden while C3 is not solving");
+DEFINE_bool(show_c3_plan, false,
+            "Show the hand and cube plans at startup. Meshcat's c3_hand_plan "
+            "and c3_cube_plan checkboxes control them independently");
 DEFINE_bool(show_c3_goal, true,
-            "Draw C3's goal cube pose (its target state channel) as a "
-            "translucent blue cube");
+            "Outline the cube pose from C3's running target state channel");
 DEFINE_double(omega_arrow_scale, .01,
               "Cube angular velocity arrows from the cube center (m per rad/s; "
               "0: off): orange = C3's plan (first knot interval), green = "
@@ -67,10 +64,10 @@ DEFINE_string(tip_boxes_file, "examples/wuji/test/results/fingertip_llm_limits.j
               "The fingertip controller's tip boxes (its --llm_limits_file), "
               "drawn per finger as translucent boxes and reloaded whenever "
               "the controller rewrites the file");
-DEFINE_string(show_tip_boxes, "all",
-              "Fingers whose tip box is shown at startup (default: all, or "
-              "none with --figure_mode): all, none, or a comma "
-              "list of thumb, index_finger, middle_finger, ring_finger, pinky. "
+DEFINE_string(show_tip_boxes, "none",
+              "Tip box overlay: none disables it (default). Use all or a comma "
+              "list of thumb, index_finger, middle_finger, ring_finger, pinky "
+              "to select which boxes are visible at startup. "
               "Meshcat's \"Tip box: <finger>\" buttons toggle each one");
 
 DEFINE_string(object_vis_model, "",
@@ -248,32 +245,76 @@ int DoMain(int argc, char** argv) {
                                                settings.channels.c3_target_state_channel);
   drake::lcm::Subscriber<lcmt_timestamped_saved_traj> object_plan(
       &bus, settings.channels.c3_object_curr_plan_channel);
-  // Every drawing below is created once. Its "visible" property (the Scene
-  // checkbox) is the user's: it is set at most once, at creation, and never
-  // again, so an unchecked drawing stays off. Drawings without data are
-  // shrunk to nothing instead (HideByScale), and redraws only move/scale them
-  // (SetObject again would reset the checkbox in the browser).
+  // Set initial visibility once so Meshcat's Scene checkboxes stay under
+  // user control. Shrink drawings without data instead (HideByScale).
   using systems::HideByScale;
   const drake::geometry::Box cube_box(kCubeSize, kCubeSize, kCubeSize);
-  meshcat->SetObject("c3_goal", cube_box, Rgba(.2, .45, 1, .3));
-  HideByScale(meshcat.get(), "c3_goal");
-  meshcat->SetObject("c3_plan/cube", cube_box, Rgba(1, .55, 0, .3));
-  HideByScale(meshcat.get(), "c3_plan/cube");
-  std::unique_ptr<multibody::MultiposeVisualizer> plan_hand;
+  const Rgba plan_color(1, .55, 0, .55);
+  const std::string plan_hand_path = "c3_hand_plan";
+  const std::string plan_hand_mesh_path = plan_hand_path + "/hand";
+  const std::string plan_cube_path = "c3_cube_plan";
+  const std::string plan_omega_path = plan_cube_path + "/omega";
+  const std::string goal_path = "c3_goal";
+  // Draw the target just outside the cube faces so the outline stays
+  // visible when the cube reaches it.
+  constexpr double kOutlineHalfSize = kCubeSize / 2 + .00075;
+  Eigen::Matrix<double, 3, 12> edge_start, edge_end;
+  int edge = 0;
+  for (int axis = 0; axis < 3; ++axis) {
+    for (double u : {-kOutlineHalfSize, kOutlineHalfSize}) {
+      for (double v : {-kOutlineHalfSize, kOutlineHalfSize}) {
+        Vector3d start, end;
+        start[axis] = -kOutlineHalfSize;
+        start[(axis + 1) % 3] = u;
+        start[(axis + 2) % 3] = v;
+        end = start;
+        end[axis] = kOutlineHalfSize;
+        edge_start.col(edge) = start;
+        edge_end.col(edge++) = end;
+      }
+    }
+  }
+  if (FLAGS_show_c3_goal) {
+    meshcat->SetLineSegments(goal_path, edge_start, edge_end, 3.0,
+                             Rgba(1, .74, .24, 1));
+    HideByScale(meshcat.get(), goal_path);
+  }
+  struct PlanMesh {
+    drake::multibody::BodyIndex body;
+    RigidTransformd X_BG;
+    std::string path;
+  };
+  std::vector<PlanMesh> plan_meshes;
+  std::unique_ptr<drake::systems::Context<double>> plan_context;
+  const auto draw_plan_hand = [&](const Eigen::Ref<const VectorXd>& q) {
+    if (!plan_context) {
+      plan_context = plant.CreateDefaultContext();
+      const auto& inspector = scene_graph->model_inspector();
+      for (const auto& body : plant.GetBodyIndices(hand)) {
+        const auto& link = plant.get_body(body);
+        for (const auto id : plant.GetVisualGeometriesForBody(link)) {
+          const auto* mesh =
+              dynamic_cast<const drake::geometry::Mesh*>(&inspector.GetShape(id));
+          if (!mesh) continue;
+          const std::string path = plan_hand_mesh_path + "/" + link.name() + "/" +
+                                   inspector.GetName(id);
+          meshcat->SetObject(path, drake::geometry::ReadObjToTriangleSurfaceMesh(
+                                       mesh->source(), mesh->scale3()),
+                             plan_color, /*wireframe=*/true);
+          plan_meshes.push_back({body, inspector.GetPoseInFrame(id), path});
+        }
+      }
+    }
+    plant.SetPositions(plan_context.get(), hand, q);
+    for (const auto& mesh : plan_meshes) {
+      meshcat->SetTransform(
+          mesh.path, plant.EvalBodyPoseInWorld(*plan_context,
+                                               plant.get_body(mesh.body)) *
+                         mesh.X_BG);
+    }
+  };
   const auto kinematics = Load<Kinematics>("examples/wuji/calibration/" +
                                            settings.hand + "_kinematics.json");
-  if (FLAGS_show_c3_plan) {
-    plan_hand = std::make_unique<multibody::MultiposeVisualizer>(
-        hand_path, 1, Eigen::VectorXd::Constant(1, .35),
-        settings.hand.substr(0, 1) + "_mount", meshcat, "c3_plan_hand",
-        Eigen::Vector3d(1, .55, 0), "c3_plan/hand",
-        RigidTransformd(drake::math::RollPitchYawd(kinematics.mount_rpy),
-                        Vector3d::Zero()));
-    // Its first draw sets its "visible" (Drake's MeshcatVisualizer): now,
-    // at creation; shrunk away until the first plan.
-    plan_hand->DrawPoses(settings.initial_q);
-    HideByScale(meshcat.get(), "c3_plan/hand");
-  }
   // An arrow (cylinder) along w from origin, FLAGS_omega_arrow_scale m per
   // rad/s: a unit-length cylinder, created once, scaled to the length.
   std::set<std::string> arrows;
@@ -294,25 +335,21 @@ int DoMain(int argc, char** argv) {
     meshcat->SetTransform(path, X);
   };
   auto arrow_drawn = std::chrono::steady_clock::now();
-  // Set once at startup; stale plans are shrunk away, never hidden.
-  meshcat->SetProperty("c3_plan", "visible", FLAGS_show_c3_plan);
-  HideByScale(meshcat.get(), "c3_plan/current");
+  for (const auto& path : {plan_hand_path, plan_cube_path}) {
+    meshcat->SetProperty(path, "visible", FLAGS_show_c3_plan);
+    HideByScale(meshcat.get(), path);
+  }
   // Tip boxes: one translucent box per finger at tip_boxes/<finger>, toggled
   // by its Meshcat button.
   const std::array<Rgba, kFingers> box_colors{
       Rgba(.9, .2, .2, .15), Rgba(.95, .6, .1, .15), Rgba(.2, .7, .2, .15),
       Rgba(.2, .4, .95, .15), Rgba(.6, .3, .85, .15)};
   std::set<std::string> shown_fingers;
-  // Figures start without tip boxes unless --show_tip_boxes says otherwise.
-  const std::string show_tip_boxes =
-      FLAGS_figure_mode &&
-              gflags::GetCommandLineFlagInfoOrDie("show_tip_boxes").is_default
-          ? "none"
-          : FLAGS_show_tip_boxes;
-  if (show_tip_boxes == "all") {
+  const bool tip_boxes_enabled = FLAGS_show_tip_boxes != "none";
+  if (FLAGS_show_tip_boxes == "all") {
     shown_fingers.insert(kFingerNames.begin(), kFingerNames.end());
-  } else if (show_tip_boxes != "none") {
-    std::stringstream list(show_tip_boxes);
+  } else if (tip_boxes_enabled) {
+    std::stringstream list(FLAGS_show_tip_boxes);
     for (std::string name; std::getline(list, name, ',');) {
       if (std::find(kFingerNames.begin(), kFingerNames.end(), name) == kFingerNames.end())
         throw std::runtime_error("--show_tip_boxes: unknown finger " + name +
@@ -323,9 +360,11 @@ int DoMain(int argc, char** argv) {
   }
   std::array<bool, kFingers> box_shown{}, box_created{};
   std::array<int, kFingers> box_clicks{};
-  for (int f = 0; f < kFingers; ++f) {
-    box_shown[f] = shown_fingers.count(kFingerNames[f]) > 0;
-    meshcat->AddButton("Tip box: " + kFingerNames[f]);
+  if (tip_boxes_enabled) {
+    for (int f = 0; f < kFingers; ++f) {
+      box_shown[f] = shown_fingers.count(kFingerNames[f]) > 0;
+      meshcat->AddButton("Tip box: " + kFingerNames[f]);
+    }
   }
   std::filesystem::file_time_type boxes_written{};
   auto boxes_checked = std::chrono::steady_clock::now() - std::chrono::seconds(1);
@@ -370,6 +409,23 @@ int DoMain(int argc, char** argv) {
       meshcat->SetTransform(path, X);
     }
   };
+  const auto poll_tip_boxes = [&] {
+    const auto now = std::chrono::steady_clock::now();
+    if (now - boxes_checked > std::chrono::seconds(1)) {
+      boxes_checked = now;
+      load_tip_boxes();
+    }
+    for (int f = 0; f < kFingers; ++f) {
+      const int clicks = meshcat->GetButtonClicks("Tip box: " + kFingerNames[f]);
+      if (clicks == box_clicks[f]) continue;
+      if ((clicks - box_clicks[f]) % 2) {
+        box_shown[f] = !box_shown[f];
+        meshcat->SetProperty("tip_boxes/" + kFingerNames[f], "visible",
+                             box_shown[f]);
+      }
+      box_clicks[f] = clicks;
+    }
+  };
   std::unique_ptr<systems::ObjectStateTriad> true_triad;
   if (draw_triads)
     true_triad = std::make_unique<systems::ObjectStateTriad>(
@@ -391,22 +447,15 @@ int DoMain(int argc, char** argv) {
   }
   // Figure mode: a figure window whose Scene checkboxes stay as the user
   // sets them, cube alpha, freeze and capture (meshcat_figure_controls.h).
-  // Figure mode: the cube at C3's final goal, translucent ("goal alpha").
-  drake::lcm::Subscriber<lcmt_c3_state> final_goal(
-      &bus, settings.channels.c3_final_target_state_channel);
-  int64_t final_goal_count = 0;
-  std::unique_ptr<systems::GoalObjectGhost> goal_ghost;
   std::unique_ptr<systems::MeshcatFigureControls> figure;
   if (FLAGS_figure_mode) {
-    goal_ghost = std::make_unique<systems::GoalObjectGhost>(
-        meshcat, std::vector<std::string>{object_model},
-        "goal_object");
     std::string cube_path = vp.prefix + "/" + plant.GetModelInstanceName(cube);
     for (size_t at; (at = cube_path.find("::")) != std::string::npos;)
       cube_path.replace(at, 2, "/");
     figure = std::make_unique<systems::MeshcatFigureControls>(
         meshcat, "wuji_" + settings.hand, std::vector<std::string>{cube_path},
-        std::vector<std::string>{"goal_object"});
+        FLAGS_show_c3_goal ? std::vector<std::string>{goal_path}
+                           : std::vector<std::string>{});
   }
   // Figure mode: turn the cube about the world z axis while the experiment
   // is frozen. wuji_sim (paused, not stopped) applies the slider's angle to
@@ -447,28 +496,138 @@ int DoMain(int argc, char** argv) {
       yaw_sent = now;
     }
   };
-  int64_t subgoal_count = 0, plan_count = 0, object_plan_count = 0, c3_goal_count = 0;
-  int plan_knots = 0;     // Knots in the current plan.
-  int knots_created = 0;  // Knots with spheres created so far.
-  bool plan_hand_shown = false;
-  double plan_time = -1;
-  bool plan_visible = false;
+  int64_t subgoal_count = 0, plan_count = 0, object_plan_count = 0,
+          c3_goal_count = 0;
+  int tip_knots = 0, tip_knots_created = 0;
+  int cube_knots = 0, cube_knots_created = 0;
+  double hand_plan_time = -1, cube_plan_time = -1;
+  bool hand_plan_visible = false, cube_plan_visible = false;
+  const auto tip_knot_path = [&](int k) {
+    return plan_hand_path + "/knot_" + std::to_string(k);
+  };
+  const auto poll_hand_plan = [&] {
+    if (plan.count() == plan_count) return;
+    plan_count = plan.count();
+    hand_plan_time = -1;
+    const LcmTrajectory actor(plan.message().saved_traj);
+    const bool joint = actor.HasTrajectory("joint_position_target");
+    const std::string name =
+        joint ? "joint_position_target" : "end_effector_position_target";
+    if (!actor.HasTrajectory(name)) return;
+
+    const MatrixXd& knots = actor.GetTrajectory(name).datapoints;
+    const int n = knots.cols();
+    const int expected_rows = joint ? 2 * kJoints : 6 * kFingers;
+    if (n == 0 || knots.rows() != expected_rows || !knots.allFinite()) return;
+    if (joint) {
+      draw_plan_hand(knots.col(n - 1).head(kJoints));
+      meshcat->SetTransform(plan_hand_mesh_path, RigidTransformd());
+    } else {
+      if (plan_context) HideByScale(meshcat.get(), plan_hand_mesh_path);
+      for (int k = 0; k < n; ++k) {
+        const std::string knot = tip_knot_path(k);
+        for (int f = 0; f < kFingers; ++f) {
+          const std::string path = knot + "/" + kFingerNames[f];
+          if (k >= tip_knots_created)
+            meshcat->SetObject(
+                path, drake::geometry::Sphere(FLAGS_plan_sphere_radius),
+                Rgba(1, .55, 0, .7 - .45 * k / std::max(1, n - 1)));
+          meshcat->SetTransform(
+              path, RigidTransformd(Vector3d(knots.block<3, 1>(3 * f, k))));
+        }
+        if (k >= tip_knots && k < tip_knots_created)
+          meshcat->SetTransform(knot, RigidTransformd());
+      }
+      tip_knots_created = std::max(tip_knots_created, n);
+    }
+    const int visible_knots = joint ? 0 : n;
+    for (int k = visible_knots; k < tip_knots; ++k)
+      HideByScale(meshcat.get(), tip_knot_path(k));
+    tip_knots = visible_knots;
+    hand_plan_time = plan.message().utime * 1e-6;
+  };
+  const auto cube_knot_path = [&](int k) {
+    return plan_cube_path + "/knot_" + std::to_string(k);
+  };
+  const auto poll_cube_plan = [&] {
+    if (object_plan.count() == object_plan_count) return;
+    object_plan_count = object_plan.count();
+    cube_plan_time = -1;
+    const LcmTrajectory object(object_plan.message().saved_traj);
+    if (!object.HasTrajectory("object_position_target_0") ||
+        !object.HasTrajectory("object_orientation_target_0")) return;
+
+    const auto& p = object.GetTrajectory("object_position_target_0");
+    const auto& o = object.GetTrajectory("object_orientation_target_0");
+    const int n = o.datapoints.cols();
+    if (n == 0 || p.datapoints.rows() < 3 || p.datapoints.cols() != n ||
+        !p.datapoints.allFinite() || o.datapoints.rows() != 4 ||
+        !o.datapoints.allFinite() ||
+        (o.datapoints.colwise().norm().array() <= 1e-6).any()) return;
+
+    const auto rotation = [&](int k) {
+      return Eigen::Quaterniond(o.datapoints(0, k), o.datapoints(1, k),
+                                o.datapoints(2, k), o.datapoints(3, k)).normalized();
+    };
+    // Fade later poses as in the sampling C3 object trajectory display.
+    for (int k = 0; k < n; ++k) {
+      const std::string path = cube_knot_path(k);
+      const double alpha = .5 - .4 * k / std::max(1, n - 1);
+      if (k >= cube_knots_created)
+        meshcat->SetObject(path, cube_box, Rgba(1, .55, 0, alpha));
+      else if (n != cube_knots)
+        meshcat->SetProperty(path, "opacity", alpha);
+      meshcat->SetTransform(
+          path, RigidTransformd(rotation(k), p.datapoints.col(k).head<3>()));
+    }
+    for (int k = n; k < cube_knots; ++k)
+      HideByScale(meshcat.get(), cube_knot_path(k));
+    cube_knots = n;
+    cube_knots_created = std::max(cube_knots_created, n);
+    if (FLAGS_omega_arrow_scale > 0 && n >= 2 &&
+        o.time_vector.size() == n && o.time_vector(1) > o.time_vector(0)) {
+      const double dt = o.time_vector(1) - o.time_vector(0);
+      const Eigen::AngleAxisd turn(rotation(1) * rotation(0).inverse());
+      draw_arrow(plan_omega_path, p.datapoints.col(0).head<3>(),
+                 turn.angle() / dt * turn.axis(), Rgba(1, .45, 0, .9));
+    } else if (arrows.count(plan_omega_path)) {
+      HideByScale(meshcat.get(), plan_omega_path);
+    }
+    cube_plan_time = object_plan.message().utime * 1e-6;
+  };
+  const auto update_plan_visibility = [&](const std::string& path,
+                                          double time, bool* visible) {
+    // Shrink each overlay independently when its plan expires or the sim
+    // resets, leaving the user's Scene checkboxes in place.
+    const double age = state.count() ? state.message().utime * 1e-6 - time
+                                     : std::numeric_limits<double>::infinity();
+    const bool fresh = time >= 0 && age >= -.3 && age < .3;
+    if (fresh == *visible) return;
+    *visible = fresh;
+    if (fresh)
+      meshcat->SetTransform(path, RigidTransformd());
+    else
+      HideByScale(meshcat.get(), path);
+  };
+  const auto draw_c3_goal = [&](const lcmt_c3_state& message) {
+    // The cube pose follows 15 fingertip coordinates or 20 joints.
+    const int offset = message.num_states == 43 ? 15 : message.num_states == 53 ? 20 : -1;
+    if (offset >= 0 && message.state.size() == size_t(message.num_states)) {
+      const Eigen::Quaterniond q(message.state[offset], message.state[offset + 1],
+                                 message.state[offset + 2], message.state[offset + 3]);
+      const Vector3d position(message.state[offset + 4], message.state[offset + 5],
+                              message.state[offset + 6]);
+      if (q.coeffs().allFinite() && q.norm() > .5 && position.allFinite()) {
+        meshcat->SetTransform(goal_path, RigidTransformd(q.normalized(), position));
+        return;
+      }
+    }
+    HideByScale(meshcat.get(), goal_path);
+  };
   simulator.set_monitor([&](const drake::systems::Context<double>&) {
     if (figure) figure->Poll();
     if (yaw_edit) poll_yaw_edit();
-    if (std::chrono::steady_clock::now() - boxes_checked > std::chrono::seconds(1)) {
-      boxes_checked = std::chrono::steady_clock::now();
-      load_tip_boxes();
-    }
-    for (int f = 0; f < kFingers; ++f) {
-      const int clicks = meshcat->GetButtonClicks("Tip box: " + kFingerNames[f]);
-      if (clicks == box_clicks[f]) continue;
-      if ((clicks - box_clicks[f]) % 2) {
-        box_shown[f] = !box_shown[f];
-        meshcat->SetProperty("tip_boxes/" + kFingerNames[f], "visible", box_shown[f]);
-      }
-      box_clicks[f] = clicks;
-    }
+    if (tip_boxes_enabled) poll_tip_boxes();
     if (true_triad)
       true_triad->Draw(cube_context.get_abstract_state<lcmt_object_state>(0));
     if (FLAGS_omega_arrow_scale > 0 &&
@@ -480,39 +639,9 @@ int DoMain(int argc, char** argv) {
                    Vector3d(cube.velocity[0], cube.velocity[1], cube.velocity[2]),
                    Rgba(.1, .75, .25, .9));
     }
-    if (goal_ghost && final_goal.count() != final_goal_count) {
-      final_goal_count = final_goal.count();
-      const auto& message = final_goal.message();
-      // The cube pose follows the actor block: 15 fingertip coordinates
-      // (fingertip model) or 20 joints.
-      const int offset = message.num_states == 43 ? 15 : message.num_states == 53 ? 20 : -1;
-      if (offset >= 0 && message.state.size() == size_t(message.num_states)) {
-        const Eigen::Quaterniond q(message.state[offset], message.state[offset + 1],
-                                   message.state[offset + 2], message.state[offset + 3]);
-        if (q.norm() > .5)
-          goal_ghost->DrawPose(
-              0, RigidTransformd(q.normalized(),
-                                 Vector3d(message.state[offset + 4], message.state[offset + 5],
-                                          message.state[offset + 6])));
-      }
-    }
     if (FLAGS_show_c3_goal && c3_goal.count() != c3_goal_count) {
       c3_goal_count = c3_goal.count();
-      const auto& message = c3_goal.message();
-      const int offset = message.num_states == 43 ? 15 : message.num_states == 53 ? 20 : -1;
-      bool show = offset >= 0 && message.state.size() == size_t(message.num_states);
-      if (show) {
-        const Eigen::Quaterniond q(message.state[offset], message.state[offset + 1],
-                                   message.state[offset + 2], message.state[offset + 3]);
-        show = q.norm() > .5;
-        if (show)
-          meshcat->SetTransform(
-              "c3_goal",
-              RigidTransformd(q.normalized(),
-                              Vector3d(message.state[offset + 4], message.state[offset + 5],
-                                       message.state[offset + 6])));
-      }
-      if (!show) HideByScale(meshcat.get(), "c3_goal");
+      draw_c3_goal(c3_goal.message());
     }
     if (noisy_state && noisy_state->count() != noisy_count) {
       noisy_count = noisy_state->count();
@@ -556,87 +685,10 @@ int DoMain(int argc, char** argv) {
         }
       }
     }
-    if (FLAGS_show_c3_plan) {
-      if (plan.count() != plan_count) {
-        plan_count = plan.count();
-        const LcmTrajectory saved(plan.message().saved_traj);
-        // Fingertip model only: 15 tip positions over 15 tip velocities.
-        if (saved.HasTrajectory("end_effector_position_target")) {
-          const MatrixXd& knots =
-              saved.GetTrajectory("end_effector_position_target").datapoints;
-          if (knots.rows() == 30 && knots.allFinite()) {
-            plan_time = plan.message().utime * 1e-6;
-            // Knots are created once and never deleted: unused ones shrink.
-            for (int k = 0; k < knots.cols(); ++k) {
-              const std::string knot = "c3_plan/current/knot" + std::to_string(k);
-              for (int f = 0; f < kFingers; ++f) {
-                const std::string path = knot + "/" + kFingerNames[f];
-                if (k >= knots_created)
-                  meshcat->SetObject(
-                      path, drake::geometry::Sphere(FLAGS_plan_sphere_radius),
-                      Rgba(1, .55, 0, .7 - .45 * k / std::max<int>(1, knots.cols() - 1)));
-                meshcat->SetTransform(path,
-                                      RigidTransformd(Vector3d(knots.block<3, 1>(3 * f, k))));
-              }
-              if (k >= plan_knots && k < knots_created)
-                meshcat->SetTransform(knot, RigidTransformd());
-            }
-            for (int k = knots.cols(); k < plan_knots; ++k)
-              HideByScale(meshcat.get(), "c3_plan/current/knot" + std::to_string(k));
-            knots_created = std::max<int>(knots_created, knots.cols());
-            plan_knots = knots.cols();
-          }
-        } else if (saved.HasTrajectory("joint_position_target") && plan_hand) {
-          // Joint model: 20 joint positions over 20 velocities per knot.
-          const MatrixXd& knots = saved.GetTrajectory("joint_position_target").datapoints;
-          if (knots.rows() == 40 && knots.allFinite()) {
-            plan_time = plan.message().utime * 1e-6;
-            plan_hand->DrawPoses(knots.col(knots.cols() - 1).head(20));
-            if (!plan_hand_shown) meshcat->SetTransform("c3_plan/hand", RigidTransformd());
-            plan_hand_shown = true;
-          }
-        }
-      }
-      if (object_plan.count() != object_plan_count) {
-        object_plan_count = object_plan.count();
-        const LcmTrajectory saved(object_plan.message().saved_traj);
-        if (saved.HasTrajectory("object_position_target_0") &&
-            saved.HasTrajectory("object_orientation_target_0")) {
-          const auto& p = saved.GetTrajectory("object_position_target_0");
-          const auto& o = saved.GetTrajectory("object_orientation_target_0");
-          const int n = o.datapoints.cols();
-          if (n >= 2 && o.datapoints.rows() == 4 && o.datapoints.allFinite()) {
-            const auto quaternion = [&](int k) {
-              return Eigen::Quaterniond(o.datapoints(0, k), o.datapoints(1, k),
-                                        o.datapoints(2, k), o.datapoints(3, k))
-                  .normalized();
-            };
-            meshcat->SetTransform("c3_plan/cube",
-                                  RigidTransformd(quaternion(n - 1),
-                                                  p.datapoints.col(n - 1).head<3>()));
-            const double dt = o.time_vector(1) - o.time_vector(0);
-            const Eigen::AngleAxisd turn(quaternion(1) * quaternion(0).inverse());
-            if (FLAGS_omega_arrow_scale > 0 && dt > 0) {
-              const auto& cube = cube_context.get_abstract_state<lcmt_object_state>(0);
-              draw_arrow("c3_plan/omega",
-                         Vector3d(cube.position[4], cube.position[5], cube.position[6]),
-                         turn.angle() / dt * turn.axis(), Rgba(1, .45, 0, .9));
-            }
-          }
-        }
-      }
-      // Hide a plan C3 no longer refreshes (no solves: a scripted
-      // reposition, PD playback, success).
-      const bool fresh = plan_time >= 0 && state.count() &&
-                         state.message().utime * 1e-6 - plan_time < .3;
-      if (fresh != plan_visible) {
-        plan_visible = fresh;
-        if (fresh)
-          meshcat->SetTransform("c3_plan/current", RigidTransformd());
-        else
-          HideByScale(meshcat.get(), "c3_plan/current");
-      }
-    }
+    poll_hand_plan();
+    poll_cube_plan();
+    update_plan_visibility(plan_hand_path, hand_plan_time, &hand_plan_visible);
+    update_plan_visibility(plan_cube_path, cube_plan_time, &cube_plan_visible);
     return drake::systems::EventStatus::Succeeded();
   });
   std::cout << meshcat->web_url() << std::endl;

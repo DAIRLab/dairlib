@@ -132,11 +132,7 @@ def configure_parser(parser):
                              "(default: osc_params end_effector_acceleration)")
     parser.set_defaults(prompt_base_file=str(ROOT/"model_prompt_fingertip_pd_base.txt"),
                         prompt_update_file=str(ROOT/"model_prompt_fingertip_pd_update.txt"),
-                        trajectory_json_file=str(ROOT/"test/results/first_stage_fingertip_trajectory.json"),
-                        max_tokens=10000)
-    for action in parser._actions:
-        if action.dest == "max_tokens":
-            action.help = "Maximum response tokens (later prompts in a context; Wuji fingertip PD default: 10000)"
+                        trajectory_json_file=str(ROOT/"test/results/first_stage_fingertip_trajectory.json"))
 
 
 if __name__ == "__main__":

@@ -723,11 +723,6 @@ class LLMPDQueryController(base.LLMQueryController):
 
 def configure_parser(parser):
     parser.description = "Query an LLM for LLM_pd_controller samples, subgoals, and trajectories."
-    # Hard cap on output tokens (thinking included); the user's budget limit.
-    parser.set_defaults(max_tokens=10000)
-    for action in parser._actions:
-        if action.dest == "max_tokens":
-            action.help = "Maximum generation/completion tokens for LLM response (later prompts in a context; PD default: 10000; use -1 for unlimited)"
     parser.add_argument("--trajectory-channel", default=None,
                         help="Override LLM_ee_trajectory LCM channel")
     parser.add_argument("--trajectory-json-file", default="first_stage_trajectory.json",

@@ -170,11 +170,7 @@ def configure_parser(parser):
     configure_wuji_parser(parser)
     parser.set_defaults(prompt_base_file=str(ROOT/"model_prompt_pd_base.txt"),
                         prompt_update_file=str(ROOT/"model_prompt_pd_update.txt"),
-                        trajectory_json_file=str(ROOT/"test/results/first_stage_trajectory.json"),
-                        max_tokens=10000)
-    for action in parser._actions:
-        if action.dest == "max_tokens":
-            action.help = "Maximum response tokens (later prompts in a context; Wuji PD default: 10000)"
+                        trajectory_json_file=str(ROOT/"test/results/first_stage_trajectory.json"))
 
 
 if __name__ == "__main__":

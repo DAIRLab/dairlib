@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <map>
 #include <queue>
 #include <string>
 #include <vector>
@@ -192,15 +193,25 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
   // bodies of the pair's two geometries): e.g. one contact per finger link
   // when every pair is a link's contact sphere against the object. If too few
   // distinct body pairs exist, the closest skipped pairs fill the remaining
-  // slots.
+  // slots. body_alias maps a body to the body it counts as (e.g. two finger
+  // links treated as one link); unmapped bodies count as themselves.
   static std::vector<SortedPair<GeometryId>> GetClosestPairsOnePerBodyPair(
       const drake::multibody::MultibodyPlant<double>& plant,
       const drake::systems::Context<double>& context,
-      const std::vector<SortedPair<GeometryId>>& pairs, int num_to_select);
+      const std::vector<SortedPair<GeometryId>>& pairs, int num_to_select,
+      const std::map<drake::multibody::BodyIndex, drake::multibody::BodyIndex>&
+          body_alias = {});
   // Contact-pair groups that resolve at most one contact per body pair
   // (GetClosestPairsOnePerBodyPair); exclusive with the groups above.
   void set_one_contact_per_body_pair_groups(std::vector<int> groups) {
     one_contact_per_body_pair_groups_ = std::move(groups);
+  }
+  // For those groups: count body `from` as body `to` when choosing at most one
+  // contact per body pair (contact resolution only; the LCS keeps both
+  // bodies' geometry).
+  void set_contact_resolution_body_alias(drake::multibody::BodyIndex from,
+                                         drake::multibody::BodyIndex to) {
+    contact_resolution_body_alias_[from] = to;
   }
   void set_remove_actor_gravity_from_force_target(bool on) {
     DRAKE_THROW_UNLESS(!on || !joint_space_);
@@ -464,6 +475,8 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
   std::optional<TiltFootprint> tilt_footprint_;
   mutable bool reposition_requested_ = false;
   std::vector<int> one_contact_per_body_pair_groups_;
+  std::map<drake::multibody::BodyIndex, drake::multibody::BodyIndex>
+      contact_resolution_body_alias_;
   bool workspace_checks_enabled_{true};
   bool reposition_ready_decides_{false};
   bool position_constraints_enabled_{true};

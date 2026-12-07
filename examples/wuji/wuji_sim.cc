@@ -271,6 +271,8 @@ DEFINE_double(duration, std::numeric_limits<double>::infinity(),
               "Simulation duration");
 DEFINE_double(realtime_rate, -1, "Override realtime rate; negative uses YAML");
 DEFINE_bool(meshcat, false, "Show Meshcat visualization");
+DEFINE_bool(hold_during_llm_query, false,
+            "Pause simulated physics while a Wuji LLM query is in progress");
 DEFINE_int32(meshcat_port, 0,
              "Meshcat port; 0 selects a free port, -1 uses the YAML port");
 DEFINE_bool(optuna_scenario, false,
@@ -295,6 +297,9 @@ DEFINE_double(friction, 0.4,
 DEFINE_double(cube_hydroelastic_modulus, 1e6, "Cube hydroelastic modulus (Pa)");
 DEFINE_double(cube_yaw_degrees, 0.,
               "Turn the cube's initial pose by this about the world z axis");
+DEFINE_double(cube_start_dy, 0.,
+              "Shift the cube's initial position by this (m) along world y "
+              "(negative: toward the wrist); the hand posture is unchanged");
 DEFINE_string(grasp, "designed",
               "Starting grasp: designed (the yaw grasp, with --tip_standoff) or "
               "shelf (calibration/<hand>_shelf_grasp.json: the cube on the "
@@ -372,6 +377,7 @@ int DoMain(int argc, char** argv) {
     DRAKE_THROW_UNLESS(values.size() == 20);
     settings.initial_q = Eigen::Map<const VectorXd>(values.data(), 20);
   }
+  settings.initial_cube[5] += FLAGS_cube_start_dy;
   if (FLAGS_cube_yaw_degrees != 0) {
     // The cube turned about the world z axis through its center.
     const Eigen::Quaterniond start(settings.initial_cube[0], settings.initial_cube[1],
@@ -423,11 +429,13 @@ int DoMain(int argc, char** argv) {
         drake::geometry::AddRigidHydroelasticProperties(&props);
       } else {
         const auto& shape = inspector.GetShape(id);
-        const auto* box = dynamic_cast<const drake::geometry::Box*>(&shape);
+        // The filleted cube is a Convex (urdf/cube/cube.sdf); the sphere
+        // object a Sphere. The resolution hint matters only for the sphere.
+        const auto* convex = dynamic_cast<const drake::geometry::Convex*>(&shape);
         const auto* ball = dynamic_cast<const drake::geometry::Sphere*>(&shape);
-        DRAKE_THROW_UNLESS(box != nullptr || ball != nullptr);
+        DRAKE_THROW_UNLESS(convex != nullptr || ball != nullptr);
         drake::geometry::AddCompliantHydroelasticProperties(
-            box ? box->size().minCoeff() / 8 : ball->radius() / 4,
+            convex ? kCubeSize / 8 : ball->radius() / 4,
             FLAGS_cube_hydroelastic_modulus, &props);
         if (props.HasProperty("material", "hunt_crossley_dissipation"))
           props.UpdateProperty("material", "hunt_crossley_dissipation",
@@ -773,8 +781,34 @@ int DoMain(int argc, char** argv) {
     std::printf("[wuji_sim] resumed%s\n", edited ? " from the edited state" : "");
     std::fflush(stdout);
   };
+  drake::lcm::Subscriber<lcmt_c3_state> inference(&bus, "WUJI_LLM_INFERENCE");
+  using Clock = std::chrono::steady_clock;
+  auto hold_until = Clock::time_point::min();
+  int64_t inference_count = 0, inference_stamp = 0;
+  const auto inference_active = [&] {
+    if (!FLAGS_hold_during_llm_query) return false;
+    if (inference.count() != inference_count) {
+      inference_count = inference.count();
+      const auto& message = inference.message();
+      if (message.utime > inference_stamp && message.state.size() == 1 &&
+          (message.state[0] == 0.f || message.state[0] == 1.f)) {
+        inference_stamp = message.utime;
+        // Expire the hold if the query process exits without releasing it.
+        hold_until = message.state[0] == 1.f
+                         ? Clock::now() + std::chrono::seconds(1)
+                         : Clock::time_point::min();
+      }
+    }
+    return Clock::now() < hold_until;
+  };
   while (simulator.get_context().get_time() < end_time() - 1e-12) {
     if (g_paused) pause();
+    if (inference_active()) {
+      publish_state();
+      while (!g_paused && inference_active()) bus.HandleSubscriptions(20);
+      simulator.ResetStatistics();
+      continue;
+    }
     const double next = std::min(simulator.get_context().get_time() + period, end_time());
     simulator.AdvanceTo(next);
     if (next - last_status >= .05 - 1e-9) {

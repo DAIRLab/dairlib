@@ -215,6 +215,13 @@ struct Settings {
   // LCS cube contact spheres: the eight corners, plus (true) the twelve
   // edge midpoints, which touch a cupped palm where corners cannot.
   bool lcs_cube_edge_spheres = false;
+  // LCS cube/palm pairs: "spheres" (the cube's corner, and with
+  // lcs_cube_edge_spheres edge, spheres against each palm geometry) or "mesh"
+  // (the cube's own collision mesh against each palm geometry).
+  std::string lcs_cube_palm = "spheres";
+  // C3 keeps the cube center within this (m) of the palm centerline, world
+  // x = 0 (CubeCenterlineConstraint); negative: no constraint.
+  double cube_max_dx = -1;
 };
 struct MeshcatSettings {
   int meshcat_port;
@@ -254,7 +261,13 @@ using ContactPairs =
     std::vector<drake::SortedPair<drake::geometry::GeometryId>>;
 using ContactGroups = std::vector<ContactPairs>;
 inline constexpr int kPalmContacts = 8;
-inline constexpr double kCubeCornerRadius = .0005;
+// The cube's edge and corner fillet radius (urdf/cube/make_filleted_cube.py's
+// FILLET_RADIUS; keep them equal). The LCS palm-contact spheres are the
+// fillet spheres: centered kCubeFilletRadius inside each face.
+inline constexpr double kCubeFilletRadius = .005;
+inline constexpr double kCubeCornerRadius = kCubeFilletRadius;
+// The filleted cube's convex mesh (cube.sdf's collision geometry).
+inline constexpr char kCubeMeshPath[] = "examples/wuji/urdf/cube/cube_filleted_convex.obj";
 struct PalmBox {
   Vector3d center, size, rpy;
   template <class A>
@@ -294,12 +307,14 @@ inline constexpr char kSphereObjectModel[] =
 // the cage formed by the fingers' standoff posture.
 void UseSphereObject(Settings* settings);
 // LCS only: the palm (settings.lcs_palm) and eight cube-attached,
-// face-tangent corner spheres; one pair per corner and palm geometry, so a
+// face-tangent corner (fillet) spheres; one pair per corner and palm geometry, so a
 // "box" palm gives exactly kPalmContacts pairs. Register after the CAD and
 // finger proxies; these shapes collide only with each other. Never call this
 // helper in physical simulation. For a sphere object, the pairs are the
 // object's own sphere against each palm geometry (needs >= kPalmContacts
-// palm geometries, i.e. "boxes").
+// palm geometries, i.e. "boxes"); so is a cube with
+// settings.lcs_cube_palm == "mesh" (its collision mesh against each palm
+// geometry, e.g. the tiles).
 ContactPairs AddLcsPalmContacts(Plant*, SceneGraph*, Index cube,
                                 const Settings&);
 // Actor-major full hand state: [q_hand(20), cube pose(7), v_hand(20),
@@ -419,7 +434,7 @@ class WujiControl {
     reference_time_ = -1;
   }
   VectorXd Compute(const VectorXd& q, const VectorXd& v, const VectorXd& cube,
-                   double t);
+                   double t, bool repositioning = false);
   bool ready() const { return ready_; }
   bool mode_c3() const { return mode_c3_; }
   int failures() const { return failures_; }
@@ -498,6 +513,23 @@ class WujiControl {
 }  // namespace dairlib::wuji
 
 namespace dairlib::wuji {
+// Joint-space C3 contact resolution (one contact per link per finger group):
+// for the four non-thumb fingers, count the first two links from the palm
+// (<hand>_<finger>_proximal and _proximal_abd) as one link, so each of those
+// fingers resolves its contacts from three links: the merged base link,
+// middle and distal. The thumb keeps its four links. `plant` is the
+// controller's LCS plant.
+void MergeBaseFingerLinksForContactResolution(
+    const drake::multibody::MultibodyPlant<double>& plant,
+    const std::string& hand, systems::LLMC3Controller* controller);
+// C3 state constraint |cube x| <= max_dx (world x of the cube center at
+// x[cube_position_index]). If the measured cube is already farther out, that
+// side's bound is loosened to its current x (no further outward motion; the
+// QP stays feasible).
+systems::LLMC3Controller::StateConstraint CubeCenterlineConstraint(
+    double max_dx, const VectorXd& x, int cube_position_index);
+
+
 class JointRepositioner;
 struct RepositionParams;
 class WujiC3Controller {
@@ -520,6 +552,7 @@ class WujiC3Controller {
   std::unique_ptr<drake::systems::Context<drake::AutoDiffXd>> autodiff_context_;
   std::unique_ptr<systems::LLMC3Controller> controller_;
   VectorXd lower_, upper_;  // URDF joint limits (the sample is clamped to them)
+  double cube_max_dx_;
 };
 }  // namespace dairlib::wuji
 

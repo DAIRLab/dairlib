@@ -53,6 +53,14 @@ DEFINE_string(goal_position, "initial",
               "Object position goal: initial (the designed start) or current "
               "(where it rests when C3 starts)");
 DEFINE_string(object, "cube", "Manipulated object: cube or sphere (4 cm)");
+DEFINE_double(cube_max_dx, 0.02,
+              "C3 keeps the cube center within this (m) of the palm "
+              "centerline (world x = 0); negative: no such constraint");
+DEFINE_string(lcs_cube_palm, "mesh",
+              "Joint model LCS cube/palm contact pairs: mesh (the cube's collision mesh "
+              "against each palm geometry; the palm group resolves the "
+              "closest pairs) or spheres (cube corner/edge spheres against "
+              "each palm geometry, at most one contact per sphere)");
 DEFINE_bool(lcs_cube_edge_spheres, false,
             "C3's cube/palm contact spheres also at the cube's 12 edge midpoints "
             "(a cupped palm holds the cube along its edges)");
@@ -373,6 +381,8 @@ int DoMain(int argc, char** argv) {
   settings.lcs_palm = FLAGS_lcs_palm;
   settings.lcs_palm_offset = FLAGS_lcs_palm_offset;
   settings.lcs_cube_edge_spheres = FLAGS_lcs_cube_edge_spheres;
+  // The fingertip model keeps its cube corner spheres.
+  settings.lcs_cube_palm = FLAGS_model == "joint" ? FLAGS_lcs_cube_palm : "spheres";
   auto& params = settings.controller;
   DRAKE_THROW_UNLESS(FLAGS_model == "fingertip" || FLAGS_model == "joint");
   const bool joint = FLAGS_model == "joint";
@@ -392,14 +402,15 @@ int DoMain(int argc, char** argv) {
   if (FLAGS_llm)
     params.reposition_params =
         Load<SamplingC3RepositionParams>(FLAGS_llm_reposition_params_file);
-  // Resolve two mesh contacts per finger in joint space, or one sphere
-  // contact per finger in fingertip space.
+  // Resolve one or two mesh contacts per finger in joint space (the shared
+  // options: one for the thumb), or one sphere contact per finger in
+  // fingertip space.
   {
     const auto& lists = params.sampling_c3_options.resolve_contacts_to_lists;
     DRAKE_THROW_UNLESS(lists.size() == 1 && lists[0].size() == kFingers + 1);
-    const int per_finger = joint ? 2 : 1;
     for (int f = 0; f < kFingers; ++f)
-      DRAKE_THROW_UNLESS(lists[0][f] == per_finger);
+      DRAKE_THROW_UNLESS(joint ? lists[0][f] >= 1 && lists[0][f] <= 2
+                               : lists[0][f] == 1);
     DRAKE_THROW_UNLESS(lists[0][kFingers] > 0);
   }
   DRAKE_THROW_UNLESS(!joint || !FLAGS_probe);
@@ -652,12 +663,17 @@ int DoMain(int argc, char** argv) {
   controller.set_measurement_clock(FLAGS_plan_clock == "measurement");
   controller.set_workspace_checks_enabled(false);
   if (joint) {
-    // The palm group (last) pairs every cube corner sphere with every palm
-    // tile; resolve its contacts on distinct corner spheres (otherwise one
-    // corner over several tiles takes most of them). Each finger group
-    // resolves the two closest mesh/cube pairs from distinct links.
-    controller.set_one_contact_per_object_geometry_groups({kFingers});
+    // The palm group (last): with cube spheres, every sphere with every palm
+    // tile, resolved on distinct spheres (otherwise one corner over several
+    // tiles takes most of them); with the cube mesh, its closest (cube mesh,
+    // palm tile) pairs. Each finger group
+    // resolves the two closest mesh/cube pairs from distinct links; for the
+    // non-thumb fingers the first two links from the palm count as one link.
+    if (settings.lcs_cube_palm == "spheres")
+      controller.set_one_contact_per_object_geometry_groups({kFingers});
     controller.set_one_contact_per_body_pair_groups({0, 1, 2, 3, 4});
+    MergeBaseFingerLinksForContactResolution(*joint_model->plant, settings.hand,
+                                             &controller);
     controller.set_joint_limit_constraints_enabled(FLAGS_c3_joint_limits);
     controller.set_velocity_constraints_enabled(FLAGS_c3_joint_velocity_limits);
   }
@@ -906,12 +922,13 @@ int DoMain(int argc, char** argv) {
         normals = VectorXd::Zero(15);
         const drake::math::RigidTransformd X_WC(
             Eigen::Quaterniond(x[15], x[16], x[17], x[18]), x.segment<3>(19));
-        const Vector3d half = Vector3d::Constant(kCubeSize / 2);
+        // The filleted cube: its inner box grown by kCubeFilletRadius.
+        const Vector3d half = Vector3d::Constant(kCubeSize / 2 - kCubeFilletRadius);
         for (int f = 0; f < kFingers; ++f) {
           if (FLAGS_probe_finger >= 0 && f != FLAGS_probe_finger) continue;
           const Vector3d c_C = X_WC.inverse() * Vector3d(x.segment<3>(3 * f));
           const Vector3d out_C = c_C - c_C.cwiseMax(-half).cwiseMin(half);
-          const double gap = out_C.norm() - spheres[f].radius;
+          const double gap = out_C.norm() - kCubeFilletRadius - spheres[f].radius;
           const Vector3d n = -(X_WC.rotation() * out_C.normalized());
           normals.segment<3>(3 * f) = n;
           target.segment<3>(3 * f) += (gap + FLAGS_probe_depth) * n;
@@ -1426,6 +1443,10 @@ int DoMain(int argc, char** argv) {
                                    .99 * velocity_limits[1]);
     }
     std::vector<systems::LLMC3Controller::StateConstraint> extra;
+    // Cube near the palm centerline (cube x: joint state 24, fingertip 19).
+    if (FLAGS_cube_max_dx >= 0)
+      extra.push_back(
+          CubeCenterlineConstraint(FLAGS_cube_max_dx, c3_state, joint ? 24 : 19));
     if (!joint && FLAGS_tip_z_band > 0) {
       // Tip z - cube z within each finger's band (relaxed to admit the
       // current state and the LLM sample).

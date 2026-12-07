@@ -61,6 +61,19 @@ def query(client, model, max_tokens, fallbacks="default"):
 
 
 class AnthropicTaskBudgetTest(unittest.TestCase):
+    def test_default_output_limit_matches_the_prompt(self):
+        client = FakeClient()
+        with redirect_stdout(io.StringIO()):
+            result = base.query_anthropic_with_reprompt(
+                client=client, model="claude-opus-5-5", system_context="context",
+                user_prompt="prompt", num_objects=1, prompt_type="block_ramp",
+                max_reprompts=0,
+            )
+        self.assertIsNotNone(result)
+        call, = client.calls
+        self.assertEqual(call["max_tokens"], 20_000)
+        self.assertIn("20,000 tokens", call["messages"][-1]["content"])
+
     def test_task_budget_is_80_percent_of_max_tokens(self):
         client = FakeClient()
         self.assertIsNotNone(query(client, "claude-opus-5-5", 40000))

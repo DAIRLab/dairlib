@@ -133,9 +133,9 @@ drake::systems::EventStatus WujiPdSystem::Update(
   const auto& trajectory = get_input_port_trajectory().Eval<lcmt_saved_traj>(c);
   VectorXd sample =
       sample_msg.num_states == 20 ? Read(sample_msg, 20) : VectorXd::Zero(20);
-  const VectorXd received = sample;
   const VectorXd target =
       goal_msg.num_states == 53 ? Read(goal_msg, 53) : final_goal_;
+  const VectorXd received = sample;
   bool ready = ready_msg.num_states == 1 && Read(ready_msg, 1)[0] > .5 &&
                t - ready_msg.utime * 1e-6 >= -1e-6 &&
                t - ready_msg.utime * 1e-6 <= settings_.osc.max_plan_age;
@@ -227,13 +227,15 @@ DEFINE_bool(controller_reposition, false,
             "Plan collision-free joint paths to each trajectory's first knot "
             "here and publish them for the joint-PD executor (wuji_osc_controller "
             "--controller_reposition), instead of the OSC's flatten-then-move");
-DEFINE_double(reposition_speed, .3, "Reposition path speed (rad/s, fastest joint)");
-DEFINE_double(reposition_clearance, -.0005,
+DEFINE_double(reposition_speed, 1., "Reposition path speed (rad/s, fastest joint)");
+DEFINE_double(reposition_clearance, 0,
               "Reposition path: minimum hand-cube/finger signed distance (m)");
 DEFINE_double(reposition_tolerance, .05,
-              "Reposition ready: largest joint error at the target (rad)");
+              "Reposition ready at once: largest joint error at the target (rad); "
+              "otherwise ready once the hand rests after the path");
 DEFINE_double(reposition_timeout, 4,
-              "Reposition abort: seconds past the path's end without settling");
+              "Reposition: seconds after the path ends before it is ready even "
+              "if the hand is still moving (never an abort)");
 DEFINE_bool(spline, false,
             "Treat LLM trajectory knots as a cubic Hermite spline (positions with MuJoCo MPC finite-difference slopes; pair with query --spline) and resample it for the OSC, instead of first-order holds");
 namespace dairlib::wuji {
@@ -272,7 +274,7 @@ int DoMain(int argc, char** argv) {
     reposition.clearance = FLAGS_reposition_clearance;
     reposition.tolerance = FLAGS_reposition_tolerance;
     reposition.settled_velocity = settings.osc.settled_joint_velocity;
-    reposition.timeout_margin = FLAGS_reposition_timeout;
+    reposition.stall_timeout = FLAGS_reposition_timeout;
     controller->EnableReposition(reposition);
   }
   auto* noise = builder.AddSystem<systems::ObjectPoseNoise>(

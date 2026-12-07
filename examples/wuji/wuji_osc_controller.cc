@@ -1,4 +1,5 @@
 #include <gflags/gflags.h>
+#include <Eigen/Cholesky>
 #include <Eigen/SVD>
 #include <sstream>
 
@@ -21,6 +22,33 @@ namespace dairlib::wuji {
 namespace {
 std::string Task(int i) { return kFingerNames[i] + "_joints"; }
 std::string ForceTask(int i) { return kFingerNames[i] + "_force"; }
+VectorXd RepositionContactCompensation(const MatrixXd& mass,
+                                      const VectorXd& measured,
+                                      double fraction) {
+  // Retain contact compliance in the loaded joints. Without the coupling
+  // correction, the uncompensated load on a proximal joint can accelerate
+  // a light distal joint even when contact applies no torque to that joint.
+  constexpr double kMinContactTorque = 1e-6;  // N m
+  constexpr double kRelativeContactTorque = .02;
+  MatrixXd loaded_mass = mass;
+  VectorXd residual = (1 - fraction) * measured;
+  for (int finger = 0; finger < kFingers; ++finger) {
+    // Ignore small contact torques relative to that finger's main load.
+    const int first = 4 * finger;
+    const double cutoff = std::max(kMinContactTorque,
+        kRelativeContactTorque * measured.segment<4>(first).cwiseAbs().maxCoeff());
+    for (int i = first; i < first + 4; ++i) {
+      if (std::abs(measured[i]) <= cutoff) {
+        loaded_mass.row(i).setZero();
+        loaded_mass.col(i).setZero();
+        loaded_mass(i, i) = 1;
+        residual[i] = 0;
+      }
+    }
+  }
+  return measured - mass * loaded_mass.llt().solve(residual);
+}
+
 void FixTrajectory(const drake::systems::InputPort<double>& port,
                    Context* context, const VectorXd& q, const VectorXd& v,
                    double time) {
@@ -303,7 +331,8 @@ void WujiControl::AdvanceReference(const VectorXd& goal, double dt,
   v_ref_ = (q_ref_ - before) / dt;
 }
 VectorXd WujiControl::Compute(const VectorXd& q, const VectorXd& v,
-                              const VectorXd& cube, double time) {
+                              const VectorXd& cube, double time,
+                              bool repositioning) {
   DRAKE_THROW_UNLESS(q.size() == 20 && v.size() == 20 && cube.size() == 13 &&
                      q.allFinite() && v.allFinite() && cube.allFinite());
   if (initialized_ && time <= last_time_) return last_torque_;
@@ -500,7 +529,7 @@ VectorXd WujiControl::Compute(const VectorXd& q, const VectorXd& v,
   // Cartesian force variables already account for the contact reaction in
   // dynamics. Do not also inject the same measured reaction as a disturbance.
   const bool feedforward = torque_feedforward_ && track_plan && have_torque_plan_;
-  const VectorXd compensated =
+  VectorXd compensated =
       track_forces ? VectorXd::Zero(20)
       : feedforward
           ? (feedforward_limit_ > 0
@@ -509,6 +538,14 @@ VectorXd WujiControl::Compute(const VectorXd& q, const VectorXd& v,
                                 .cwiseMin(feedforward_limit_))
                  : Interpolate(reactions_, time))
                     : VectorXd(gains.contact_torque_compensation * measured);
+  if (repositioning && !track_forces && !feedforward &&
+      gains.contact_torque_compensation > 0 && !measured.isZero(1e-6)) {
+    osc_plant_.SetPositions(plant_context_.get(), q);
+    MatrixXd mass(20, 20);
+    osc_plant_.CalcMassMatrix(*plant_context_, &mass);
+    compensated = RepositionContactCompensation(
+        mass, measured, gains.contact_torque_compensation);
+  }
   qp.SetExternalGeneralizedForces(compensated);
   osc_->SetForceTrackingEnabled(track_forces);
   if (force_tracking_) {
@@ -738,8 +775,9 @@ drake::systems::EventStatus WujiOscSystem::Update(
         out.trajectory_stamp = message.utime;
     }
   }
-  out.torque =
-      control_->Compute(hand->GetPositions(), hand->GetVelocities(), cube, t);
+  out.torque = control_->Compute(hand->GetPositions(), hand->GetVelocities(),
+                                  cube, t,
+                                  controller_reposition_ && !mode.is_c3_mode);
   out.debug = control_->debug();
   out.ready = StateMessage(VectorXd::Constant(1, control_->ready()), t,
                            {"reposition_ready"});

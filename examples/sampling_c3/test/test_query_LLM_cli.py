@@ -85,7 +85,8 @@ class CLIBackendTest(unittest.TestCase):
             return [json.loads(line) for line in f]
 
     def openai(self, **kwargs):
-        args = dict(api_key=None, model="gpt-6.2-sol", system_context="SYSTEM", user_prompt="PROMPT",
+        args = dict(api_key=None, api_base=None, model="gpt-6.2-sol",
+                    system_context="SYSTEM", user_prompt="PROMPT",
                     num_objects=1, prompt_type="block_ramp", max_reprompts=1, backend="cli")
         args.update(kwargs)
         with redirect_stdout(io.StringIO()):
@@ -93,7 +94,7 @@ class CLIBackendTest(unittest.TestCase):
 
     def anthropic(self, **kwargs):
         args = dict(client=None, model="claude-opus-5-5", system_context="SYSTEM", user_prompt="PROMPT",
-                    num_objects=1, prompt_type="block_ramp", max_reprompts=1, max_tokens=10000,
+                    num_objects=1, prompt_type="block_ramp", max_reprompts=1,
                     backend="cli")
         args.update(kwargs)
         with redirect_stdout(io.StringIO()):
@@ -118,8 +119,13 @@ class CLIBackendTest(unittest.TestCase):
         self.assertEqual(first["response_id"], "thread-0")
         self.assertEqual(first["token_usage"]["cached_tokens"], 40)
         self.assertEqual(first["token_usage"]["reasoning_tokens"], 5)
-        second = self.openai(user_prompt="PROMPT2", conversation_history=first["updated_history"],
-                             last_response_id=first["response_id"], system_context="IGNORED")
+        second = self.openai(
+            user_prompt="PROMPT2\nOutput length: your whole response, including "
+                        "your private reasoning, is limited to 10,000 tokens.",
+            conversation_history=first["updated_history"],
+            last_response_id=first["response_id"], system_context="IGNORED",
+            max_tokens=12_000,
+        )
         self.assertEqual(second["response_id"], "thread-1")
 
         call0, call1 = self.calls()
@@ -138,13 +144,16 @@ class CLIBackendTest(unittest.TestCase):
             entry = json.load(f)["models"][0]
         self.assertEqual(entry, {"slug": "gpt-6.2-sol", "experimental_supported_tools": [],
                                  "context_window": 1})
-        self.assertEqual(call0["stdin"], "PROMPT")
+        self.assertTrue(call0["stdin"].startswith("PROMPT\n\n"))
+        self.assertIn("20,000 tokens", call0["stdin"])
         self.assertEqual(call0["cwd"], base.LLM_CLI_WORKDIR)
         # Resume continues thread-0 with only the new prompt; the original
         # system context (from history) is the instructions file.
         argv1 = call1["argv"]
         self.assertEqual(argv1[argv1.index("resume") + 1], "thread-0")
-        self.assertEqual(call1["stdin"], "PROMPT2")
+        self.assertTrue(call1["stdin"].startswith("PROMPT2\n\n"))
+        self.assertIn("12,000 tokens", call1["stdin"])
+        self.assertNotIn("10,000 tokens", call1["stdin"])
 
     def test_codex_reprompt_resumes_attempt_thread(self):
         self.replies(BAD, GOOD)
@@ -154,6 +163,7 @@ class CLIBackendTest(unittest.TestCase):
         self.assertNotIn("resume", call0["argv"])
         self.assertEqual(call1["argv"][call1["argv"].index("resume") + 1], "thread-0")
         self.assertIn("FORMAT REMINDER", call1["stdin"])
+        self.assertIn("20,000 tokens", call1["stdin"])
 
     def test_claude_new_session_then_fork(self):
         first = self.anthropic(reasoning_effort="medium")
@@ -176,10 +186,13 @@ class CLIBackendTest(unittest.TestCase):
         self.assertIn("--system-prompt-file", argv0)
         self.assertNotIn("--resume", argv0)
         self.assertEqual(call0["env"]["CLAUDE_CODE_EFFORT_LEVEL"], "medium")
-        self.assertEqual(call0["env"]["CLAUDE_CODE_MAX_OUTPUT_TOKENS"], "10000")
+        self.assertEqual(call0["env"]["CLAUDE_CODE_MAX_OUTPUT_TOKENS"], "20000")
         self.assertEqual(call0["env"]["CLAUDE_CODE_DISABLE_CLAUDE_MDS"], "1")
         msg = json.loads(call0["stdin"])
-        self.assertEqual(msg["message"]["content"], [{"type": "text", "text": "PROMPT"}])
+        text, = msg["message"]["content"]
+        self.assertEqual(text["type"], "text")
+        self.assertTrue(text["text"].startswith("PROMPT\n\n"))
+        self.assertIn("20,000 tokens", text["text"])
         argv1 = call1["argv"]
         self.assertEqual(argv1[argv1.index("--resume") + 1], "sess-0")
         self.assertIn("--fork-session", argv1)
@@ -200,6 +213,7 @@ class CLIBackendTest(unittest.TestCase):
         content = json.loads(self.calls()[0]["stdin"])["message"]["content"]
         self.assertEqual(content[1], {"type": "image", "source": {
             "type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}})
+        self.assertIn("20,000 tokens", content[2]["text"])
 
     def test_fable_rejected_on_cli(self):
         with self.assertRaises(ValueError):

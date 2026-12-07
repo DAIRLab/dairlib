@@ -198,12 +198,8 @@ cc_test(
 py_library(
     name = "query_support",
     srcs = ["model.py", "prompt_geometry.py", "query_LLM.py", "query_LLM_pd.py"],
-    data = [
-        ":assets",
-        "//systems/llm:query_LLM.py",
-        "//systems/llm:query_LLM_pd.py",
-    ],
-    deps = ["//lcmtypes:lcmtypes_robot_py", "@drake//bindings/pydrake"],
+    data = [":assets"],
+    deps = ["//systems/llm:query_support", "@drake//bindings/pydrake"],
     imports = ["."],
 )
 

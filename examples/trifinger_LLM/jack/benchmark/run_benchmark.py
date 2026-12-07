@@ -824,9 +824,9 @@ def main():
     ap.add_argument('--first-max-tokens', type=int, default=20000,
                     help='Maximum output tokens, thinking included, for the first prompt in '
                          'a context (default 20000; passed to both query clients)')
-    ap.add_argument('--max-tokens', type=int, default=10000,
+    ap.add_argument('--max-tokens', type=int, default=20000,
                     help='Maximum output tokens, thinking included, for every later prompt '
-                         'in the context (default 10000; passed to both query clients)')
+                         'in the context (default 20000; passed to both query clients)')
     ap.add_argument('--llm-args', default='',
                     help='Extra query-script arguments, e.g. "--provider anthropic --model ..."')
     ap.add_argument('--dummy-llm', action='store_true',

@@ -45,8 +45,7 @@ def configure_parser(parser):
     root = Path(parser.get_default("demo_dir"))
     parser.set_defaults(prompt_base_file=str(root / "model_prompt_pd_base.txt"),
                         prompt_update_file=str(root / "model_prompt_pd_update.txt"),
-                        trajectory_json_file=str(root / "test/results/first_stage_trajectory.json"),
-                        max_tokens=10000)
+                        trajectory_json_file=str(root / "test/results/first_stage_trajectory.json"))
 
 
 if __name__ == "__main__":

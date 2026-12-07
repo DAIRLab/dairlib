@@ -1,5 +1,6 @@
 #pragma once
 
+#include <future>
 #include <string>
 #include <vector>
 
@@ -17,17 +18,27 @@ namespace dairlib::wuji {
 // contacts may stay. Every other link keeps `margin` from the cube and from
 // the other fingers while it moves.
 struct RepositionParams {
-  double speed{.3};             // rad/s, the fastest joint's top speed
-  double acceleration{1.};      // rad/s^2, its acceleration limit
+  double speed{1.};             // rad/s, the fastest joint's top speed
+  double acceleration{4.};      // rad/s^2, its acceleration limit
   double margin{.002};          // m, clearance while moving between postures
-  double clearance{-.0005};     // m, minimum signed distance at the target
+  double clearance{0};          // m, minimum signed distance at the target
   double step{.05};             // rad, largest joint change between knots
   double sample{.02};           // s, spacing of the published path samples
-  double lead{.03};             // rad: the path slows once a joint lags its
-                                // reference by more than this and stops at 2x
-  double tolerance{.05};        // rad, ready when every joint is this close
-  double settled_velocity{.1};  // rad/s, ...and slower than this
-  double timeout_margin{4};     // s past the path's end before giving up
+  double tolerance{.05};        // rad: ready at once when every joint is this
+                                // close to the end and settled...
+  double settled_velocity{.1};  // rad/s, ...slower than this
+  double settle_time{.2};       // s at rest after the path ends: ready wherever
+                                // the hand is (a finger blocked by the cube)
+  double stall_timeout{4};      // s after the path ends: ready even if moving
+  // Cube disturbance: beyond these (from the start of the move) for longer
+  // than `cube_disturbance_time` rejects the request; a cube that settles
+  // back within them in time (e.g. put back) does not.
+  double cube_position_tolerance{.015};  // m
+  double cube_angle_tolerance{.34906585};  // rad (20 degrees)
+  double cube_disturbance_time{1.};      // s
+  // Beyond these the cube is lost (fell, flipped): reject at once.
+  double cube_position_limit{.04};       // m
+  double cube_angle_limit{.78539816};    // rad (45 degrees)
   double budget{4};             // s of planning before rejecting the request
 };
 
@@ -46,8 +57,9 @@ struct RepositionParams {
 //  3. approach: a straight move into the target, the closest posture to the
 //     request with `clearance` (pairs closer at the target may only close in
 //     from the retracted side).
-// Support contacts (palm and first links against the cube) may not get more
-// than 1 mm deeper than at the start (or than `clearance`). Pairs that already
+// Support contacts (palm and first links against the cube) may not get
+// deeper than at the start (or than `clearance`). Every returned path is
+// verified (CheckPath): it never intersects the cube, else it is rejected. Pairs that already
 // overlap at the flat and initial postures (neighboring links within a
 // finger) are excluded as structural. Planning gives up after `budget`
 // seconds (it runs inside the controller loop); WUJI_REPOSITION_DEBUG=1
@@ -64,6 +76,12 @@ class JointRepositionPlanner {
   };
   Path Plan(const VectorXd& start, const VectorXd& request,
             const VectorXd& cube_pose, const RepositionParams& params);
+  // Empty if no finger link intersects the cube (at `cube_pose`) anywhere on
+  // the path, checked every `resolution` rad of joint motion: a link outside
+  // the cube at the start stays outside, one already inside (resting
+  // contact) gets no deeper. Else the first violation.
+  std::string CheckPath(const Path& path, const VectorXd& cube_pose,
+                        double resolution = .01);
   // Smallest signed distance (m) over the checked pairs at hand posture q,
   // with the cube at the last planned pose.
   double MinDistance(const VectorXd& q);
@@ -133,14 +151,14 @@ class JointRepositionPlanner {
   const drake::multibody::Joint<double>* cube_joint_{nullptr};
 };
 
-// Per-update state machine for the LLM controllers: plans to each new target,
-// publishes the path (or a hold) for the joint-PD executor, and reports ready
-// once the hand settles at the target, or aborted when planning fails or the
-// move times out (the shared query then asks the LLM again). An aborted
-// target is ignored until a different one arrives. The path advances with
-// time only while every joint tracks it: progress slows when the largest
-// joint lag exceeds `lead` and stops at twice that, so a blocked finger never
-// builds up a large error that it releases at once.
+// Per-update state machine for the LLM controllers. For each new target it
+// plans the whole reposition once (IK path planning, then the cube
+// intersection check) on a worker thread, never in the control loop, while
+// holding the measured posture. When the plan is ready the entire path is
+// published once, timed from that moment, and the joint controller plays it
+// in sequence. Ready once the path has ended and the hand is at the target
+// or at rest (a finger blocked short of it is fine). Planning failure, or
+// large or lasting cube motion, requests a new LLM proposal.
 class JointRepositioner {
  public:
   JointRepositioner(const Settings& settings, const RepositionParams& params);
@@ -155,23 +173,32 @@ class JointRepositioner {
   void Restart(const VectorXd& q, double time);
   bool ready() const { return ready_; }
   bool aborted() const { return aborted_; }
+  // A plan is running on the worker thread.
+  bool planning() const { return planning_; }
   const lcmt_timestamped_saved_traj& reference() const { return reference_; }
 
  private:
   void Hold(const VectorXd& q, double time);
-  JointRepositionPlanner planner_;
+  void Reject(const std::string& reason, const VectorXd& q, double time);
+  JointRepositionPlanner planner_;  // used only by the worker thread
   RepositionParams params_;
-  void Publish(double time, double rate);
   VectorXd target_, rejected_;
+  Eigen::Vector3d initial_cube_position_;
+  Eigen::Quaterniond initial_cube_orientation_;
   JointRepositionPlanner::Path path_;
-  double progress_{0}, last_{0};  // s along path_, time of the last update
-  double start_{0}, end_{0};
+  double start_{0};               // time the published path starts
+  double settled_since_{-1};      // s; < 0: moving
   bool moving_{false}, ready_{false}, aborted_{false};
-  bool pending_{false};  // target_ awaits planning
+  bool pending_{false};           // target_ awaits planning
+  bool planning_{false};          // plan_ is running
+  int generation_{0}, plan_generation_{0};  // a plan for a dropped request is discarded
+  double cube_disturbed_since_{-1};  // s; < 0: within tolerance
   lcmt_timestamped_saved_traj reference_{};
+  // Declared after planner_: destroyed (joined) before it.
+  std::future<JointRepositionPlanner::Path> plan_;
 };
 
-// Joint position (and velocity) targets for the joint-PD executor; times are
+// Joint position (and velocity) targets for the joint controller; times are
 // absolute (s).
 // v: 20 x samples (empty: forward differences of q).
 lcmt_timestamped_saved_traj JointPathMessage(const VectorXd& times,

@@ -1,6 +1,6 @@
 group "simulations" {
     cmd "wuji_sim" {
-        exec = "bazel-bin/examples/wuji/wuji_sim --hand=left";
+        exec = "bazel-bin/examples/wuji/wuji_sim --hold_during_llm_query --hand=left";
         host = "localhost";
     }
 }

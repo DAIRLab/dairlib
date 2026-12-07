@@ -31,6 +31,9 @@ constexpr double kMaxDistance = .05;  // Pairs farther than this are clear.
 // s per IK solve: successful projections take 10-300 ms; failing ones can
 // run for seconds.
 constexpr double kMaxSolve = .3;
+// m: numerical tolerance on "no deeper into the cube" (IK and distance
+// queries); the planner and its path check use the same value.
+constexpr double kContactSlack = 1e-4;
 std::string Mm(const char* format, double meters) {
   char text[160];
   std::snprintf(text, sizeof(text), format, 1e3 * meters);
@@ -512,7 +515,7 @@ JointRepositionPlanner::Path JointRepositionPlanner::Plan(
     for (const auto link : support_links_)
       for (const auto cube : cube_geometry_) {
         const double d = query.ComputeSignedDistancePairClosestPoints(link, cube).distance;
-        floors_.push_back({link, cube, std::min(d, params.clearance) - .001});
+        floors_.push_back({link, cube, std::min(d, params.clearance) - kContactSlack});
       }
   }
   const auto support_id = Exclude(floors_);
@@ -581,12 +584,55 @@ JointRepositionPlanner::Path JointRepositionPlanner::Plan(
       path.q.col(k) = q[k];
       path.v.col(k) = v[k];
     }
-    return path;
+    return path;  // Verified by the caller (CheckPath) once filters are off.
   }
   path.error = Remaining() < 0 && error.find("budget") == std::string::npos
                    ? "planning exceeded its time budget (" + error + ")"
                    : error;
   return path;
+}
+
+std::string JointRepositionPlanner::CheckPath(const Path& path,
+                                              const VectorXd& cube_pose,
+                                              double resolution) {
+  SetCube(cube_pose);
+  SetHand(path.q.col(0));
+  std::vector<std::pair<Id, Id>> pairs;
+  std::vector<double> bound;
+  {
+    const auto& query = Query();
+    for (const auto link : finger_geometry_)
+      for (const auto cube : cube_geometry_) {
+        pairs.push_back({link, cube});
+        bound.push_back(std::min(
+            0., query.ComputeSignedDistancePairClosestPoints(link, cube).distance) -
+            kContactSlack);
+      }
+  }
+  const auto& inspector = Query().inspector();
+  for (int k = 0; k + 1 < path.q.cols(); ++k) {
+    const VectorXd a = path.q.col(k), b = path.q.col(k + 1);
+    const int n = std::max(
+        1, static_cast<int>(std::ceil((b - a).cwiseAbs().maxCoeff() / resolution)));
+    for (int i = 1; i <= n; ++i) {
+      SetHand(a + (b - a) * (static_cast<double>(i) / n));
+      const auto& query = Query();
+      for (size_t p = 0; p < pairs.size(); ++p) {
+        const double d =
+            query.ComputeSignedDistancePairClosestPoints(pairs[p].first, pairs[p].second)
+                .distance;
+        if (d < bound[p]) {
+          return "the path intersects the cube: " +
+                 plant_->GetBodyFromFrameId(inspector.GetFrameId(pairs[p].first))->name() +
+                 Mm(" %.2f mm deep", -d) + " at " +
+                 std::to_string(static_cast<int>(100 * path.times[k] /
+                                                 path.times[path.times.size() - 1])) +
+                 "% of the path";
+        }
+      }
+    }
+  }
+  return "";
 }
 
 bool JointRepositionPlanner::Line(const VectorXd& a, const VectorXd& b, double margin,
@@ -657,11 +703,24 @@ void JointRepositioner::Hold(const VectorXd& q, double time) {
 void JointRepositioner::Reset(const VectorXd& q, double time) {
   target_.resize(0);
   aborted_ = pending_ = false;
+  ++generation_;  // a plan still running is discarded when it finishes
   Hold(q, time);
 }
 
 void JointRepositioner::Restart(const VectorXd& q, double time) {
   if (!aborted_) target_.resize(0);
+  pending_ = false;
+  ++generation_;
+  Hold(q, time);
+}
+
+void JointRepositioner::Reject(const std::string& reason, const VectorXd& q,
+                               double time) {
+  std::cout << reason << "; requesting a new LLM proposal" << std::endl;
+  pending_ = false;
+  rejected_ = target_;
+  aborted_ = true;
+  ++generation_;
   Hold(q, time);
 }
 
@@ -680,104 +739,124 @@ void Sample(const JointRepositionPlanner::Path& path, double t, VectorXd* q,
 }
 }  // namespace
 
-// The reference from the current progress on: the next 0.5 s of the path,
-// assuming full rate after this update (velocities now scaled by `rate`).
-void JointRepositioner::Publish(double time, double rate) {
-  const auto& times = path_.times;
-  std::vector<double> t{time};
-  VectorXd q, v;
-  Sample(path_, progress_, &q, &v);
-  std::vector<VectorXd> qs{q}, vs{rate * v};
-  for (int k = 0; k < times.size(); ++k)
-    if (times[k] > progress_ + 1e-9 && times[k] <= progress_ + .5) {
-      t.push_back(time + times[k] - progress_);
-      qs.push_back(path_.q.col(k));
-      vs.push_back(path_.v.col(k));
-    }
-  if (t.size() < 2) {  // At the end: hold the final posture.
-    t.push_back(time + params_.sample);
-    qs.push_back(path_.q.col(path_.q.cols() - 1));
-    vs.push_back(VectorXd::Zero(20));
-    vs.front().setZero();
-  }
-  MatrixXd Q(20, t.size()), V(20, t.size());
-  for (size_t k = 0; k < t.size(); ++k) {
-    Q.col(k) = qs[k];
-    V.col(k) = vs[k];
-  }
-  reference_ = JointPathMessage(Eigen::Map<VectorXd>(t.data(), t.size()), Q, time, V);
-}
-
 void JointRepositioner::Update(const VectorXd& target, const VectorXd& state,
                                double time) {
   DRAKE_THROW_UNLESS(target.size() == 20 && state.size() == 53);
   const VectorXd q = state.head(20), v = state.segment(27, 20);
+  const VectorXd cube = state.segment(20, 7);
   if (reference_.saved_traj.num_trajectories == 0) Hold(q, time);
   if (target.isZero(1e-8)) {
     if (target_.size()) Reset(q, time);
     return;
   }
-  const bool same = [](const VectorXd& a, const VectorXd& b) {
-    return a.size() == b.size() && (a - b).cwiseAbs().maxCoeff() < 1e-6;
-  }(target, target_);
+  // 1. A new request (different joints from the current one).
+  const bool same = target_.size() == 20 && (target - target_).cwiseAbs().maxCoeff() < 1e-6;
   if (!same) {
     const bool rejected =
         rejected_.size() == 20 && (target - rejected_).cwiseAbs().maxCoeff() < 1e-6;
-    if (rejected) return;  // Still the aborted proposal: hold, stay aborted.
+    if (rejected) return;  // Still the rejected proposal: hold, stay aborted.
     target_ = target;
-    if (aborted_) {
-      // Report one update unaborted before planning: the query asks again
-      // when an abort starts, so a rejection right after the previous one
-      // must read as a new abort.
-      aborted_ = false;
-      pending_ = true;
-      return;
-    }
+    ++generation_;  // any plan still running is for an older request
     pending_ = true;
-  }
-  if (pending_) {
-    pending_ = false;
-    auto path = planner_.Plan(q, target, state.segment(20, 7), params_);
-    if (!path.error.empty()) {
-      std::cout << "Reposition rejected: " << path.error
-                << "; requesting a new LLM proposal" << std::endl;
-      rejected_ = target;
-      aborted_ = true;
-      Hold(q, time);
+    if (aborted_) {
+      // Report one update unaborted first: the query asks again on each new
+      // abort, so a rejection right after the previous one must read as new.
+      aborted_ = false;
       return;
     }
-    path_ = std::move(path);
-    progress_ = 0;
-    last_ = start_ = time;
-    end_ = time + path_.times[path_.times.size() - 1];
-    moving_ = true;
-    ready_ = false;
-    std::printf("Reposition: %.2f s to the requested joints (retract, transfer, "
-                "approach; fastest joint %.2f rad/s)\n",
-                end_ - start_, path_.v.cwiseAbs().maxCoeff());
   }
-  if (!moving_) return;
-  const double total = path_.times[path_.times.size() - 1];
-  // Advance along the path at a rate set by the largest tracking lag.
-  VectorXd reference, unused;
-  Sample(path_, progress_, &reference, &unused);
-  const double lag = (q - reference).cwiseAbs().maxCoeff();
-  const double rate = std::clamp(2. - lag / params_.lead, 0., 1.);
-  progress_ = std::min(total, progress_ + rate * std::max(0., time - last_));
-  last_ = time;
-  Publish(time, rate);
-  const VectorXd goal = path_.q.col(path_.q.cols() - 1);
-  ready_ = progress_ >= total &&
-           (q - goal).cwiseAbs().maxCoeff() < params_.tolerance &&
-           v.cwiseAbs().maxCoeff() < params_.settled_velocity;
-  if (!ready_ && time > end_ + params_.timeout_margin) {
-    std::printf("Reposition aborted: not settled within %.1f s of the path's end "
-                "(%.0f%% of the path done, largest joint lag %.3f rad); requesting a "
-                "new LLM proposal\n",
-                params_.timeout_margin, 100 * progress_ / total, lag);
-    rejected_ = target_;
-    aborted_ = true;
+  // 2. A finished plan: publish the whole path once, timed from now.
+  if (planning_ &&
+      plan_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+    planning_ = false;
+    auto path = plan_.get();
+    if (plan_generation_ == generation_ && !aborted_) {
+      if (!path.error.empty()) {
+        Reject("Reposition rejected: " + path.error, q, time);
+        return;
+      }
+      path_ = std::move(path);
+      start_ = time;
+      reference_ = JointPathMessage(path_.times.array() + start_, path_.q, start_, path_.v);
+      moving_ = true;
+      ready_ = false;
+      settled_since_ = -1;
+      Eigen::Index joint;
+      const double moved =
+          (path_.q.col(path_.q.cols() - 1) - target_).cwiseAbs().maxCoeff(&joint);
+      std::printf("Reposition: %.2f s path to the requested joints (fastest joint "
+                  "%.2f rad/s; planned target %.3f rad from the request, joint %ld)\n",
+                  path_.times[path_.times.size() - 1], path_.v.cwiseAbs().maxCoeff(),
+                  moved, static_cast<long>(joint));
+    }
+  }
+  if (!pending_ && !planning_ && !moving_) return;
+  if (ready_ && !pending_) return;  // Done: hold the path's end until C3 starts.
+  // 3. Watch the cube from the pose it had when this request arrived.
+  if (pending_ && !planning_) {
+    initial_cube_position_ = cube.tail<3>();
+    initial_cube_orientation_ = Eigen::Quaterniond(cube[0], cube[1], cube[2], cube[3]);
+    cube_disturbed_since_ = -1;
+  }
+  const double cube_shift = (cube.tail<3>() - initial_cube_position_).norm();
+  const double cube_turn = initial_cube_orientation_.angularDistance(
+      Eigen::Quaterniond(cube[0], cube[1], cube[2], cube[3]));
+  const bool lost = cube_shift > params_.cube_position_limit ||
+                    cube_turn > params_.cube_angle_limit;
+  const bool displaced = cube_shift > params_.cube_position_tolerance ||
+                         cube_turn > params_.cube_angle_tolerance;
+  if (!displaced) {
+    cube_disturbed_since_ = -1;
+  } else if (cube_disturbed_since_ < 0) {
+    cube_disturbed_since_ = time;
+  }
+  if (lost || (displaced && time - cube_disturbed_since_ > params_.cube_disturbance_time)) {
+    char reason[160];
+    std::snprintf(reason, sizeof(reason),
+                  "Reposition aborted: cube moved %.1f mm and turned %.1f deg%s",
+                  1000 * cube_shift, 180 * cube_turn / M_PI,
+                  lost ? "" : " and stayed displaced");
+    Reject(reason, q, time);
+    return;
+  }
+  // 4. Plan the whole reposition once, off the control loop, holding still.
+  if (pending_ && !planning_) {
+    pending_ = false;
+    planning_ = true;
+    plan_generation_ = generation_;
     Hold(q, time);
+    plan_ = std::async(std::launch::async, [this, q, request = target_, cube] {
+      auto path = planner_.Plan(q, request, cube, params_);
+      if (path.error.empty()) path.error = planner_.CheckPath(path, cube);
+      return path;
+    });
+    return;
+  }
+  if (planning_ || pending_) return;  // Holding while the plan runs.
+  // 5. Playing: done once the path has ended and the hand is at the target or
+  // at rest (wherever a finger is blocked), or stall_timeout after its end.
+  const double total = path_.times[path_.times.size() - 1];
+  const double s = time - start_;
+  const bool resting = v.cwiseAbs().maxCoeff() < params_.settled_velocity;
+  if (!resting) {
+    settled_since_ = -1;
+  } else if (settled_since_ < 0) {
+    settled_since_ = time;
+  }
+  if (s < total) return;
+  Eigen::Index joint;
+  const double error = (q - path_.q.col(path_.q.cols() - 1)).cwiseAbs().maxCoeff(&joint);
+  const bool at_goal = resting && error < params_.tolerance;
+  const bool at_rest =
+      resting && time - std::max(settled_since_, start_ + total) >= params_.settle_time;
+  const bool late = s >= total + params_.stall_timeout;
+  if (at_goal || at_rest || late) {
+    ready_ = true;
+    std::printf("Reposition done after %.2f s (path %.2f s): largest joint error %.3f "
+                "rad (joint %ld)%s\n",
+                s, total, error, static_cast<long>(joint),
+                at_goal ? "" : (at_rest ? ", hand at rest short of the target"
+                                        : ", hand still moving"));
   }
 }
 

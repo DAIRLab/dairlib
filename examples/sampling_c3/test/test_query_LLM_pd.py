@@ -19,6 +19,9 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "systems" / "llm"))
 import query_LLM as base
+from systems.llm.llm_query import controller as query_controller
+from systems.llm.llm_query import geometry as query_geometry
+from systems.llm.llm_query import providers as query_providers
 import query_LLM_pd as pd
 
 
@@ -77,7 +80,7 @@ class QueryLLMPDTest(unittest.TestCase):
             collision.write_text("v 2 0 0\nv 0 2 0\nv 0 0 2\nf 1 2 3\n")
             params = root / "sim_params.yaml"
             params.write_text("object_models: [object.sdf]\n")
-            with mock.patch.object(base, "DAIRLIB_DIR", directory):
+            with mock.patch.object(query_geometry, "DAIRLIB_DIR", directory):
                 legacy = base.load_object_files_context(str(params))
                 self.assertNotIn("collision_meshes", legacy[0])
                 contexts = base.load_object_files_context(str(params), include_collision_meshes=True)
@@ -165,7 +168,7 @@ class QueryLLMPDTest(unittest.TestCase):
                         response_id=f"response_{controller.event_count}",
                         token_usage={"prompt_tokens": 1000})
 
-        with mock.patch.object(base, "query_openai_with_reprompt", side_effect=query) as provider, \
+        with mock.patch.object(query_controller, "query_openai_with_reprompt", side_effect=query) as provider, \
                 mock.patch.object(base.time, "sleep"), redirect_stdout(io.StringIO()):
             controller.handle_repositioning_event()
             controller.handle_repositioning_event()
@@ -242,7 +245,7 @@ class QueryLLMPDTest(unittest.TestCase):
                         updated_history=history, response_id=None,
                         token_usage={"prompt_tokens": 10 * 260000})
 
-        with mock.patch.object(base, "query_anthropic_with_reprompt", side_effect=query) as provider, \
+        with mock.patch.object(query_controller, "query_anthropic_with_reprompt", side_effect=query) as provider, \
                 mock.patch.object(base.time, "sleep"), redirect_stdout(io.StringIO()):
             for _ in range(3):
                 controller.handle_repositioning_event()
@@ -317,7 +320,7 @@ class QueryLLMPDTest(unittest.TestCase):
             return dict(self.controller().parse_response(stage_response()),
                         updated_history=[], response_id=None, token_usage={"prompt_tokens": 1})
 
-        with mock.patch.object(base, "query_anthropic_with_reprompt", side_effect=query), \
+        with mock.patch.object(query_controller, "query_anthropic_with_reprompt", side_effect=query), \
                 mock.patch.object(base.time, "sleep"), redirect_stdout(io.StringIO()):
             controller.handle_repositioning_event()
         (valid, reason, distance), poses = checks
@@ -559,9 +562,9 @@ class QueryLLMPDTest(unittest.TestCase):
         with mock.patch.object(sys, "argv", [
             "query_LLM_pd.py", "--demo-name", "3d_printer", "--token-log-file", "", "--api-key", "test",
         ]), mock.patch.object(base.lcm, "LCM"), \
-                mock.patch.object(base, "ReasoningTraceLogger"), \
-                mock.patch.object(base, "load_object_meshes", return_value={}), \
-                mock.patch.object(base, "load_environment_meshes", return_value={}), \
+                mock.patch.object(query_controller, "ReasoningTraceLogger"), \
+                mock.patch.object(query_controller, "load_object_meshes", return_value={}), \
+                mock.patch.object(query_controller, "load_environment_meshes", return_value={}), \
                 mock.patch.object(pd.LLMPDQueryController, "run", autospec=True) as run, \
                 redirect_stdout(io.StringIO()):
             base.main(controller_cls=pd.LLMPDQueryController, configure_parser=pd.configure_parser)
@@ -662,7 +665,7 @@ class QueryLLMPDTest(unittest.TestCase):
             {"id": "good_stage", "output_text": stage_response()},
         ]
         history = [{"role": "system", "content": "Retain geometry"}]
-        with mock.patch.object(base, "read_json_http_response", side_effect=fake_responses), redirect_stdout(io.StringIO()):
+        with mock.patch.object(query_providers, "read_json_http_response", side_effect=fake_responses), redirect_stdout(io.StringIO()):
             result = base.query_openai_with_reprompt(
                 "test", "test-model", "geometry", "task", conversation_history=history,
                 num_objects=2, max_reprompts=1,
@@ -685,7 +688,7 @@ class QueryLLMPDTest(unittest.TestCase):
         ]
         history = [{"role": "system", "content": "Retain geometry"},
                    {"role": "assistant", "content": "Earlier plan"}]
-        with mock.patch.object(base, "read_json_http_response", side_effect=fake_responses) as read, redirect_stdout(io.StringIO()):
+        with mock.patch.object(query_providers, "read_json_http_response", side_effect=fake_responses) as read, redirect_stdout(io.StringIO()):
             result = base.query_openai_with_reprompt(
                 "test", "test-model", "geometry", "task", conversation_history=history,
                 last_response_id="previous_response", num_objects=1, max_reprompts=1,
@@ -711,7 +714,7 @@ class QueryLLMPDTest(unittest.TestCase):
             requests.append(json.loads(request.data))
             return fake_responses.pop(0)
 
-        with mock.patch.object(base, "read_json_http_response", side_effect=read), redirect_stdout(io.StringIO()):
+        with mock.patch.object(query_providers, "read_json_http_response", side_effect=read), redirect_stdout(io.StringIO()):
             result = base.query_openai_with_reprompt(
                 "test", "test-model", "Geometry retained here", "Return a PD stage",
                 num_objects=2, max_reprompts=1,

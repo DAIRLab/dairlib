@@ -12,6 +12,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "systems" / "llm"))
 import query_LLM as base
+from systems.llm.llm_query import providers as query_providers
 
 
 ANSWER = """sample location: [0.4, 0.1]
@@ -64,7 +65,7 @@ class ReasoningTraceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "reasoning.txt"
             logger = base.ReasoningTraceLogger(path)
-            with mock.patch.object(base, "read_json_http_response", side_effect=read), redirect_stdout(io.StringIO()):
+            with mock.patch.object(query_providers, "read_json_http_response", side_effect=read), redirect_stdout(io.StringIO()):
                 result = base.query_openai_with_reprompt(
                     "test", "gpt-test-reasoning", "geometry", "task", num_objects=1,
                     max_reprompts=1, reasoning_trace_logger=logger,

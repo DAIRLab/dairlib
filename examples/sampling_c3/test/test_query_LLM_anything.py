@@ -17,6 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT.parents[1] / "systems" / "llm"))
 import query_LLM as base
+from systems.llm.llm_query import controller as query_controller
+from systems.llm.llm_query import providers as query_providers
 import query_LLM_pd as pd
 
 
@@ -42,8 +44,8 @@ class AnythingObjectCountTest(unittest.TestCase):
         if use_pd:
             for kind in ("base", "update"):
                 argv.extend([f"--prompt-{kind}-file", str(demo / f"model_prompt_pd_{kind}.txt")])
-        with mock.patch.object(base, "DAIRLIB_DIR", directory), \
-                mock.patch.object(base, "ReasoningTraceLogger"), \
+        with mock.patch.object(query_controller, "DAIRLIB_DIR", directory), \
+                mock.patch.object(query_controller, "ReasoningTraceLogger"), \
                 mock.patch.object(base.lcm, "LCM"), \
                 mock.patch.object(base.LLMQueryController, "run", autospec=True) as run, \
                 mock.patch.object(sys, "argv", argv), \
@@ -76,7 +78,7 @@ class AnythingObjectCountTest(unittest.TestCase):
                 final = base.parse_state_vector(self.message(count, offset=0.05).state)
                 # Changing the configuration only takes effect on the next startup.
                 (params / "sim_params.yaml").write_text("object_models: []\n")
-                with mock.patch.object(base, "load_object_files_context", side_effect=AssertionError("reloaded count")):
+                with mock.patch.object(query_controller, "load_object_files_context", side_effect=AssertionError("reloaded count")):
                     for kind in ("base", "update"):
                         template = getattr(controller, f"prompt_{kind}_template")
                         prompt = controller.build_prompt(template, actual, final)
@@ -147,17 +149,23 @@ class AnythingObjectCountTest(unittest.TestCase):
                     response.__enter__.return_value.read.return_value = json.dumps(reply(request)).encode()
                     return response
 
-                with mock.patch.object(base, "read_json_http_response", side_effect=reply), \
+                with mock.patch.object(query_providers, "read_json_http_response", side_effect=reply), \
                         mock.patch.object(base.urllib.request, "urlopen", side_effect=urlopen), \
                         mock.patch.object(base.time, "sleep"), \
-                        mock.patch.object(base, "validate_sample_clearance", wraps=base.validate_sample_clearance) as clearance, \
+                        mock.patch.object(query_providers, "validate_sample_clearance", wraps=base.validate_sample_clearance) as clearance, \
                         redirect_stdout(io.StringIO()):
                     controller.handle_repositioning_event()
                 self.assertTrue(clearance.called)
                 for call in clearance.call_args_list:
                     self.assertEqual(call.kwargs["object_poses"], expected_poses)
                 self.assertEqual(len(requests), 2)
-                task = requests[0]["input"][-1]["content"] if provider == "openai" else requests[0]["messages"][-1]["content"]
+                if provider == "openai":
+                    task = requests[0]["input"][-1]["content"]
+                    self.assertEqual(requests[0]["max_output_tokens"], 20_000)
+                else:
+                    task = requests[0]["messages"][-1]["content"]
+                    self.assertEqual(requests[0]["options"]["num_predict"], 20_000)
+                self.assertEqual(task.count("20,000 tokens"), 1)
                 self.assertIn("Object 2 (shape_2) Pose:", task)
                 controller.broadcaster.start_broadcasting.assert_called_once()
                 sample, subgoal, *trajectory = controller.broadcaster.start_broadcasting.call_args.args
@@ -200,7 +208,7 @@ class AnythingObjectCountTest(unittest.TestCase):
                 actual = base.parse_state_vector(self.message(count).state)
                 final = base.parse_state_vector(self.message(count, offset=0.05).state)
                 (params / "sim_params.yaml").write_text("object_models: []\n")
-                with mock.patch.object(base, "load_object_files_context", side_effect=AssertionError("reloaded count")):
+                with mock.patch.object(query_controller, "load_object_files_context", side_effect=AssertionError("reloaded count")):
                     for kind in ("base", "update"):
                         template = getattr(controller, f"prompt_{kind}_template")
                         self.assertNotIn("{num_objects}", template)

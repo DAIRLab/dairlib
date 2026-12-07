@@ -5,6 +5,7 @@ import copy
 import json
 import re
 import sys
+import threading
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "systems" / "llm"))
@@ -21,6 +22,7 @@ JOINT_OUTPUT_LINES = ("joint sample: [q1, q2, ..., q20]\n"
 JOINT_SAMPLE_FORMAT = ("Return exactly 3 lines:\n" + JOINT_OUTPUT_LINES +
                        "\nThe joint sample is twenty joint angles in radians in the supplied joint_names order.")
 RESPONSE_KEYS = ("joint sample", "object 0 goal orientation", "object 0 goal position")
+INFERENCE_CHANNEL = "WUJI_LLM_INFERENCE"
 
 
 def joint_vector(values, label="Joint sample"):
@@ -290,6 +292,31 @@ def grasp_fallback_goals(hand_model, grasp):
 
 
 class WujiJointQueryMixin:
+    def handle_repositioning_event(self):
+        if self.experiment_stop_reason is not None:
+            return super().handle_repositioning_event()
+
+        finished = threading.Event()
+
+        def publish(active):
+            message = joint_state_message([float(active)])
+            message.state_names = ["inference_active"]
+            self.lc.publish(INFERENCE_CHANNEL, message.encode())
+
+        def renew_hold():
+            while not finished.wait(0.25) and self._running:
+                publish(True)
+
+        publish(True)
+        heartbeat = threading.Thread(target=renew_hold, daemon=True)
+        heartbeat.start()
+        try:
+            return super().handle_repositioning_event()
+        finally:
+            finished.set()
+            heartbeat.join()
+            publish(False)
+
     def configure_joint_query(self):
         self.workspace_limits = self.robot_radius_limits = None
         # Geometric validation is performed in joint space by the Wuji parser.

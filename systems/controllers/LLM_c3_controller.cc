@@ -1327,7 +1327,9 @@ vector<SortedPair<GeometryId>> LLMC3Controller::GetClosestPairsOnePerObjectGeome
 
 vector<SortedPair<GeometryId>> LLMC3Controller::GetClosestPairsOnePerBodyPair(
     const MultibodyPlant<double>& plant, const Context<double>& context,
-    const vector<SortedPair<GeometryId>>& pairs, int num_to_select) {
+    const vector<SortedPair<GeometryId>>& pairs, int num_to_select,
+    const std::map<drake::multibody::BodyIndex, drake::multibody::BodyIndex>&
+        body_alias) {
   if (num_to_select == 0) return {};
   DRAKE_DEMAND(num_to_select <= static_cast<int>(pairs.size()));
   const auto& inspector =
@@ -1335,7 +1337,9 @@ vector<SortedPair<GeometryId>> LLMC3Controller::GetClosestPairsOnePerBodyPair(
           .Eval<drake::geometry::QueryObject<double>>(context)
           .inspector();
   const auto body_of = [&](GeometryId id) {
-    return plant.GetBodyFromFrameId(inspector.GetFrameId(id))->index();
+    const auto body = plant.GetBodyFromFrameId(inspector.GetFrameId(id))->index();
+    const auto alias = body_alias.find(body);
+    return alias == body_alias.end() ? body : alias->second;
   };
   vector<std::pair<double, int>> order;
   for (int k = 0; k < static_cast<int>(pairs.size()); ++k) {
@@ -1394,7 +1398,8 @@ vector<SortedPair<GeometryId>> LLMC3Controller::GetResolvedContactPairs(
                                                   num_to_select)
         : one_per_body_pair
             ? GetClosestPairsOnePerBodyPair(plant, context, contact_geoms[i],
-                                            num_to_select)
+                                            num_to_select,
+                                            contact_resolution_body_alias_)
             : LCSFactory::GetNClosestContactPairs(plant, context,
                                                   contact_geoms[i],
                                                   num_to_select);

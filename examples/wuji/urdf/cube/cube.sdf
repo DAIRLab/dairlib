@@ -1,20 +1,29 @@
 <?xml version="1.0"?>
-<sdf version="1.7">
+<!-- 0.04 m cube with 0.005 m filleted edges and corners (cube_filleted_convex.obj,
+     convex; see make_filleted_cube.py). Inertia is the filleted mesh's at the
+     sharp cube's mass. The LCS adds its own palm-contact spheres at the fillet
+     sphere centers (AddLcsPalmContacts, kCubeFilletRadius). -->
+<sdf version="1.7" xmlns:drake="http://drake.mit.edu">
   <model name="cube">
     <link name="cube">
       <inertial>
         <mass>0.02190623577605826</mass>
         <inertia>
-          <ixx>5.841515784030401e-06</ixx>
-          <iyy>5.841515784030401e-06</iyy>
-          <izz>5.841515784030401e-06</izz>
+          <ixx>5.59065425e-06</ixx>
+          <iyy>5.59065425e-06</iyy>
+          <izz>5.59065425e-06</izz>
         </inertia>
       </inertial>
       <visual name="colored_cube">
-        <geometry><mesh><uri>cube_v2.obj</uri><scale>0.6153846153846154 0.6153846153846154 0.6153846153846154</scale></mesh></geometry>
+        <geometry><mesh><uri>cube_v2_filleted.obj</uri></mesh></geometry>
       </visual>
       <collision name="cube">
-        <geometry><box><size>0.04 0.04 0.04</size></box></geometry>
+        <geometry>
+          <mesh>
+            <uri>cube_filleted_convex.obj</uri>
+            <drake:declare_convex/>
+          </mesh>
+        </geometry>
         <surface><friction><ode><mu>0.8</mu><mu2>0.7</mu2></ode></friction></surface>
       </collision>
     </link>

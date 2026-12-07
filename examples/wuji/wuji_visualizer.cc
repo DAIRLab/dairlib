@@ -10,7 +10,6 @@
 #include "examples/wuji/wuji_reduced_model.h"
 #include "examples/wuji/wuji_utils.h"
 #include "lcm/lcm_trajectory.h"
-#include "multibody/multipose_visualizer.h"
 #include "systems/primitives/subvector_pass_through.h"
 #include "systems/robot_lcm_systems.h"
 #include "systems/primitives/object_pose_noise.h"
@@ -45,9 +44,9 @@ DEFINE_int32(meshcat_port, 0,
 DEFINE_bool(show_llm_subgoal, true,
             "Draw the LLM's cube subgoal (LLM_subgoal) as a translucent cube "
             "with its axes (x red, y green, z blue)");
-DEFINE_bool(show_llm_sample, true,
-            "Draw the LLM's joint sample (LLM_sample, joint model only) as a "
-            "translucent green hand: the posture repositioning moves to");
+DEFINE_bool(show_llm_sample, false,
+            "Show the LLM's joint sample as a translucent green hand at "
+            "startup. Use the llm_sample checkbox in Meshcat to toggle it");
 DEFINE_bool(show_c3_plan, false,
             "Show the hand and cube plans at startup. Meshcat's c3_hand_plan "
             "and c3_cube_plan checkboxes control them independently");
@@ -210,16 +209,13 @@ int DoMain(int argc, char** argv) {
       &bus, settings.channels.c3_actor_curr_plan_channel);
   drake::lcm::Subscriber<lcmt_robot_output> state(&bus,
                                                   settings.channels.wuji_state_channel);
-  // The LLM subgoal and joint sample overlays are created on their first
-  // valid message and their visibility is never set here, so a Meshcat
-  // toggle holds until the visualizer restarts. Between experiments they
-  // keep the last drawn pose.
+  // Draw the LLM overlays from their first valid message. Between
+  // experiments they keep the last drawn pose.
   // Figure mode draws no triads (measured, noisy, LLM subgoal cube).
   const bool draw_triads = !FLAGS_figure_mode;
   bool subgoal_drawn = false;
   const auto create_subgoal = [&] {
-    meshcat->SetObject("llm_subgoal/cube",
-                       drake::geometry::Box(kCubeSize, kCubeSize, kCubeSize),
+    meshcat->SetObject("llm_subgoal/cube", drake::geometry::Convex(kCubeMeshPath),
                        Rgba(.1, .8, .3, .35));
     // Its triad, as sampling_c3 draws the C3 target object: 10 cm axes (x
     // red, y green, z blue), translucent next to the measured cube's solid
@@ -238,7 +234,8 @@ int DoMain(int argc, char** argv) {
   // The LLM's joint sample (LLM_sample, 20 joints): a translucent green hand,
   // the posture repositioning moves to before C3 starts.
   drake::lcm::Subscriber<lcmt_c3_state> llm_sample(&bus, settings.channels.LLM_sample);
-  std::unique_ptr<multibody::MultiposeVisualizer> sample_hand;
+  const std::string sample_path = "llm_sample";
+  meshcat->SetProperty(sample_path, "visible", FLAGS_show_llm_sample);
   int64_t sample_count = 0;
   // Joint-space C3: goal cube, planned cube and hand, angular velocity arrows.
   drake::lcm::Subscriber<lcmt_c3_state> c3_goal(&bus,
@@ -248,7 +245,7 @@ int DoMain(int argc, char** argv) {
   // Set initial visibility once so Meshcat's Scene checkboxes stay under
   // user control. Shrink drawings without data instead (HideByScale).
   using systems::HideByScale;
-  const drake::geometry::Box cube_box(kCubeSize, kCubeSize, kCubeSize);
+  const drake::geometry::Convex cube_box(kCubeMeshPath);  // filleted
   const Rgba plan_color(1, .55, 0, .55);
   const std::string plan_hand_path = "c3_hand_plan";
   const std::string plan_hand_mesh_path = plan_hand_path + "/hand";
@@ -279,16 +276,25 @@ int DoMain(int argc, char** argv) {
                              Rgba(1, .74, .24, 1));
     HideByScale(meshcat.get(), goal_path);
   }
-  struct PlanMesh {
+  struct OverlayMesh {
     drake::multibody::BodyIndex body;
     RigidTransformd X_BG;
     std::string path;
   };
-  std::vector<PlanMesh> plan_meshes;
-  std::unique_ptr<drake::systems::Context<double>> plan_context;
-  const auto draw_plan_hand = [&](const Eigen::Ref<const VectorXd>& q) {
-    if (!plan_context) {
-      plan_context = plant.CreateDefaultContext();
+  struct HandOverlay {
+    std::string path;
+    Rgba color;
+    bool wireframe;
+    std::vector<OverlayMesh> meshes;
+  };
+  HandOverlay plan_hand{plan_hand_mesh_path, plan_color, true, {}};
+  HandOverlay sample_hand{sample_path + "/hand", Rgba(.1, .8, .3, .3),
+                          false, {}};
+  std::unique_ptr<drake::systems::Context<double>> overlay_context;
+  const auto draw_hand_overlay = [&](const Eigen::Ref<const VectorXd>& q,
+                                     HandOverlay& overlay) {
+    if (!overlay_context) overlay_context = plant.CreateDefaultContext();
+    if (overlay.meshes.empty()) {
       const auto& inspector = scene_graph->model_inspector();
       for (const auto& body : plant.GetBodyIndices(hand)) {
         const auto& link = plant.get_body(body);
@@ -296,25 +302,23 @@ int DoMain(int argc, char** argv) {
           const auto* mesh =
               dynamic_cast<const drake::geometry::Mesh*>(&inspector.GetShape(id));
           if (!mesh) continue;
-          const std::string path = plan_hand_mesh_path + "/" + link.name() + "/" +
+          const std::string path = overlay.path + "/" + link.name() + "/" +
                                    inspector.GetName(id);
           meshcat->SetObject(path, drake::geometry::ReadObjToTriangleSurfaceMesh(
                                        mesh->source(), mesh->scale3()),
-                             plan_color, /*wireframe=*/true);
-          plan_meshes.push_back({body, inspector.GetPoseInFrame(id), path});
+                             overlay.color, overlay.wireframe);
+          overlay.meshes.push_back({body, inspector.GetPoseInFrame(id), path});
         }
       }
     }
-    plant.SetPositions(plan_context.get(), hand, q);
-    for (const auto& mesh : plan_meshes) {
+    plant.SetPositions(overlay_context.get(), hand, q);
+    for (const auto& mesh : overlay.meshes) {
       meshcat->SetTransform(
-          mesh.path, plant.EvalBodyPoseInWorld(*plan_context,
+          mesh.path, plant.EvalBodyPoseInWorld(*overlay_context,
                                                plant.get_body(mesh.body)) *
                          mesh.X_BG);
     }
   };
-  const auto kinematics = Load<Kinematics>("examples/wuji/calibration/" +
-                                           settings.hand + "_kinematics.json");
   // An arrow (cylinder) along w from origin, FLAGS_omega_arrow_scale m per
   // rad/s: a unit-length cylinder, created once, scaled to the length.
   std::set<std::string> arrows;
@@ -520,10 +524,11 @@ int DoMain(int argc, char** argv) {
     const int expected_rows = joint ? 2 * kJoints : 6 * kFingers;
     if (n == 0 || knots.rows() != expected_rows || !knots.allFinite()) return;
     if (joint) {
-      draw_plan_hand(knots.col(n - 1).head(kJoints));
+      draw_hand_overlay(knots.col(n - 1).head(kJoints), plan_hand);
       meshcat->SetTransform(plan_hand_mesh_path, RigidTransformd());
     } else {
-      if (plan_context) HideByScale(meshcat.get(), plan_hand_mesh_path);
+      if (!plan_hand.meshes.empty())
+        HideByScale(meshcat.get(), plan_hand_mesh_path);
       for (int k = 0; k < n; ++k) {
         const std::string knot = tip_knot_path(k);
         for (int f = 0; f < kFingers; ++f) {
@@ -668,20 +673,13 @@ int DoMain(int argc, char** argv) {
         }
       }
     }
-    if (FLAGS_show_llm_sample && llm_sample.count() != sample_count) {
+    if (llm_sample.count() != sample_count) {
       sample_count = llm_sample.count();
       const auto& message = llm_sample.message();
-      if (message.num_states == 20 && message.state.size() == 20) {
-        const Eigen::Map<const Eigen::VectorXf> q(message.state.data(), 20);
+      if (message.num_states == kJoints && message.state.size() == kJoints) {
+        const Eigen::Map<const Eigen::VectorXf> q(message.state.data(), kJoints);
         if (q.allFinite() && !q.isZero()) {
-          if (!sample_hand)
-            sample_hand = std::make_unique<multibody::MultiposeVisualizer>(
-                hand_path, 1, Eigen::VectorXd::Constant(1, .3),
-                settings.hand.substr(0, 1) + "_mount", meshcat, "llm_sample_hand",
-                Eigen::Vector3d(.1, .8, .3), "llm_sample/hand",
-                RigidTransformd(drake::math::RollPitchYawd(kinematics.mount_rpy),
-                                Vector3d::Zero()));
-          sample_hand->DrawPoses(q.cast<double>());
+          draw_hand_overlay(q.cast<double>().eval(), sample_hand);
         }
       }
     }

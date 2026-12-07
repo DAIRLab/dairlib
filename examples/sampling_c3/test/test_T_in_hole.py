@@ -19,6 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT.parents[1] / "systems" / "llm"))
 import query_LLM as base
+from systems.llm.llm_query import controller as query_controller
+from systems.llm.llm_query import providers as query_providers
 import query_LLM_pd as pd
 
 
@@ -32,7 +34,7 @@ class TInHoleTest(unittest.TestCase):
         with mock.patch.object(sys, "argv", [
             "query_LLM_pd.py" if use_pd else "query_LLM.py",
             "--demo-name", "T_in_hole", "--llm-backend", "api", "--api-key", "test", "--token-log-file", "",
-        ]), mock.patch.object(base.lcm, "LCM"), mock.patch.object(base, "ReasoningTraceLogger"), \
+        ]), mock.patch.object(base.lcm, "LCM"), mock.patch.object(query_controller, "ReasoningTraceLogger"), \
                 mock.patch.object(cls, "run", autospec=True) as run, redirect_stdout(io.StringIO()):
             base.main(controller_cls=cls, configure_parser=pd.configure_parser if use_pd else None)
         return run.call_args.args[0]
@@ -135,7 +137,7 @@ class TInHoleTest(unittest.TestCase):
                         "output_text": "invalid response" if len(requests) == 1 else response,
                     }
 
-                with mock.patch.object(base, "read_json_http_response", side_effect=reply), \
+                with mock.patch.object(query_providers, "read_json_http_response", side_effect=reply), \
                         mock.patch.object(base.time, "sleep"), redirect_stdout(io.StringIO()):
                     controller.handle_repositioning_event()
                     controller.handle_repositioning_event()

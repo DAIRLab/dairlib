@@ -145,19 +145,22 @@ def fit_grasp(side, fitted, seed=None):
         return np.array([body.EvalPoseInWorld(pc).multiply(fit["center"])
                          for body, fit in zip(bodies, tips)])
 
-    half_side = float(ET.parse(ROOT / "urdf/cube/cube.sdf").findtext(".//box/size").split()[0]) / 2
+    # The filleted cube (urdf/cube/make_filleted_cube.py): a box of half-size
+    # inner, grown by the fillet radius.
+    fillet = 0.005  # = kCubeFilletRadius, make_filleted_cube.FILLET_RADIUS
+    inner = 0.02 - fillet
     initial = points(seed)
-    closest = np.clip(initial-center, -half_side, half_side)
+    closest = np.clip(initial-center, -inner, inner)
     outward = initial-center-closest
     outward /= np.linalg.norm(outward, axis=1)[:, None]
-    target = center+closest+(np.array([s["radius"] for s in tips])+.00015)[:, None]*outward
+    target = center+closest+(fillet+np.array([s["radius"] for s in tips])+.00015)[:, None]*outward
 
     def residual(q):
         xyz = points(q)
         error = (xyz-target).ravel()
-        box = np.abs(xyz-center)-half_side
+        box = np.abs(xyz-center)-inner
         tip_gaps = (np.linalg.norm(np.maximum(box, 0), axis=1)
-                    + np.minimum(np.max(box, axis=1), 0)
+                    + np.minimum(np.max(box, axis=1), 0) - fillet
                     - np.array([s["radius"] for s in tips]))
         query = scene_graph.get_query_output_port().Eval(scene_graph.GetMyContextFromRoot(context))
         gaps = np.array([query.ComputeSignedDistancePairClosestPoints(a,b).distance for a,b in mesh_pairs])

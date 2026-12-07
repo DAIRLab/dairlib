@@ -7,3 +7,10 @@ Ns 50
 d 1
 illum 2
 map_Kd cube_letters_texture.png
+newmtl fillet
+Ka 1 1 1
+Kd 0.1200 0.1200 0.1200
+Ks 0.2 0.2 0.2
+Ns 50
+d 1
+illum 2

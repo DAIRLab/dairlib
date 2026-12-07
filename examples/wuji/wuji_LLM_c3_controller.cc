@@ -22,7 +22,7 @@ using drake::multibody::SpatialInertia;
 using drake::multibody::UnitInertia;
 constexpr int kActors = 5;
 WujiC3Controller::WujiC3Controller(const Settings& settings)
-    : params_(settings.controller) {
+    : params_(settings.controller), cube_max_dx_(settings.cube_max_dx) {
   auto& params = params_;
   auto& options = params.sampling_c3_options;
   DRAKE_THROW_UNLESS(!options.warm_start && options.scale_lcs);
@@ -37,11 +37,13 @@ WujiC3Controller::WujiC3Controller(const Settings& settings)
                         .at(0);
   const auto palm_contacts = AddLcsPalmContacts(&plant, &scene_graph, cube, settings);
   pairs_ = HandCubeContactPairs(plant, hand, cube, settings.hand, palm_contacts);
-  // Resolve two of the four link/cube pairs for each finger.
+  // Resolve the closest one (thumb) or two (other fingers) of each finger's
+  // link/cube pairs, as the C3 options list them (thumb: four links; other
+  // fingers: three, the first two from the palm counted as one).
   const auto& lists = options.resolve_contacts_to_lists;
   DRAKE_THROW_UNLESS(lists.size() == 1 && lists[0].size() == kFingers + 1);
   for (int f = 0; f < kFingers; ++f)
-    DRAKE_THROW_UNLESS(lists[0][f] == 2);
+    DRAKE_THROW_UNLESS(lists[0][f] >= 1 && lists[0][f] <= 2);
   DRAKE_THROW_UNLESS(lists[0][kFingers] > 0);
   plant.Finalize();
   DRAKE_THROW_UNLESS(plant.num_positions() == 27 &&
@@ -57,12 +59,17 @@ WujiC3Controller::WujiC3Controller(const Settings& settings)
   controller_ = std::make_unique<dairlib::systems::LLMC3Controller>(
       plant, &pc, *plant_ad_, autodiff_context_.get(), pairs_, params,
       systems::LLMC3Controller::JointSpaceActor{20, 5});
-  // The palm group resolves distinct cube spheres (a sphere over a seam
-  // between two palm pieces is not counted twice); each finger group its
-  // closest pairs on distinct links. Plans are timed from the measurement
-  // they were solved from (--plan_clock=measurement).
-  controller_->set_one_contact_per_object_geometry_groups({5});
+  // Palm group: with cube spheres, distinct spheres (a sphere over a seam
+  // between two palm pieces is not counted twice); with the cube mesh, its
+  // closest (cube mesh, palm piece) pairs. Each finger group its closest
+  // pairs on distinct links. Plans are timed from the measurement they were
+  // solved from (--plan_clock=measurement).
+  if (settings.lcs_cube_palm == "spheres")
+    controller_->set_one_contact_per_object_geometry_groups({5});
   controller_->set_one_contact_per_body_pair_groups({0, 1, 2, 3, 4});
+  // Non-thumb fingers: the first two links from the palm count as one link,
+  // so their two contacts come from three links (base, middle, distal).
+  MergeBaseFingerLinksForContactResolution(plant, settings.hand, controller_.get());
   controller_->set_measurement_clock(true);
   context_ = controller_->CreateDefaultContext();
 }
@@ -78,6 +85,10 @@ void WujiC3Controller::Update(const VectorXd& measured, const VectorXd& sample,
   radio.channel[12] = force_c3 ? 1 : 0;
   controller.get_input_port_radio().FixValue(context, radio);
   controller.get_input_port_lcs_state().FixValue(context, state);
+  // Cube near the palm centerline (state: cube position at 24-26).
+  if (cube_max_dx_ >= 0)
+    controller.set_extra_state_constraints(
+        {CubeCenterlineConstraint(cube_max_dx_, measured, 24)});
   controller.get_input_port_target().FixValue(context, subgoal);
   controller.get_input_port_final_target().FixValue(context, final);
   // LCM carries the sample as float32: a joint set exactly at its limit can
@@ -429,6 +440,14 @@ DEFINE_string(grasp, "",
 DEFINE_string(lcs_palm, "",
               "LCS palm geometry: tiles, box, boxes or urdf "
               "(default: tiles for right, box for left)");
+DEFINE_double(cube_max_dx, 0.02,
+              "C3 keeps the cube center within this (m) of the palm "
+              "centerline (world x = 0); negative: no such constraint");
+DEFINE_string(lcs_cube_palm, "mesh",
+              "LCS cube/palm contact pairs: mesh (the cube's collision mesh "
+              "against each palm geometry; the palm group resolves the "
+              "closest pairs) or spheres (cube corner/edge spheres against "
+              "each palm geometry, at most one contact per sphere)");
 DEFINE_bool(lcs_cube_edge_spheres, true,
             "LCS cube/palm contact spheres on the twelve edge midpoints as "
             "well as the eight corners");
@@ -438,13 +457,15 @@ DEFINE_bool(controller_reposition, false,
             "LLM mode: plan collision-free joint paths to LLM samples here and "
             "publish them for the joint OSC (wuji_osc_controller "
             "--controller_reposition), instead of the OSC's flatten-then-move");
-DEFINE_double(reposition_speed, .3, "Reposition path speed (rad/s, fastest joint)");
-DEFINE_double(reposition_clearance, -.0005,
+DEFINE_double(reposition_speed, 1., "Reposition path speed (rad/s, fastest joint)");
+DEFINE_double(reposition_clearance, 0,
               "Reposition path: minimum hand-cube/finger signed distance (m)");
 DEFINE_double(reposition_tolerance, .05,
-              "Reposition ready: largest joint error at the target (rad)");
+              "Reposition ready at once: largest joint error at the target (rad); "
+              "otherwise ready once the hand rests after the path");
 DEFINE_double(reposition_timeout, 4,
-              "Reposition abort: seconds past the path's end without settling");
+              "Reposition: seconds after the path ends before it is ready even "
+              "if the hand is still moving (never an abort)");
 
 namespace dairlib::wuji {
 namespace {
@@ -513,6 +534,8 @@ int DoMain(int argc, char** argv) {
   else if (settings.hand == "right")
     settings.lcs_palm = "tiles";
   settings.lcs_cube_edge_spheres = FLAGS_lcs_cube_edge_spheres;
+  settings.lcs_cube_palm = FLAGS_lcs_cube_palm;
+  settings.cube_max_dx = FLAGS_cube_max_dx;
   if (!FLAGS_osqp_settings_file.empty())
     settings.controller.osqp_settings_file = FLAGS_osqp_settings_file;
   if (!FLAGS_grasp.empty()) {
@@ -556,7 +579,7 @@ int DoMain(int argc, char** argv) {
     reposition.clearance = FLAGS_reposition_clearance;
     reposition.tolerance = FLAGS_reposition_tolerance;
     reposition.settled_velocity = settings.osc.settled_joint_velocity;
-    reposition.timeout_margin = FLAGS_reposition_timeout;
+    reposition.stall_timeout = FLAGS_reposition_timeout;
     controller->EnableReposition(reposition);
   }
   auto* noise = builder.AddSystem<systems::ObjectPoseNoise>(

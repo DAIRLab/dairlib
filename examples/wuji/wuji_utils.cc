@@ -205,8 +205,10 @@ ContactPairs AddLcsPalmContacts(Plant* plant, SceneGraph* scene_graph,
   }
   const auto& body = plant->GetBodyByName("cube", cube);
   const auto cube_box = plant->GetCollisionGeometriesForBody(body).at(0);
-  const auto* box = dynamic_cast<const drake::geometry::Box*>(
-      &scene_graph->model_inspector().GetShape(cube_box));
+  // The cube is the convex filleted mesh (urdf/cube/cube.sdf, kCubeSize with
+  // kCubeFilletRadius fillets); the sphere object is a Sphere.
+  const bool sphere_object = dynamic_cast<const drake::geometry::Sphere*>(
+                                 &scene_graph->model_inspector().GetShape(cube_box)) != nullptr;
   const drake::multibody::CoulombFriction<double> friction(.8, .7);
   std::vector<drake::geometry::GeometryId> palms;
   if (settings.lcs_palm == "tiles") {
@@ -255,10 +257,11 @@ ContactPairs AddLcsPalmContacts(Plant* plant, SceneGraph* scene_graph,
     }
   }
   ContactPairs pairs;
-  if (!box) {  // Sphere object: its own collision sphere against the palm.
-    DRAKE_THROW_UNLESS(dynamic_cast<const drake::geometry::Sphere*>(
-                           &scene_graph->model_inspector().GetShape(cube_box)) !=
-                       nullptr);
+  DRAKE_THROW_UNLESS(settings.lcs_cube_palm == "spheres" ||
+                     settings.lcs_cube_palm == "mesh");
+  if (sphere_object || settings.lcs_cube_palm == "mesh") {
+    // The object's own collision geometry (sphere, or the cube mesh) against
+    // each palm geometry.
     DRAKE_THROW_UNLESS(palms.size() >= kPalmContacts);
     for (const auto palm : palms) pairs.emplace_back(cube_box, palm);
     existing.erase(std::remove(existing.begin(), existing.end(), cube_box),
@@ -269,14 +272,16 @@ ContactPairs AddLcsPalmContacts(Plant* plant, SceneGraph* scene_graph,
             drake::geometry::GeometrySet(existing)));
     return pairs;
   }
-  const Vector3d half = box->size() / 2;
+  const Vector3d half = Vector3d::Constant(kCubeSize / 2);
   DRAKE_THROW_UNLESS((half.array() > kCubeCornerRadius).all());
   std::vector<drake::geometry::GeometryId> corners;
   for (int x : {-1, 1})
     for (int y : {-1, 1})
       for (int z : {-1, 1}) {
         // Inset by the radius on each axis: the sphere is tangent to all
-        // three incident cube faces, preserving the real resting height.
+        // three incident cube faces, preserving the real resting height. With
+        // kCubeCornerRadius = kCubeFilletRadius it is the corner's fillet
+        // sphere, so it is the true rounded corner.
         const Vector3d point = Vector3d(x, y, z).cwiseProduct(
             half - Vector3d::Constant(kCubeCornerRadius));
         const auto corner = plant->RegisterCollisionGeometry(
@@ -493,6 +498,11 @@ double BoxDistance(const Vector3d& p, const Vector3d& half) {
   const Vector3d d = p.cwiseAbs() - half;
   return d.cwiseMax(0).norm() + std::min(d.maxCoeff(), 0.0);
 }
+// Signed distance to the filleted cube (urdf/cube/cube.sdf).
+double CubeDistance(const Vector3d& p) {
+  return BoxDistance(p, Vector3d::Constant(kCubeSize / 2 - kCubeFilletRadius)) -
+         kCubeFilletRadius;
+}
 }  // namespace
 VectorXd HandModel::TipCubeClearances(const VectorXd& q) {
   VectorXd result = VectorXd::Constant(5, 1e6);
@@ -501,9 +511,7 @@ VectorXd HandModel::TipCubeClearances(const VectorXd& q) {
       plant->EvalBodyPoseInWorld(*pc, plant->GetBodyByName("cube", cube_index));
   const auto points = Positions(q);
   for (int i = 0; i < 5; ++i)
-    result[i] = BoxDistance(X.inverse() * points.row(i).transpose(),
-                            Vector3d::Constant(kCubeSize / 2)) -
-                tip_radii_[i];
+    result[i] = CubeDistance(X.inverse() * points.row(i).transpose()) - tip_radii_[i];
   return result;
 }
 double HandModel::TipCubeClearance(const VectorXd& q) {
@@ -540,8 +548,7 @@ bool HandModel::Safe(const VectorXd& q, double clearance) {
   const auto X =
       plant->EvalBodyPoseInWorld(*pc, plant->GetBodyByName("cube", cube_index));
   for (int i = 0; i < 5; ++i)
-    if (BoxDistance(X.inverse() * xyz.row(i).transpose(),
-                    Vector3d::Constant(kCubeSize / 2)) < tip_radii_[i] - .0002)
+    if (CubeDistance(X.inverse() * xyz.row(i).transpose()) < tip_radii_[i] - .0002)
       return false;
   for (const auto& [geom, body] : non_tip_)
     if (query.ComputeSignedDistancePairClosestPoints(geom, cube_geometry_)
@@ -831,5 +838,32 @@ void WujiStateSender::Output(const Context& context,
   output->state_names = names_;
   const auto& value = state->get_data();
   output->state.assign(value.data(), value.data() + value.size());
+}
+}  // namespace dairlib::wuji
+
+namespace dairlib::wuji {
+void MergeBaseFingerLinksForContactResolution(
+    const drake::multibody::MultibodyPlant<double>& plant,
+    const std::string& hand, systems::LLMC3Controller* controller) {
+  const std::string prefix = hand.substr(0, 1) + "_";
+  for (int f = 1; f < kFingers; ++f) {
+    const std::string base = prefix + kFingerNames[f] + "_proximal";
+    DRAKE_THROW_UNLESS(plant.HasBodyNamed(base) &&
+                       plant.HasBodyNamed(base + "_abd"));
+    controller->set_contact_resolution_body_alias(
+        plant.GetBodyByName(base + "_abd").index(),
+        plant.GetBodyByName(base).index());
+  }
+}
+}  // namespace dairlib::wuji
+
+namespace dairlib::wuji {
+systems::LLMC3Controller::StateConstraint CubeCenterlineConstraint(
+    double max_dx, const VectorXd& x, int cube_position_index) {
+  DRAKE_THROW_UNLESS(max_dx >= 0 && cube_position_index < x.size());
+  Eigen::RowVectorXd row = Eigen::RowVectorXd::Zero(x.size());
+  row[cube_position_index] = 1;
+  const double now = x[cube_position_index];
+  return {row, std::min(-max_dx, now), std::max(max_dx, now)};
 }
 }  // namespace dairlib::wuji

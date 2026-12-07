@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Writes cube_letters.{obj,mtl}, cube_letters_texture.png: the 4 cm cube with
-the colors of cube_v2 and a big letter on each face, so its orientation reads
+the colors of cube_v2, the fillets of cube.sdf (make_filleted_cube.py) and a
+big letter on each face, so its orientation reads
 at a glance in figures (wuji_visualizer --object_vis_model=.../cube_letters.sdf).
 
     +X: A  -X: E  +Y: C  -Y: D  +Z: B  -Z: F   (cube body frame)
@@ -16,8 +17,13 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from make_filleted_cube import (FILLET_COLOR, FILLET_RADIUS, HALF, filleted_cube,
+                                vertex_normals)
+
 HERE = Path(__file__).resolve().parent
-HALF = 0.02  # m, half the cube edge (the collision box is 0.04 m)
+# Coarser than the collision hull (at most 0.38 mm inside the true fillet):
+# this file is also the cube OBJ pasted into the LLM prompt (~8 KB).
+ARC_STEPS = 2
 CELL = 512  # texture pixels per face
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
@@ -38,7 +44,7 @@ def main():
     atlas = Image.new("RGB", (3 * CELL, 2 * CELL))
     draw = ImageDraw.Draw(atlas)
     font = ImageFont.truetype(FONT, int(CELL * 0.78))
-    vertices, uvs, faces = [], [], []
+    face_frames = []
     for i, (letter, n, u, (column, row)) in enumerate(FACES):
         color = source.getpixel((column * cell + cell // 2, row * cell + cell // 2))
         luminance = (0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2]) / 255
@@ -55,33 +61,41 @@ def main():
         draw.text((x0 + (CELL - left - right) / 2, y0 + (CELL - top - bottom) / 2),
                   letter, font=font, fill=ink, anchor="lt", stroke_width=stroke,
                   stroke_fill=(20, 20, 20) if ink[0] > 128 else (255, 255, 255))
-        # Corners seen from outside: bottom-left, bottom-right, top-right,
-        # top-left (counterclockwise), right = up x normal.
-        n, u = np.array(n, float), np.array(u, float)
-        r = np.cross(u, n)
-        c = HALF * n
-        base = len(vertices)
-        for sr, su in [(-1, -1), (1, -1), (1, 1), (-1, 1)]:
-            vertices.append(c + HALF * (sr * r + su * u))
-        # Texture v runs up from the image bottom; inset half a pixel.
-        e = 0.5 / CELL
-        u0, u1 = (i % 3 + e) / 3, (i % 3 + 1 - e) / 3
-        v1, v0 = 1 - (i // 3 + e) / 2, 1 - (i // 3 + 1 - e) / 2
-        uvs += [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
-        faces.append((base, n))
+        face_frames.append((np.array(n, float), np.array(u, float)))
     atlas.save(HERE / "cube_letters_texture.png", optimize=True)
     (HERE / "cube_letters.mtl").write_text(
         "# Written by make_lettered_cube.py\n"
         "newmtl lettered\nKa 1 1 1\nKd 1 1 1\nKs 0.2 0.2 0.2\nNs 50\nd 1\nillum 2\n"
-        "map_Kd cube_letters_texture.png\n")
-    lines = ["# Written by make_lettered_cube.py: 4 cm cube, a letter per face",
+        "map_Kd cube_letters_texture.png\n"
+        "newmtl fillet\nKa 1 1 1\nKd {:.4f} {:.4f} {:.4f}\nKs 0.2 0.2 0.2\nNs 50\nd 1\n"
+        "illum 2\n".format(*FILLET_COLOR))
+    # The filleted cube (make_filleted_cube.py). Each flat face is textured by
+    # projecting it onto its atlas cell, the cell spanning the full sharp face
+    # (so the face shows the cell's central part); fillets are plain dark.
+    mesh = filleted_cube(ARC_STEPS)
+    lines = [f"# Written by make_lettered_cube.py: {2 * HALF} m cube with "
+             f"{FILLET_RADIUS} m fillets, a letter per face",
              "mtllib cube_letters.mtl", "o cube_letters"]
-    lines += [f"v {x:.6f} {y:.6f} {z:.6f}" for x, y, z in vertices]
-    lines += [f"vt {a:.6f} {b:.6f}" for a, b in uvs]
-    lines += [f"vn {x:.0f} {y:.0f} {z:.0f}" for _, (x, y, z) in faces]
-    lines += ["usemtl lettered", "s off"]
-    for k, (base, _) in enumerate(faces):
-        lines.append("f " + " ".join(f"{base + j + 1}/{base + j + 1}/{k + 1}" for j in range(4)))
+    lines += [f"v {x:.6f} {y:.6f} {z:.6f}" for x, y, z in mesh.vertices]
+    lines += [f"vn {x:.4f} {y:.4f} {z:.4f}" for x, y, z in vertex_normals(mesh)]
+    textured, fillet, uvs = [], [], []
+    for tri, normal in zip(mesh.faces, mesh.face_normals):
+        k = next((i for i, (n, _) in enumerate(face_frames) if normal @ n > 1 - 1e-6), -1)
+        if k < 0:
+            fillet.append(tri)
+            continue
+        n, u = face_frames[k]
+        r = np.cross(u, n)
+        corners = []
+        for vi in tri:
+            p = mesh.vertices[vi]
+            a, b = (p @ r / HALF + 1) / 2, (p @ u / HALF + 1) / 2  # in [0, 1]
+            uvs.append(((k % 3 + a) / 3, 1 - (k // 3 + 1 - b) / 2))
+            corners.append(f"{vi + 1}/{len(uvs)}/{vi + 1}")
+        textured.append(" ".join(corners))
+    lines += [f"vt {a:.4f} {b:.4f}" for a, b in uvs]
+    lines += ["usemtl lettered", "s off"] + [f"f {t}" for t in textured]
+    lines += ["usemtl fillet"] + ["f " + " ".join(f"{i + 1}//{i + 1}" for i in t) for t in fillet]
     (HERE / "cube_letters.obj").write_text("\n".join(lines) + "\n")
     print("wrote", HERE / "cube_letters.obj")
 

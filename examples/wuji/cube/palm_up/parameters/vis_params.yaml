@@ -1,0 +1,32 @@
+ee_vis_model: examples/wuji/urdf/wuji/urdf/{hand}.urdf
+object_vis_models: [examples/wuji/urdf/cube/cube.sdf]
+visualizer_publish_rate: 30
+
+camera_pose: [0.32, -0.24, 0.3]
+camera_target: [0, 0.09, 0.04]
+
+visualize_c3_workspace: false
+visualize_c3_state: true
+visualize_center_of_mass_plan_curr: false
+visualize_c3_forces_curr: false
+visualize_center_of_mass_plan_best: false
+visualize_c3_forces_best: false
+visualize_is_c3_mode: false
+visualize_sample_locations: false
+visualize_sample_buffer: false
+is_c3_mode_color: [1.0, 0.43, 1.0]
+sample_color: [1.0, 1.0, 0.0]
+visualize_execution_plan: false
+visualize_c3_plan_curr: false
+c3_curr_object_color: []
+c3_curr_ee_color: [0.8, 0.8, 0.8]
+df_curr_object_color: []
+df_curr_ee_color: [0.5, 1.0, 0.5]
+visualize_c3_plan_best: false
+c3_best_object_color: [1.0, 0.64, 0.0]
+c3_best_ee_color: [1.0, 0.64, 0.0]
+df_best_object_color: [1.0, 0.64, 0.0]
+df_best_ee_color: [1.0, 0.64, 0.0]
+
+# Meshcat serves the full hand and cube; plan/buffer overlays are disabled.
+meshcat_port: 7000

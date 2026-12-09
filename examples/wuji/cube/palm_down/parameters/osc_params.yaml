@@ -1,0 +1,136 @@
+### Wuji execution parameters (Settings::osc, OscParams in wuji_utils.h) ###
+# Only fields some controller or query reads. Arrays have one entry per
+# hardware joint: four joints per finger, thumb first; per finger MCP flex
+# (thumb CMC flex), abduction, PIP (thumb MCP), DIP (thumb IP).
+
+controller_frequency: 1000  # Hz. The OSCs always run at 1 kHz.
+publish_debug_info: true
+
+### OSC QP costs (wuji_osc_controller QP mode, wuji_fingertip_osc_controller) ###
+# Acceleration cost w_accel * diag(W_accel); input cost w_input * diag(W_input_reg);
+# input smoothing w_input_reg * diag(W_input_reg).
+w_input: 0.0001
+w_input_reg: 0.01
+w_accel: 0.00001
+W_accel: [0.001, 0.001, 0.001, 0.001,
+          0.001, 0.001, 0.001, 0.001,
+          0.001, 0.001, 0.001, 0.001,
+          0.001, 0.001, 0.001, 0.001,
+          0.001, 0.001, 0.001, 0.001]
+W_input_reg: [0.001, 0.001, 0.001, 0.001,
+              0.001, 0.001, 0.001, 0.001,
+              0.001, 0.001, 0.001, 0.001,
+              0.001, 0.001, 0.001, 0.001,
+              0.001, 0.001, 0.001, 0.001]
+# World XYZ reaction-force tracking weights for each of the five fingertips
+# (row-major 3x3; force tracking in both OSCs).
+LambdaEndEffectorW:
+  [ 0.5, 0, 0,
+    0, 0.5, 0,
+    0, 0, 0.5 ]
+
+### wuji_osc_controller, joint OSC QP mode (no --joint_pd) ###
+# Joint tracking tasks: commanded joint acceleration = JointSpaceKp (q_ref - q)
+# + JointSpaceKd (v_ref - v), in rad/s^2 per rad and per rad/s; the QP turns it
+# into torques through the hand's dynamics. Also the fingertip OSC's posture
+# task and the joint query's (query_wuji.py) gain description.
+JointSpaceKp: [200, 200, 200, 200,
+               200, 200, 200, 200,
+               200, 200, 200, 200,
+               200, 200, 200, 200,
+               200, 200, 200, 200]
+JointSpaceKd: [20, 20, 20, 20,
+               20, 20, 20, 20,
+               20, 20, 20, 20,
+               20, 20, 20, 20,
+               20, 20, 20, 20]
+# Posture task weights while tracking C3 (W_posture) and repositioning
+# (W_reposition). Keep the posture task strong in C3; dropping it by 100x
+# excites the fingers' redundant joint motion when changing from repositioning.
+W_posture: [1, 1, 1, 1,
+            1, 1, 1, 1,
+            1, 1, 1, 1,
+            1, 1, 1, 1,
+            1, 1, 1, 1]
+W_reposition: [1, 1, 1, 1,
+               1, 1, 1, 1,
+               1, 1, 1, 1,
+               1, 1, 1, 1,
+               1, 1, 1, 1]
+force_tracking: true
+# Partial sampled reaction compensation preserves finite contact impedance.
+# Full cancellation winds up force against obstructed C3 position targets.
+contact_torque_compensation: 0.5
+
+### wuji_osc_controller --joint_pd: joint PD executor for joint-space C3 ###
+# No OSC QP: torque = joint_pd_kp (q_plan - q) + joint_pd_kd (v_plan - v)
+# + C3's planned torque (--torque_feedforward), on the latest plan's
+# first-order hold; N m/rad and N m s/rad (torque gains, unlike JointSpaceKp/Kd
+# above, which are acceleration gains for the QP). Tuned on C3-shaped dummy
+# plans (test/fingertip_c3/dummy_trial.sh, jitter_score.py): Kp barely changes
+# jitter, damping sets it (half these Kd doubles it).
+joint_pd_kp: [1, 0.6, 0.08, 0.016,
+              1, 0.6, 0.08, 0.016,
+              1, 0.6, 0.08, 0.016,
+              1, 0.6, 0.08, 0.016,
+              1, 0.6, 0.08, 0.016]
+joint_pd_kd: [0.01615, 0.0102, 0.00098, 0.00021,
+              0.01615, 0.0102, 0.00098, 0.00021,
+              0.01615, 0.0102, 0.00098, 0.00021,
+              0.01615, 0.0102, 0.00098, 0.00021,
+              0.01615, 0.0102, 0.00098, 0.00021]
+# Per finger, joint_pd_kd is scaled down at postures where its fastest damped
+# mode, max eig(M_f^-1 Kd_f) (M_f: the finger's joint-space mass matrix),
+# exceeds this (1/s; 0: off). The 1 kHz loop with ~2 ms delay goes unstable
+# near 600/s: the gains above reach ~570/s with the pinky curled against the
+# cube (90 Hz limit cycle).
+joint_pd_damping_limit: 400
+# The PD reference moves toward the plan (or hold/reposition path) at most this
+# fast (rad/s; 0: no limit). Joint-space C3 without predicted x0 starts each
+# plan at the measured state, ~65 ms stale on arrival; on a flapping light DIP
+# consecutive plans' targets jumped up to 1.8 rad and the PD chased them (up to
+# 141 rad/s). 1.5 = C3's joint velocity limit (ee_velocity_limits): substeps
+# max finger speed 141 -> 15 rad/s, 11/12 (2026-11-13).
+joint_pd_reference_speed: 1.5
+
+### wuji_osc_controller, both modes: references, limits, plan freshness ###
+joint_acceleration: 20.0  # rad/s^2, additionally bounded by URDF limits
+joint_velocity: 1.5       # rad/s, additionally bounded by URDF limits
+joint_limit_horizon: 0.05
+reposition_joint_speed: 0.30  # rad/s, synchronized across all twenty joints
+flatten_tolerance: 0.025     # rad
+settled_joint_velocity: 0.10 # rad/s
+non_tip_clearance: -0.0002   # m, all finger segments may contact the cube
+# Freshness is checked against scheduled execution and the finite plan horizon.
+max_plan_age: 0.25
+
+### wuji_fingertip_osc_controller and the fingertip LLM query ###
+end_effector_acceleration: 20.0  # m/s^2: fingertip OSC tip-task command bound
+# Read by the LLM PD prompt (systems/llm/query_LLM_pd.py): states the
+# acceleration bound above to the LLM.
+enforce_acceleration_constraints: true
+# Like the Franka OSC's elbow (panda_joint2) task: wuji_fingertip_osc_controller
+# pulls each finger's last joint toward the posture reference's (the joint path
+# while repositioning, else the last placement's posture). Four joints place a
+# 3D tip, so this settles the redundant freedom; weight 1 (1% of the old hold)
+# leaves the tip task in charge. Stiff gains damp the very light last link
+# (weight 0.1 with Kp 100 let it flap at ~1000 rad/s^2). The OSC's torque
+# floor (--curl_floor_margin) keeps the last two joints from bending back.
+w_elbow: 1.0
+elbow_kp: 10000.0
+elbow_kd: 200.0
+# Fingertip tip task weight and gains (row-major 3x3; wuji_fingertip_osc_controller,
+# whose --tip_kp/--tip_kd override the gains; query_wuji_fingertip_pd.py
+# describes these when run without them).
+EndEffectorW:
+  [1, 0, 0,
+   0, 1, 0,
+   0, 0, 1]
+EndEffectorKp:
+  [ 200, 0, 0,
+    0, 200, 0,
+    0, 0, 200 ]
+EndEffectorKd:
+  [ 20, 0, 0,
+    0, 20, 0,
+    0, 0, 20 ]

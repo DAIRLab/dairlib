@@ -22,6 +22,15 @@
 # <= 6 mm), 0 falls; before: 0->45 +13..26 with 25-27 mm -y drift (out of
 # reach), 45->90 -53 (regrasp knock) / +27. Cube z Q 1e3 dropped the cube.
 #
+# 2026-12-07 pinky curl (wuji_yaw_sim.pmd as is: goal 180, cube start -2 cm,
+# 6 runs x 90 s): from the user's joint Q 5 / cube xy Q 5e4 / finger G 30, C3
+# kept curling the pinky MCP (0.43 rad/s, to its limit in ~4 s) pushing the
+# cube's front-left corner, leaving it behind the cube and the -x side open
+# (1/6 fell out that side). Joint Q 80, cube xy Q 5e6, finger g_lambda 100
+# (g_eta 30): curl 0.07 rad/s, pinky flexed > 1 rad 15% of C3 time (was 72%),
+# 0/6 falls, same yaw progress (+58 deg mean, +49..+66; base +33..+89).
+# Joint Q alone (300-3000) stopped the curl but also the turning.
+#
 # Earlier shelf-grasp tuning used fitted contact spheres and joint PD:
 # --model=joint --joint_contacts=spheres --grasp=shelf --lcs_palm=tiles.
 # State: 20 hand joints, cube WXYZ+XYZ, 20 joint velocities, cube angular +
@@ -160,8 +169,8 @@ w_R: 1
 w_G: 1
 w_U: 1
 
-q_vector: [5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5,
-            1, 1, 1, 1, 50000, 50000, 500000,
+q_vector: [80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80,
+            1, 1, 1, 1, 5000000, 5000000, 500000,
             3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
             1, 1, 1, 10, 10, 10]
 r_vector: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
@@ -193,7 +202,7 @@ g_lambda_t_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
 g_eta_slack_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
 g_eta_n_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
 g_eta_t_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
-g_lambda_list: [[30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300]]
+g_lambda_list: [[100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300]]
 g_eta_list: [[30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300]]
 
 # Penalty on matching the QP variables. In C3+, we only match \eta and \lambda

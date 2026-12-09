@@ -3,6 +3,7 @@
 #include <Eigen/SVD>
 #include <sstream>
 
+#include "examples/wuji/wuji_task.h"
 #include "examples/wuji/wuji_utils.h"
 #include "examples/wuji/wuji_reduced_model.h"
 #include "lcm/lcm_trajectory.h"
@@ -877,6 +878,10 @@ DEFINE_double(joint_limit_horizon, -1,
               "the shelf grasp's first links, 0.05 s leaves the light PIP/DIP "
               "too little torque, so they fold (use 0.01)");
 
+DEFINE_string(task, "",
+              "Object/scene task folder (wuji_task.h), e.g. jack/palm_up: its "
+              "parameters, object, start and scene replace the other settings");
+
 namespace dairlib::wuji {
 int DoMain(int argc, char** argv) {
   gflags::ParseCommandLineFlags(&argc, &argv, true);
@@ -890,6 +895,7 @@ int DoMain(int argc, char** argv) {
                 Load<OptunaScenario>("examples/wuji/optuna_scenario.yaml"))
           : Settings(FLAGS_hand);
   UseGrasp(FLAGS_grasp, &settings);
+  if (!FLAGS_task.empty()) UseTask(FLAGS_task, &settings);
   if (FLAGS_controller_frequency > 0)
     settings.osc.controller_frequency = FLAGS_controller_frequency;
   if (FLAGS_joint_kp >= 0) settings.osc.JointSpaceKp.setConstant(FLAGS_joint_kp);

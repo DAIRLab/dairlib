@@ -1,0 +1,124 @@
+# The fingertip-model (floating XYZ spheres) alternative of the Wuji example,
+# and the shelf C3 controller (wuji_fingertip_c3_controller, also --model=joint:
+# wuji_yaw_sim.pmd, wuji_shelf_sim.pmd, wuji_substep_sim.pmd). See
+# ../test/FINGERTIP_C3_LOG.md. Run every binary from the repository root.
+load("@rules_python//python:defs.bzl", "py_binary", "py_library")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "prompts",
+    srcs = glob(["model_prompt*.txt"]),
+)
+
+py_library(
+    name = "query_support",
+    srcs = ["query_wuji_fingertip.py", "query_wuji_fingertip_pd.py"],
+    data = [":prompts"],
+    imports = ["."],
+    deps = ["//examples/wuji:query_support"],
+)
+
+cc_library(
+    name = "wuji_fingertip_model",
+    srcs = ["wuji_fingertip_model.cc", "wuji_fingertip_regrasp.cc"],
+    hdrs = ["wuji_fingertip_model.h", "wuji_fingertip_regrasp.h"],
+    deps = ["//examples/wuji:wuji_utils"],
+    data = ["//examples/wuji:assets"],
+)
+
+cc_binary(
+    name = "wuji_fingertip_c3_controller",
+    srcs = ["wuji_fingertip_c3_controller.cc"],
+    deps = [
+        "//systems/primitives:object_pose_noise",
+        "//lcm:lcm_trajectory_saver",
+        ":wuji_fingertip_model",
+        "//examples/wuji:wuji_reduced_model",
+        "//examples/wuji:wuji_utils",
+        "//systems:robot_lcm_systems",
+        "//systems/controllers:LLM_c3_controller",
+        "@gflags",
+    ],
+    data = ["//examples/wuji:assets"],
+)
+
+cc_binary(
+    name = "wuji_fingertip_osc_controller",
+    srcs = ["wuji_fingertip_osc_controller.cc"],
+    deps = [
+        ":wuji_fingertip_model",
+        "//examples/wuji:wuji_reduced_model",
+        "//examples/wuji:wuji_utils",
+        "//lcm:lcm_trajectory_saver",
+        "//solvers:solver_options_io",
+        "//systems:robot_lcm_systems",
+        "//systems/controllers/osc:operational_space_control",
+        "//systems/controllers/osc:joint_space_tracking_data",
+        "//systems/controllers/osc:trans_space_tracking_data",
+        "//systems/controllers/osc:external_force_tracking_data",
+        "//systems/framework:vector",
+        "@gflags",
+    ],
+    data = ["//examples/wuji:assets"],
+)
+
+# Toy: fingertip-only model as both the C3 LCS and the simulated plant.
+cc_binary(
+    name = "wuji_fingertip_toy",
+    srcs = ["wuji_fingertip_toy.cc"],
+    deps = [
+        ":wuji_fingertip_model",
+        "//examples/wuji:wuji_reduced_model",
+        "//examples/wuji:wuji_utils",
+        "//lcm:lcm_trajectory_saver",
+        "//systems/controllers:LLM_c3_controller",
+        "@drake//:drake_shared_library",
+        "@gflags",
+    ],
+    data = ["//examples/wuji:assets"],
+)
+
+# Toy simulator on LCM: the fingertip LCS scene in place of wuji_sim + the
+# fingertip OSC, driven by the same fingertip C3 controller.
+cc_binary(
+    name = "wuji_fingertip_toy_sim",
+    srcs = ["wuji_fingertip_toy_sim.cc"],
+    deps = [
+        ":wuji_fingertip_model",
+        "//examples/wuji:wuji_reduced_model",
+        "//examples/wuji:wuji_utils",
+        "//lcm:lcm_trajectory_saver",
+        "//lcmtypes:lcmt_robot",
+        "//systems:robot_lcm_systems",
+        "@drake//:drake_shared_library",
+        "@gflags",
+    ],
+    data = ["//examples/wuji:assets"],
+)
+
+# Diagnostic: fingertip spheres vs. the real URDF distal links.
+cc_binary(
+    name = "wuji_fingertip_check",
+    srcs = ["wuji_fingertip_check.cc"],
+    deps = [
+        ":wuji_fingertip_model",
+        "//examples/wuji:wuji_reduced_model",
+        "//examples/wuji:wuji_utils",
+        "@drake//:drake_shared_library",
+        "@gflags",
+    ],
+    data = ["//examples/wuji:assets"],
+)
+
+py_binary(
+    name = "query_wuji_fingertip",
+    srcs = ["query_wuji_fingertip.py"],
+    deps = [":query_support"],
+)
+
+py_binary(
+    name = "query_wuji_fingertip_pd",
+    srcs = ["query_wuji_fingertip_pd.py"],
+    deps = [":query_support"],
+)

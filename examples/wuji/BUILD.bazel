@@ -61,7 +61,7 @@ py_test(
 
 py_test(
     name = "palm_box_test",
-    srcs = ["test/palm_box_test.py", "fit_palm_box.py"],
+    srcs = ["test/palm_box_test.py", "helpers/fit_palm_box.py"],
     main = "test/palm_box_test.py",
     deps = [":model"],
 )
@@ -83,9 +83,9 @@ py_test(
 
 cc_library(
     name = "wuji_reduced_model",
-    srcs = ["wuji_reduced_model.cc"],
-    hdrs = ["wuji_reduced_model.h"],
-    deps = [":wuji_utils", "@c3//core:c3", "@c3//multibody:lcs_factory"],
+    srcs = ["wuji_reduced_model.cc", "wuji_task.cc"],
+    hdrs = ["wuji_reduced_model.h", "wuji_task.h"],
+    deps = [":wuji_utils", "//examples/sampling_c3:goal_generator", "@c3//core:c3", "@c3//multibody:lcs_factory"],
     data = [":assets"],
 )
 
@@ -173,7 +173,8 @@ py_test(
 
 filegroup(
     name = "assets",
-    srcs = glob(["urdf/**", "parameters/**", "controller_profiles/**", "calibration/**", "model_prompt*.txt"]),
+    srcs = glob(["urdf/**", "parameters/**", "controller_profiles/**", "calibration/**", "model_prompt*.txt",
+                 "cube/**", "jack/**", "rod/**"]),
     data = ["//examples/sampling_c3:shared_params_yamls"],
 )
 
@@ -283,7 +284,7 @@ cc_library(
     srcs = ["wuji_sim.cc"],
     local_defines = ["DAIRLIB_WUJI_NO_MAIN"],
     deps = [
-        ":wuji_fingertip_model",
+        "//examples/wuji/fingertips:wuji_fingertip_model",
         ":wuji_reduced_model",
         ":wuji_reposition",
         ":wuji_utils",
@@ -304,7 +305,7 @@ cc_binary(
     name = "wuji_sim",
     srcs = ["wuji_sim.cc"],
     deps = [
-        ":wuji_fingertip_model",
+        "//examples/wuji/fingertips:wuji_fingertip_model",
         ":wuji_reduced_model",
         ":wuji_reposition",
         ":wuji_utils",
@@ -426,8 +427,6 @@ py_library(
     srcs = [
         "hand_context.py",
         "query_wuji.py",
-        "query_wuji_fingertip.py",
-        "query_wuji_fingertip_pd.py",
         "query_wuji_pd.py",
     ],
     deps = [":model", "//systems/llm:query_support", "@drake//bindings/pydrake"],
@@ -442,18 +441,6 @@ py_binary(
 py_binary(
     name = "query_wuji_pd",
     srcs = ["query_wuji_pd.py"],
-    deps = [":query_support"],
-)
-
-py_binary(
-    name = "query_wuji_fingertip",
-    srcs = ["query_wuji_fingertip.py"],
-    deps = [":query_support"],
-)
-
-py_binary(
-    name = "query_wuji_fingertip_pd",
-    srcs = ["query_wuji_fingertip_pd.py"],
     deps = [":query_support"],
 )
 
@@ -705,97 +692,19 @@ test_suite(
 cc_binary(
     name = "wuji_fingertip_geometry",
     srcs = ["test/wuji_fingertip_geometry.cc"],
-    deps = [":wuji_fingertip_model", ":wuji_reduced_model", ":wuji_utils"],
-    data = [":assets"],
-)
-
-cc_library(
-    name = "wuji_fingertip_model",
-    srcs = ["wuji_fingertip_model.cc", "wuji_fingertip_regrasp.cc"],
-    hdrs = ["wuji_fingertip_model.h", "wuji_fingertip_regrasp.h"],
-    deps = [":wuji_utils"],
+    deps = ["//examples/wuji/fingertips:wuji_fingertip_model", ":wuji_reduced_model", ":wuji_utils"],
     data = [":assets"],
 )
 
 cc_binary(
-    name = "wuji_fingertip_c3_controller",
-    srcs = ["wuji_fingertip_c3_controller.cc"],
+    name = "wuji_table_c3_controller",
+    srcs = ["wuji_table_c3_controller.cc"],
     deps = [
-        "//systems/primitives:object_pose_noise",
         "//lcm:lcm_trajectory_saver",
-        ":wuji_fingertip_model",
         ":wuji_reduced_model",
         ":wuji_utils",
         "//systems:robot_lcm_systems",
         "//systems/controllers:LLM_c3_controller",
-        "@gflags",
-    ],
-    data = [":assets"],
-)
-
-cc_binary(
-    name = "wuji_fingertip_osc_controller",
-    srcs = ["wuji_fingertip_osc_controller.cc"],
-    deps = [
-        ":wuji_fingertip_model",
-        ":wuji_reduced_model",
-        ":wuji_utils",
-        "//lcm:lcm_trajectory_saver",
-        "//solvers:solver_options_io",
-        "//systems:robot_lcm_systems",
-        "//systems/controllers/osc:operational_space_control",
-        "//systems/controllers/osc:joint_space_tracking_data",
-        "//systems/controllers/osc:trans_space_tracking_data",
-        "//systems/controllers/osc:external_force_tracking_data",
-        "//systems/framework:vector",
-        "@gflags",
-    ],
-    data = [":assets"],
-)
-
-# Toy: fingertip-only model as both the C3 LCS and the simulated plant.
-cc_binary(
-    name = "wuji_fingertip_toy",
-    srcs = ["wuji_fingertip_toy.cc"],
-    deps = [
-        ":wuji_fingertip_model",
-        ":wuji_reduced_model",
-        ":wuji_utils",
-        "//lcm:lcm_trajectory_saver",
-        "//systems/controllers:LLM_c3_controller",
-        "@drake//:drake_shared_library",
-        "@gflags",
-    ],
-    data = [":assets"],
-)
-
-# Toy simulator on LCM: the fingertip LCS scene in place of wuji_sim + the
-# fingertip OSC, driven by the same fingertip C3 controller.
-cc_binary(
-    name = "wuji_fingertip_toy_sim",
-    srcs = ["wuji_fingertip_toy_sim.cc"],
-    deps = [
-        ":wuji_fingertip_model",
-        ":wuji_reduced_model",
-        ":wuji_utils",
-        "//lcm:lcm_trajectory_saver",
-        "//lcmtypes:lcmt_robot",
-        "//systems:robot_lcm_systems",
-        "@drake//:drake_shared_library",
-        "@gflags",
-    ],
-    data = [":assets"],
-)
-
-# Diagnostic: fingertip spheres vs. the real URDF distal links.
-cc_binary(
-    name = "wuji_fingertip_check",
-    srcs = ["wuji_fingertip_check.cc"],
-    deps = [
-        ":wuji_fingertip_model",
-        ":wuji_reduced_model",
-        ":wuji_utils",
-        "@drake//:drake_shared_library",
         "@gflags",
     ],
     data = [":assets"],

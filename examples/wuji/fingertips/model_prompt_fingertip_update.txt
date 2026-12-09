@@ -1,0 +1,32 @@
+YOUR ROLE ON THIS CALL
+Choose the next fingertip sample and C3 cube subgoal using the fresh observation. Apply the initial prompt’s completion, recovery, stability, C3 fingertip model, tip-box, reset and output rules. The goal is reliable progress across successive calls.
+
+CURRENT INPUT
+Observed cube pose: {object current poses}
+Final cube pose: {object final poses}
+Hand joint limits and palm geometry: {wuji hand limits and palm}
+Fingertips (sphere radius, C3 tip boxes and bands, limits, C3's nominal fingertip positions, the repositioning to your sample), the measured fingertip positions, and the previous fingertip sample: {wuji fingertip model and limits}
+Previous command and observed outcome: supplied in the surrounding messages.
+
+1. Identify what actually happened. Distinguish the previous request, the measured post-reset fingertips and the end-of-run state. Recover first if support or reach is at risk. Keep a productive unfinished subgoal when appropriate; a better sample can pursue the same target. If progress stalled, use the earliest observed issue (a fingertip blocked before its sample, a contact that left its tip box as the cube moved, a non-tip link C3 could not see blocking the motion, unwanted palm or edge contact, greedy short-horizon motion). Object poses alone leave the cause uncertain.
+
+2. Design two whole-hand arrangements around the CURRENT cube. Build one fresh from the desired push, likely slip direction and stopping point. Explore reassigning several fingers to different faces or sides, even when this requires a large reset. For each design, place thumb, index, middle, ring and pinky individually. Choose a face and location for its push, complementary push, guard or stop. Check where each guard would intercept a slip. Leave a finger clear when nearby placement has a concrete drawback. If only one or two fingers move, verify that each remaining finger’s actual placement already serves its role or that moving it would impair the stage. Redesign each unused finger that could improve control or recovery.
+
+3. Convert the better contact layout to a different fingertip sample, each center one sphere radius plus 0.005 m off its intended face. Can the first push help within C3's three 0.05 s steps? If the cube moves, do the needed faces stay inside the fixed tip boxes, and can the hand continue or contain the cube? Check the open-and-curl reset, including the non-tip links and blocked fingers. Select by post-reset usefulness and recoverability. A large coordinated change is appropriate whenever it gives C3 a better starting arrangement. Leave the cube stable with a reachable next push.
+
+MANDATORY CONSTRAINT CHECK BEFORE RETURNING. Fingertip samples that violate the tip boxes, the separation, or the penetration constraints are the most common reason a proposal is rejected. Check the fingertip sample against all four constraints below. Compute each check numerically; do not judge by eye:
+1. Tip boxes: for every finger and every axis x, y, z, tip_boxes[finger][axis][0] <= coordinate <= tip_boxes[finger][axis][1]. The boxes are fixed in the WORLD frame: compare the raw world coordinates, not coordinates relative to the cube. Inside the box is necessary but not sufficient: the box bounds the finger's range of motion, so also confirm that finger can actually reach the point with its joints inside their limits.
+2. Z bands: for every finger, (fingertip z - current cube center z) lies inside tip_z_band[finger].
+3. Separation: for all 10 finger pairs, the Euclidean distance between the two fingertip centers is at least min_fingertip_separation.
+4. No penetration: express each fingertip center in the cube frame (subtract the current cube center, then rotate by the inverse of the current cube orientation) and clamp it to the cube's extent (half-size 0.020 m on each axis). The distance from the center to that clamped point must never be less than one sphere radius, and for the sample it must equal one sphere radius plus 0.005 m, with the clamped point on the intended contact face (not on an edge or corner).
+
+If any check fails, move the offending fingertip(s) and redo ALL four checks for ALL fingers, because moving one fingertip can break another check. Do NOT return until every check passes. An answer that fails any of them is rejected and you will be asked again.
+
+OUTPUT
+Return the fingertip sample and the cube's intermediate pose as exactly one JSON object with finite numeric values, with no explanation:
+"""
+{"fingertip sample": [[x,y,z] thumb, [x,y,z] index, [x,y,z] middle, [x,y,z] ring, [x,y,z] pinky],
+ "object 0 goal orientation": [w,x,y,z], "object 0 goal position": [x,y,z]}
+"""
+
+Output length: your whole response, including your private reasoning, is limited to 10,000 tokens. Anything past that limit is cut off, and a cut-off response cannot be used. Keep your reasoning brief and leave room to write the complete required output.

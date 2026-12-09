@@ -1,5 +1,6 @@
 #pragma once
 
+#include <limits>
 #include <array>
 #include <chrono>
 #include <deque>
@@ -196,7 +197,10 @@ struct OscParams {
 };
 #undef WUJI_VISIT
 struct Settings {
-  explicit Settings(const std::string& side);
+  // parameter_root: the folder holding sampling_c3_controller_params.yaml
+  // (a task's parameters/, wuji_task.h).
+  explicit Settings(const std::string& side,
+                    const std::string& parameter_root = "examples/wuji/parameters/");
   std::string hand;
   SamplingC3ControllerParams controller;
   Kinematics geometry;
@@ -222,7 +226,64 @@ struct Settings {
   // C3 keeps the cube center within this (m) of the palm centerline, world
   // x = 0 (CubeCenterlineConstraint); negative: no constraint.
   double cube_max_dx = -1;
+  // C3 keeps the object from going into the palm (PalmDepthConstraint): its
+  // center at least the object's smallest resting depth from the palm
+  // surface, less this (m) of allowed sink; negative: no constraint.
+  double palm_max_penetration = -1;
+  // The table scene (UseGrasp("table...")): the hand palm down above a table
+  // whose top is world z = 0 (SetHandWorldPose); C3's environment contacts
+  // are the cube's corners against the table (lcs_palm "table").
+  bool table = false;
+  // The manipulated object's kind: "cube", "jack" or "rod" (UseTask in
+  // wuji_task.h; its model's body is always named "cube"). Jack and rod use
+  // their own LCS environment spheres (ObjectContactSpheres).
+  std::string object = "cube";
+  // The task folder (e.g. "jack/palm_up"; UseTask), empty for the legacy
+  // examples/wuji/parameters/ setups.
+  std::string task;
+  // >= 0: the palm group resolves its contacts spread out (LLMC3Controller::
+  // set_spread_contact_groups): when more environment spheres than its count
+  // lie within this signed distance (m) of the palm, the chosen ones are as
+  // far apart as possible. < 0: the closest ones (one per sphere).
+  double palm_contact_spread_distance = -1;
+  // LCS only, lcs_palm "tiles": >= 0, the palm tiles whose centroid lies
+  // within this inset (m) of the palm's +-x edges are dropped and replaced by
+  // two slabs whose top faces start at the inset line at the local palm
+  // height and slope down and outward at palm_skirt_angle_deg. Near the edge
+  // C3's linearized support then tilts outward, so its model sees the object
+  // slide off before it reaches the real edge (a skirt can only push the
+  // object off the palm, never hold it on). < 0: off.
+  double palm_skirt_inset = -1;
+  double palm_skirt_angle_deg = 45;
+  double palm_skirt_length = .03;
 };
+// Jack (urdf/jack/make_jack.py): capsule radius and the distance from the
+// center to each capsule end's sphere center (body x, y and z arms).
+inline constexpr double kJackRadius = .00625, kJackHalfLength = .015625;
+// Rod (urdf/rod/make_rod.py): half extents (long axis = body x), fillet
+// radius, and the palm-up LCS section length (ObjectContactSpheres).
+inline const Vector3d kRodHalf(.075, .01, .01);
+inline constexpr double kRodFilletRadius = .003, kRodSectionLength = .03;
+// The object's model path per kind (sim and LCS use the same model).
+std::string ObjectModelPath(const std::string& object);
+// Signed distance (m) from a point in the object's body frame to the
+// object's surface (negative inside): the filleted cube, the jack's capsule
+// union, or the filleted rod.
+double ObjectSignedDistance(const std::string& object, const Vector3d& p_object);
+// The LCS environment (palm / table) contact spheres in the object's body
+// frame, (center, radius): jack, its six capsule-end spheres; rod palm down
+// (palm_up false), its eight corner (fillet) spheres; rod palm up, the
+// corners of its 3 cm sections (6 cross sections x 4 = 24 spheres). Empty for
+// the cube (AddLcsPalmContacts' own corner/edge spheres).
+std::vector<std::pair<Vector3d, double>> ObjectContactSpheres(
+    const std::string& object, bool palm_up);
+// The table scene's table top: a box whose top face is world z = 0.
+inline const Vector3d kTableSize(.4, .4, .05);
+// The hand's world pose, applied before its calibrated mount in AddHand:
+// identity for the palm-up scenes; the table scene sets it (UseGrasp) before
+// any plant is built. Process-wide.
+void SetHandWorldPose(const drake::math::RigidTransformd& X_WH);
+const drake::math::RigidTransformd& HandWorldPose();
 struct MeshcatSettings {
   int meshcat_port;
   template <class A>
@@ -369,7 +430,9 @@ class HandModel {
   std::vector<drake::geometry::GeometryId> palm_geometries_;
   std::array<drake::geometry::GeometryId, 5> tip_geometries_;
   Eigen::Matrix<double, 5, 1> tip_radii_;
-  drake::geometry::GeometryId cube_geometry_;
+  // The object's collision geometries (one for the cube/rod, three capsules
+  // for the jack).
+  std::vector<drake::geometry::GeometryId> cube_geometries_;
   bool with_cube_;
 };
 }  // namespace dairlib::wuji
@@ -528,6 +591,26 @@ void MergeBaseFingerLinksForContactResolution(
 // QP stays feasible).
 systems::LLMC3Controller::StateConstraint CubeCenterlineConstraint(
     double max_dx, const VectorXd& x, int cube_position_index);
+// C3 state constraint keeping the object (center at x[cube_position_index])
+// out of the palm, linear along the palm normal n (world): n . center >=
+// level + (the object's smallest resting depth, any attitude) - max_penetration.
+// Palm up, the level is the lowest support the object has been measured
+// resting on (*support_level: center height less its resting depth at its
+// attitude; NaN starts it at settings.initial_cube): the cupped palm and
+// first links hold it lower than the palm's top, and the compliant sim lets
+// it settle a few mm. Palm down (settings.table), it is the palm surface
+// (geometry.palm_top in the hand frame, placed by HandWorldPose); C3 does not
+// model that palm, so this keeps the fingers from pushing the object up into
+// it. Loosened to the measured value when already past it (the QP stays
+// feasible).
+systems::LLMC3Controller::StateConstraint PalmDepthConstraint(
+    const Settings& settings, const VectorXd& x, int cube_position_index,
+    double* support_level);
+// How far the object's lowest point lies below its center (m) at this
+// body-to-world rotation (examples/wuji/model.py support_depth), and its
+// smallest value over all rotations.
+double SupportDepth(const std::string& object, const Eigen::Matrix3d& R_WB);
+double MinSupportDepth(const std::string& object);
 
 
 class JointRepositioner;
@@ -553,6 +636,8 @@ class WujiC3Controller {
   std::unique_ptr<systems::LLMC3Controller> controller_;
   VectorXd lower_, upper_;  // URDF joint limits (the sample is clamped to them)
   double cube_max_dx_;
+  Settings settings_;  // for PalmDepthConstraint
+  double support_level_ = std::numeric_limits<double>::quiet_NaN();
 };
 }  // namespace dairlib::wuji
 

@@ -1,22 +1,22 @@
 group "simulations" {
     cmd "wuji_yaw_sim" {
-        exec = "bazel-bin/examples/wuji/wuji_sim --hand=right --yaw_mpc --tip_standoff=0.005 --grasp=shelf --object=cube --cube_drop_height=0.002 --cube_start_dy=-0.02 --publish_rate=1000 --realtime_rate=1 --meshcat";
+        exec = "bazel-bin/examples/wuji/wuji_sim --hand=right --yaw_mpc --tip_standoff=0.005 --grasp=shelf_baseward --object=cube --cube_drop_height=0.002 --publish_rate=1000 --realtime_rate=1 --meshcat";
         host = "localhost";
     }
 }
 group "operator" {
     cmd "visualizer" {
-        exec = "bazel-bin/examples/wuji/wuji_visualizer --hand=right --show_tip_boxes=none";
+        exec = "bazel-bin/examples/wuji/wuji_visualizer --hand=right --grasp=shelf_baseward --show_tip_boxes=none";
         host = "localhost";
     }
 }
 group "controllers" {
     cmd "wuji_yaw_osc" {
-        exec = "bazel-bin/examples/wuji/wuji_osc_controller --hand=right --yaw_mpc --grasp=shelf --force_tracking=false --torque_feedforward --controller_frequency=1000 --joint_acceleration=200";
+        exec = "bazel-bin/examples/wuji/wuji_osc_controller --hand=right --yaw_mpc --grasp=shelf_baseward --force_tracking=false --torque_feedforward --controller_frequency=1000 --joint_acceleration=200";
         host = "localhost";
     }
     cmd "wuji_yaw_c3" {
-        exec = "bazel-bin/examples/wuji/wuji_fingertip_c3_controller --hand=right --yaw_mpc --yaw_degrees=180 --tip_standoff=0.005 --object=cube --model=joint --c3_joint_limits=false --grasp=shelf --lcs_palm=tiles --lookahead_angle=0.785 --position_feedback=1 --contact_gap=0.001 --plan_clock=measurement --initial_reposition=none --regrasp --regrasp_path=flat_curl --reposition_speed=2 --reposition_margin=0.005 --settle_yaw_degrees=5.73 --success_yaw_degrees=5.73 --stall_regress=3 --stall_window=6";
+        exec = "bazel-bin/examples/wuji/fingertips/wuji_fingertip_c3_controller --hand=right --yaw_mpc --yaw_degrees=180 --tip_standoff=0.005 --object=cube --model=joint --c3_joint_limits=false --grasp=shelf_baseward --lcs_palm=tiles --lookahead_angle=0.785 --position_feedback=1 --contact_gap=0.001 --plan_clock=measurement --initial_reposition=none --regrasp --regrasp_path=flat_curl --reposition_speed=2 --reposition_margin=0.005 --settle_yaw_degrees=5.73 --success_yaw_degrees=5.73 --stall_regress=3 --stall_window=6";
         host = "localhost";
     }
 }

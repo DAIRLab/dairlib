@@ -34,7 +34,7 @@ case $ROLE in
     exec $B/wuji_osc_controller --hand=right --yaw_mpc --force_tracking=false \
       --grasp=$GRASP --torque_feedforward "$@" ;;
   c3)
-    exec $B/wuji_fingertip_c3_controller --hand=right --yaw_mpc \
+    exec $B/fingertips/wuji_fingertip_c3_controller --hand=right --yaw_mpc \
       --yaw_degrees=$GOAL_DEG --tip_standoff=0.005 --object=cube \
       --model=joint \
       --lcs_palm=tiles --lookahead_angle=0.26 --position_feedback=1 \

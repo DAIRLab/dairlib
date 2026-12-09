@@ -30,16 +30,11 @@ struct RepositionParams {
   double settle_time{.2};       // s at rest after the path ends: ready wherever
                                 // the hand is (a finger blocked by the cube)
   double stall_timeout{4};      // s after the path ends: ready even if moving
-  // Cube disturbance: beyond these (from the start of the move) for longer
-  // than `cube_disturbance_time` rejects the request; a cube that settles
-  // back within them in time (e.g. put back) does not.
-  double cube_position_tolerance{.015};  // m
-  double cube_angle_tolerance{.34906585};  // rad (20 degrees)
-  double cube_disturbance_time{1.};      // s
-  // Beyond these the cube is lost (fell, flipped): reject at once.
+  // The cube is lost (fell, flipped) beyond these from the start of the
+  // move: reject at once. Smaller, temporary displacements never reject.
   double cube_position_limit{.04};       // m
   double cube_angle_limit{.78539816};    // rad (45 degrees)
-  double budget{4};             // s of planning before rejecting the request
+  double budget{10};            // s of planning before rejecting the request
 };
 
 // Collision-free inverse kinematics on the simulator's geometry (URDF link
@@ -48,7 +43,10 @@ struct RepositionParams {
 // every joint):
 //  1. retract: a straight move from the measured posture to the closest one
 //     whose free pairs (all but the support contacts) are `margin` apart;
-//     pairs already closer may not get deeper on the way;
+//     pairs already closer may not get deeper on the way. Best effort: if
+//     no such move exists the transfer starts at the measured posture, with
+//     pairs closer than `margin` there only kept from getting deeper (the
+//     same for the target end in 3.); `margin` never rejects a request;
 //  2. transfer: to the retracted target, every knot and segment keeping
 //     `margin` (straight joint-space line, colliding knots projected out,
 //     colliding segments repaired with projected midpoints); if no such path
@@ -192,7 +190,7 @@ class JointRepositioner {
   bool pending_{false};           // target_ awaits planning
   bool planning_{false};          // plan_ is running
   int generation_{0}, plan_generation_{0};  // a plan for a dropped request is discarded
-  double cube_disturbed_since_{-1};  // s; < 0: within tolerance
+  VectorXd plan_start_, plan_cube_;  // the running plan's start and cube (saved on rejection)
   lcmt_timestamped_saved_traj reference_{};
   // Declared after planner_: destroyed (joined) before it.
   std::future<JointRepositionPlanner::Path> plan_;

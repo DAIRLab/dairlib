@@ -1,5 +1,5 @@
 <?xml version="1.0"?>
-<!-- 4 cm sphere, same density as cube.sdf. The link is named "cube" so the
+<!-- 4 cm sphere. The link is named "cube" so the
      object-agnostic Wuji code (which looks the object body up by that name)
      handles it unchanged. -->
 <sdf version="1.7">

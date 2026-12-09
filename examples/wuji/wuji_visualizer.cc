@@ -8,6 +8,7 @@
 
 #include "examples/sampling_c3/parameter_headers/visualizer_params.h"
 #include "examples/wuji/wuji_reduced_model.h"
+#include "examples/wuji/wuji_task.h"
 #include "examples/wuji/wuji_utils.h"
 #include "lcm/lcm_trajectory.h"
 #include "systems/primitives/subvector_pass_through.h"
@@ -32,6 +33,9 @@
 #include "drake/systems/rendering/multibody_position_to_geometry_pose.h"
 
 DEFINE_string(hand, "right", "left or right hand");
+DEFINE_string(grasp, "",
+              "Scene of the grasp (as the sim's --grasp); table...: the palm-down "
+              "table scene (hand pose and table). Empty: palm up");
 DEFINE_bool(reduced_model, false,
             "Use the reduced MPC initial configuration with URDF visuals");
 DEFINE_bool(show_planning_contacts, false,
@@ -73,6 +77,9 @@ DEFINE_string(object_vis_model, "",
               "Object model drawn for the cube (and the figure goal ghost); "
               "empty: vis_params object_vis_models. The figure pmd uses "
               "examples/wuji/urdf/cube/cube_letters.sdf (a letter per face)");
+DEFINE_string(task, "",
+              "Object/scene task folder (wuji_task.h), e.g. jack/palm_up: its "
+              "object, start pose, scene and final-goal triad");
 DEFINE_bool(cube_yaw_edit, true,
             "Figure mode: a \"cube yaw edit (deg)\" slider turns the cube about "
             "the world z axis while the experiment is frozen (wuji_sim moves "
@@ -93,8 +100,10 @@ struct TipBoxFile {
 
 int DoMain(int argc, char** argv) {
   gflags::ParseCommandLineFlags(&argc, &argv, true);
-  const auto settings =
+  auto settings =
       FLAGS_reduced_model ? ReducedSettings(FLAGS_hand) : Settings(FLAGS_hand);
+  if (!FLAGS_grasp.empty()) UseGrasp(FLAGS_grasp, &settings);
+  if (!FLAGS_task.empty()) UseTask(FLAGS_task, &settings);
   const auto vis =
       Load<SamplingC3VisualizerParams>(settings.controller.vis_params_file);
   DRAKE_THROW_UNLESS(
@@ -108,6 +117,16 @@ int DoMain(int argc, char** argv) {
   const std::string object_model = FLAGS_object_vis_model.empty()
                                        ? vis.object_vis_models.at(0)
                                        : FLAGS_object_vis_model;
+  // A task's object must be drawn from its own model folder (e.g. not the
+  // cube for the jack): its vis_params.yaml names it.
+  if (!settings.task.empty()) {
+    const std::string model = ObjectModelPath(settings.object);
+    const std::string folder = model.substr(0, model.rfind('/') + 1);
+    if (object_model.rfind(folder, 0) != 0)
+      throw std::runtime_error("Task " + settings.task + " (" + settings.object +
+                               ") would draw " + object_model + "; set object_vis_models in " +
+                               settings.controller.vis_params_file);
+  }
   std::string hand_path = vis.ee_vis_model;
   const auto token = hand_path.find("{hand}");
   if (token != std::string::npos) hand_path.replace(token, 6, settings.hand);
@@ -122,6 +141,12 @@ int DoMain(int argc, char** argv) {
                         .at(0);
   if (FLAGS_show_planning_contacts)
     AddPlanningContactIllustrations(&plant, hand, settings.hand);
+  if (settings.table)
+    plant.RegisterVisualGeometry(
+        plant.world_body(),
+        drake::math::RigidTransformd(Vector3d(0, 0, -kTableSize.z() / 2)),
+        drake::geometry::Box(kTableSize), "table_visual",
+        Eigen::Vector4d(.55, .45, .35, 1));
   plant.Finalize();
   auto* lcm = builder.AddSystem<drake::systems::lcm::LcmInterfaceSystem>(&bus);
   using drake::systems::lcm::LcmSubscriberSystem;
@@ -171,7 +196,10 @@ int DoMain(int argc, char** argv) {
                         .meshcat_port
                   : FLAGS_meshcat_port;
   auto meshcat = std::make_shared<drake::geometry::Meshcat>(mp);
-  meshcat->SetCameraPose(vis.camera_pose, vis.camera_target);
+  if (settings.table)  // The cube on the table at the origin, the hand above.
+    meshcat->SetCameraPose(Vector3d(.25, .3, .2), Vector3d(0, -.03, .04));
+  else
+    meshcat->SetCameraPose(vis.camera_pose, vis.camera_target);
   drake::geometry::MeshcatVisualizerParams vp;
   vp.prefix = "wuji";
   vp.publish_period = 1 / vis.visualizer_publish_rate;
@@ -214,9 +242,17 @@ int DoMain(int argc, char** argv) {
   // Figure mode draws no triads (measured, noisy, LLM subgoal cube).
   const bool draw_triads = !FLAGS_figure_mode;
   bool subgoal_drawn = false;
+  // Translucent goal shapes (the LLM subgoal, C3's goal): the legacy setups'
+  // cube and the rod task. The cube and jack tasks draw their goals as
+  // triads only.
+  const bool goal_shapes = settings.task.empty() || settings.object == "rod";
   const auto create_subgoal = [&] {
-    meshcat->SetObject("llm_subgoal/cube", drake::geometry::Convex(kCubeMeshPath),
-                       Rgba(.1, .8, .3, .35));
+    if (goal_shapes)
+      meshcat->SetObject("llm_subgoal/cube",
+                         drake::geometry::Convex(settings.object == "rod"
+                                                     ? "examples/wuji/urdf/rod/rod_filleted_convex.obj"
+                                                     : kCubeMeshPath),
+                         Rgba(.1, .8, .3, .35));
     // Its triad, as sampling_c3 draws the C3 target object: 10 cm axes (x
     // red, y green, z blue), translucent next to the measured cube's solid
     // triad (c3_state/c3_actual_object).
@@ -246,6 +282,25 @@ int DoMain(int argc, char** argv) {
   // user control. Shrink drawings without data instead (HideByScale).
   using systems::HideByScale;
   const drake::geometry::Convex cube_box(kCubeMeshPath);  // filleted
+  // The object's shape at `path` (the jack: three capsules below it).
+  const auto set_object_shape = [&](const std::string& path, const Rgba& color) {
+    if (settings.object == "jack") {
+      const std::array<RigidTransformd, 3> poses{
+          RigidTransformd(), RigidTransformd(RotationMatrixd::MakeYRotation(M_PI / 2)),
+          RigidTransformd(RotationMatrixd::MakeXRotation(M_PI / 2))};
+      for (int i = 0; i < 3; ++i) {
+        const std::string capsule = path + "/capsule_" + std::to_string(i);
+        meshcat->SetObject(capsule, drake::geometry::Capsule(kJackRadius, 2 * kJackHalfLength),
+                           color);
+        meshcat->SetTransform(capsule, poses[i]);
+      }
+    } else if (settings.object == "rod") {
+      meshcat->SetObject(path, drake::geometry::Convex("examples/wuji/urdf/rod/rod_filleted_convex.obj"),
+                         color);
+    } else {
+      meshcat->SetObject(path, cube_box, color);
+    }
+  };
   const Rgba plan_color(1, .55, 0, .55);
   const std::string plan_hand_path = "c3_hand_plan";
   const std::string plan_hand_mesh_path = plan_hand_path + "/hand";
@@ -272,9 +327,33 @@ int DoMain(int argc, char** argv) {
     }
   }
   if (FLAGS_show_c3_goal) {
-    meshcat->SetLineSegments(goal_path, edge_start, edge_end, 3.0,
-                             Rgba(1, .74, .24, 1));
+    // C3's goal: the rod task, a translucent rod; the legacy cube, its
+    // outline; the cube and jack tasks, nothing (the LLM subgoal's triad).
+    if (settings.object == "rod")
+      set_object_shape(goal_path + "/object", Rgba(1, .74, .24, .3));
+    else if (goal_shapes)
+      meshcat->SetLineSegments(goal_path, edge_start, edge_end, 3.0,
+                               Rgba(1, .74, .24, 1));
     HideByScale(meshcat.get(), goal_path);
+  }
+  // The table scene: the task's final cube goal (c3_final_target_state) as a
+  // triad, 10 cm axes (x red, y green, z blue) at the goal pose.
+  const std::string final_goal_path = "c3_final_goal";
+  std::unique_ptr<drake::lcm::Subscriber<lcmt_c3_state>> final_goal;
+  int64_t final_goal_count = 0;
+  if (settings.table || !settings.task.empty()) {
+    final_goal = std::make_unique<drake::lcm::Subscriber<lcmt_c3_state>>(
+        &bus, settings.channels.c3_final_target_state_channel);
+    const std::array<RotationMatrixd, 3> to_axis{RotationMatrixd::MakeYRotation(M_PI / 2),
+                                                 RotationMatrixd::MakeXRotation(-M_PI / 2),
+                                                 RotationMatrixd()};
+    for (int axis = 0; axis < 3; ++axis) {
+      const std::string path = final_goal_path + "/" + "xyz"[axis] + "-axis";
+      meshcat->SetObject(path, drake::geometry::Cylinder(.004, .1),
+                         Rgba(axis == 0, axis == 1, axis == 2, .8));
+      meshcat->SetTransform(path, RigidTransformd(to_axis[axis], .05 * Vector3d::Unit(axis)));
+    }
+    HideByScale(meshcat.get(), final_goal_path);
   }
   struct OverlayMesh {
     drake::multibody::BodyIndex body;
@@ -579,7 +658,7 @@ int DoMain(int argc, char** argv) {
       const std::string path = cube_knot_path(k);
       const double alpha = .5 - .4 * k / std::max(1, n - 1);
       if (k >= cube_knots_created)
-        meshcat->SetObject(path, cube_box, Rgba(1, .55, 0, alpha));
+        set_object_shape(path, Rgba(1, .55, 0, alpha));
       else if (n != cube_knots)
         meshcat->SetProperty(path, "opacity", alpha);
       meshcat->SetTransform(
@@ -643,6 +722,23 @@ int DoMain(int argc, char** argv) {
         draw_arrow("cube_omega", Vector3d(cube.position[4], cube.position[5], cube.position[6]),
                    Vector3d(cube.velocity[0], cube.velocity[1], cube.velocity[2]),
                    Rgba(.1, .75, .25, .9));
+    }
+    if (final_goal && final_goal->count() != final_goal_count) {
+      final_goal_count = final_goal->count();
+      const auto& message = final_goal->message();
+      const int offset = message.num_states == 43 ? 15 : message.num_states == 53 ? 20 : -1;
+      bool drawn = false;
+      if (offset >= 0 && message.state.size() == size_t(message.num_states)) {
+        const Eigen::Quaterniond q(message.state[offset], message.state[offset + 1],
+                                   message.state[offset + 2], message.state[offset + 3]);
+        const Vector3d position(message.state[offset + 4], message.state[offset + 5],
+                                message.state[offset + 6]);
+        if (q.coeffs().allFinite() && q.norm() > .5 && position.allFinite()) {
+          meshcat->SetTransform(final_goal_path, RigidTransformd(q.normalized(), position));
+          drawn = true;
+        }
+      }
+      if (!drawn) HideByScale(meshcat.get(), final_goal_path);
     }
     if (FLAGS_show_c3_goal && c3_goal.count() != c3_goal_count) {
       c3_goal_count = c3_goal.count();

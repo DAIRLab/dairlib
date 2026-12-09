@@ -1,73 +1,73 @@
 {
   "description": "Hand-set grasp (grasp_editor.py) (copied from user_yaw15: same geometry, cube 90-deg symmetric)",
   "joint_positions": [
-    0.151,
-    0.001,
-    1.018,
-    1.472,
-    -0.23,
-    0.217,
-    1.5250000000000001,
-    1.1460000000000001,
-    -0.03,
-    0.14,
-    1.2530000000000001,
-    1.318,
-    -0.099,
-    -0.031,
-    1.246,
-    1.266,
-    -0.201,
-    0.661,
-    1.814,
-    0.555
+    0.202483596095334,
+    -0.2655654394382633,
+    1.109571468238569,
+    1.4577616862363156,
+    -0.3127852127969209,
+    0.17472961175658427,
+    1.486754653223545,
+    1.125486181085307,
+    -0.04145860445621526,
+    0.1643118223802357,
+    1.1918038231723254,
+    1.1469145863243748,
+    -0.11773236560139273,
+    0.0014019755647983068,
+    1.2104685669394672,
+    1.0625781931418108,
+    -0.18048366562679324,
+    0.6704039539894788,
+    1.777677147013436,
+    0.5354707013581326
   ],
   "cube_center": [
     0.004,
     0.114,
-    0.046
+    0.051
   ],
   "cube_yaw_degrees": 105,
   "c3_contacts": [
     [
       "thumb_distal",
-      7.3
+      4.59
     ],
     [
       "thumb_middle",
-      19.36
+      18.49
     ],
     [
       "index_finger_distal",
-      4.58
-    ],
-    [
-      "index_finger_proximal_abd",
-      5.71
-    ],
-    [
-      "middle_finger_proximal_abd",
-      0.3
-    ],
-    [
-      "middle_finger_distal",
-      0.6
-    ],
-    [
-      "ring_finger_proximal_abd",
       0.28
     ],
     [
-      "ring_finger_distal",
-      0.68
+      "index_finger_proximal",
+      1.42
     ],
     [
-      "pinky_proximal_abd",
-      18.94
+      "middle_finger_distal",
+      0.5
+    ],
+    [
+      "middle_finger_proximal_abd",
+      0.52
+    ],
+    [
+      "ring_finger_distal",
+      0.55
+    ],
+    [
+      "ring_finger_proximal_abd",
+      0.81
     ],
     [
       "pinky_proximal",
-      19.62
+      10.39
+    ],
+    [
+      "pinky_proximal_abd",
+      12.46
     ]
   ]
 }

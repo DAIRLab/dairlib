@@ -1,0 +1,29 @@
+# rod/palm_down: the Wuji task's scene (wuji_task.h TaskParams; Python: parameters.task_params).
+# object: cube, jack or rod; scene: palm_up (the object on the palm) or palm_down (the
+#   hand palm down above a table whose top is world z = 0).
+# hand_xyz/hand_rpy: palm_down, the hand's world pose before its calibrated mount.
+# lcs_palm / lcs_object_palm / lcs_cube_edge_spheres: C3's environment contacts
+#   (tiles = the palm tiles, table = the table top; mesh = the cube mesh, spheres = the
+#   object's contact spheres: cube corners, jack capsule ends, rod corners (palm down) or
+#   rod 3 cm section corners (palm up)).
+# cube_max_dx: C3 keeps the object center within this of world x = 0 (negative: off).
+# palm_contact_spread_distance: >= 0, the environment group's contacts are spread out
+#   when more spheres than it resolves lie within this signed distance (m).
+# rod_goal_dx: rod, the goal is the start moved by this along world x (m).
+# start_fitted: helpers/fit_task_start.py wrote the start (sim_params q_init_*) and
+#   hand pose; make_task_folders.py then keeps them.
+# Python-only (query_wuji.py validate_task_subgoal): subgoal_height_tolerance (m)
+#   about the resting height at the subgoal's attitude, subgoal_tilt_tolerance_degrees from a stable resting attitude.
+object: rod
+scene: palm_down
+hand_xyz: [-0.00038380006174563053, 0.10003357358458853, 0.09020177310017179]
+hand_rpy: [3.141592653589793, 0.0, 0.0]
+lcs_palm: table
+lcs_object_palm: spheres
+lcs_cube_edge_spheres: false
+cube_max_dx: -1
+palm_contact_spread_distance: -1
+rod_goal_dx: -0.08
+start_fitted: true
+subgoal_height_tolerance: 0.005
+subgoal_tilt_tolerance_degrees: 5

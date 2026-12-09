@@ -22,6 +22,7 @@
 #include "examples/sampling_c3/reposition.h"
 #include "multibody/multibody_utils.h"
 
+#include "drake/common/text_logging.h"
 #include "drake/common/trajectories/piecewise_polynomial.h"
 #include "drake/multibody/plant/multibody_plant.h"
 
@@ -384,7 +385,7 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
     bool subgoal_changed =
         (current_subgoal - prev_subgoal_input_).norm() > 1e-4;
     if ((sample_changed || subgoal_changed) && reposition_target_.norm() > 1e-4 &&
-        (!reposition_timed_out_ || sample_changed)) {
+        (!(reposition_timed_out_ || c3_failure_pending_) || sample_changed)) {
       llm_sample_is_valid_ = true;
       reposition_timed_out_ = false;
       if (verbose_) {
@@ -462,8 +463,16 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
   discrete_state->get_mutable_value(plan_start_time_index_)[0] =
       lcs_x_curr->get_timestamp();
 
-  // Check for workspace limit violations; if any, the controller stops.
+  // Check for workspace limit violations; if any, the controller stops
+  // (joint space: measured joints outside their limits end the C3 stage
+  // instead, and the state C3 plans from is clamped back to the limits).
+  joint_limit_violation_ = false;
   if (workspace_checks_enabled_) CheckForWorkspaceLimitViolations(lcs_x_curr);
+  if (joint_limit_violation_) {
+    x_lcs_curr.head(n_ee_) = x_lcs_curr.head(n_ee_)
+                                 .cwiseMax(plant_.GetPositionLowerLimits().head(n_ee_))
+                                 .cwiseMin(plant_.GetPositionUpperLimits().head(n_ee_));
+  }
 
   // Compute the current position and orientation errors.
   current_position_error_ = 0;
@@ -692,6 +701,9 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
     }
   }
   prev_is_doing_c3_ = is_doing_c3_;
+  if (is_doing_c3_ || llm_sample_is_valid_) c3_failure_pending_ = false;
+  if (is_doing_c3_ && joint_limit_violation_)
+    EndC3StageOnFailure("measured joints more than 1 mrad outside their limits");
 
   // Determine state for C3 plan:
   // When in C3 mode, plan starts from current system state.
@@ -966,6 +978,12 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
   record_stage(2);
   c3_curr_plan_->Solve(plan_init_state);
   record_stage(3);
+  // A failed solve (a QP fell back in C3) or a non-finite plan is never
+  // executed: the stage ends, the hand freezes, and a new proposal is asked.
+  bool solve_failed = c3_curr_plan_->last_solve_failed();
+  for (const auto& z : c3_curr_plan_->GetFullSolution())
+    if (!z.allFinite()) solve_failed = true;
+  if (is_doing_c3_ && solve_failed) EndC3StageOnFailure("C3 solve failed");
 
   // Compute dynamically feasible plan from the C3 solution.
   dynamically_feasible_curr_plan_.resize(N_ + 1);
@@ -1220,9 +1238,19 @@ void LLMC3Controller::CheckForWorkspaceLimitViolations(
     const auto lower = plant_.GetPositionLowerLimits().head(n_ee_).eval();
     const auto upper = plant_.GetPositionUpperLimits().head(n_ee_).eval();
     const VectorXd current = lcs_x_curr->get_data().head(n_ee_);
-    // Drake's simulated mechanical joint stops have small numerical excursions.
-    DRAKE_THROW_UNLESS((current.array() >= lower.array() - .001).all() &&
-                       (current.array() <= upper.array() + .001).all());
+    // Drake's simulated mechanical joint stops have small numerical
+    // excursions; beyond 1 mrad (e.g. contact pushing a finger past its stop)
+    // the C3 stage ends (ComputePlan) instead of the controller throwing.
+    const bool inside = (current.array() >= lower.array() - .001).all() &&
+                        (current.array() <= upper.array() + .001).all();
+    if (!inside && !joint_limit_violation_) {
+      int worst = 0;
+      const VectorXd excess = (lower - current).cwiseMax(current - upper);
+      excess.maxCoeff(&worst);
+      drake::log()->warn("LLMC3Controller: joint {} is {:.4f} rad outside its limits",
+                         worst, excess[worst]);
+    }
+    joint_limit_violation_ = !inside;
     if (llm_sample_is_valid_)
       DRAKE_THROW_UNLESS((reposition_target_.array() >= lower.array()).all() &&
                          (reposition_target_.array() <= upper.array()).all());
@@ -1390,9 +1418,16 @@ vector<SortedPair<GeometryId>> LLMC3Controller::GetResolvedContactPairs(
         std::find(one_contact_per_body_pair_groups_.begin(),
                   one_contact_per_body_pair_groups_.end(),
                   i) != one_contact_per_body_pair_groups_.end();
+    const bool spread =
+        std::find(spread_contact_groups_.begin(), spread_contact_groups_.end(),
+                  i) != spread_contact_groups_.end();
     DRAKE_DEMAND(!(one_per_object_geometry && one_per_body_pair));
+    DRAKE_DEMAND(!(spread && (one_per_object_geometry || one_per_body_pair)));
     auto active_contacts =
-        one_per_object_geometry
+        spread ? SpreadContactPairsOnePerObjectGeometry(
+                     plant, context, contact_geoms[i], num_to_select,
+                     spread_touch_distance_)
+        : one_per_object_geometry
             ? GetClosestPairsOnePerObjectGeometry(plant, context,
                                                   contact_geoms[i],
                                                   num_to_select)
@@ -1721,6 +1756,21 @@ void LLMC3Controller::KeepTrackOfC3ModeProgress(
   } else if (best_progress_steps_ago_ > num_control_loops_to_wait) {
     met_minimum_progress = false;
   }
+}
+
+void LLMC3Controller::EndC3StageOnFailure(const std::string& why) const {
+  drake::log()->warn(
+      "LLMC3Controller: {}; ending the C3 stage (the hand freezes and a new "
+      "proposal is requested).", why);
+  is_doing_c3_ = false;
+  prev_is_doing_c3_ = false;
+  llm_sample_is_valid_ = false;
+  prev_sample_input_ = reposition_target_;
+  finished_reposition_flag_ = false;
+  pursued_target_source_ = PursuedTargetSource::kNoTarget;
+  mode_switch_reason_ = kC3SolveFailure;
+  c3_failure_pending_ = true;
+  ResetProgressMetrics();
 }
 
 void LLMC3Controller::ResetProgressMetrics() const {
@@ -2205,8 +2255,10 @@ void LLMC3Controller::OutputDebug(
   debug_msg->is_forced_into_c3 = radio_out->channel[12];
   debug_msg->in_pose_tracking_mode = crossed_cost_switching_threshold_;
   debug_msg->llm_sample_is_valid = llm_sample_is_valid_;
-  debug_msg->mode_switch_reason = reposition_timed_out_ && !is_doing_c3_
-                                      ? kRepositionTimeout : mode_switch_reason_;
+  debug_msg->mode_switch_reason =
+      reposition_timed_out_ && !is_doing_c3_ ? kRepositionTimeout
+      : c3_failure_pending_ && !is_doing_c3_ ? kC3SolveFailure
+                                             : mode_switch_reason_;
   debug_msg->source_of_pursued_target = pursued_target_source_;
   debug_msg->detected_goal_changes = detected_goal_changes_;
   debug_msg->best_progress_steps_ago = best_progress_steps_ago_;

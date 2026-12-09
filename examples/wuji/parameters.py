@@ -18,8 +18,39 @@ def read_yaml(path):
     return result
 
 
+# The object/scene task folder (examples/wuji/<object>/<scene>/, e.g.
+# "jack/palm_up"; wuji_task.h), or None for the legacy parameters/ setups.
+_TASK = None
+
+
+def use_task(task):
+    """Read every parameter file from the task folder from now on."""
+    global _TASK
+    if task:
+        params = read_yaml(ROOT / task / "parameters/task_params.yaml")
+        if f"{params['object']}/{params['scene']}" != task:
+            raise ValueError(f"task_params.yaml of {task} names {params['object']}/{params['scene']}")
+    _TASK = task or None
+
+
+def current_task():
+    return _TASK
+
+
+def parameter_root():
+    return ROOT / _TASK / "parameters" if _TASK else ROOT / "parameters"
+
+
+def task_params():
+    """The task folder's task_params.yaml (object, scene, hand pose, ...);
+    the legacy setups: the palm-up cube."""
+    if not _TASK:
+        return {"object": "cube", "scene": "palm_up"}
+    return read_yaml(parameter_root() / "task_params.yaml")
+
+
 def controller_params():
-    return read_yaml(ROOT / "parameters/sampling_c3_controller_params.yaml")
+    return read_yaml(parameter_root() / "sampling_c3_controller_params.yaml")
 
 
 def load_parameters(field):
@@ -46,7 +77,7 @@ def load_sim_parameters():
         if not np.isclose(fastest/rate, round(fastest/rate)):
             raise ValueError("Simulation publish rates must divide the fastest publish rate")
     if len(params["object_models"]) != 1 or len(params["q_init_objects"]) != 1:
-        raise ValueError("Wuji requires exactly one cube model and initial pose")
+        raise ValueError("Wuji requires exactly one object model and initial pose")
     cube = np.asarray(params["q_init_objects"][0])
     if cube.shape != (7,) or not np.isfinite(cube).all() or not np.isclose(np.linalg.norm(cube[:4]), 1):
         raise ValueError("Initial cube pose requires a normalized WXYZ quaternion and XYZ position")

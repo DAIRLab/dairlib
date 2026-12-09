@@ -1,5 +1,6 @@
 #include <gflags/gflags.h>
 
+#include "examples/wuji/wuji_task.h"
 #include "examples/wuji/wuji_utils.h"
 #include "examples/wuji/wuji_reposition.h"
 #include "examples/wuji/wuji_reduced_model.h"
@@ -223,6 +224,11 @@ DEFINE_string(lcm_url, "udpm://239.255.76.67:7667?ttl=0", "LCM URL");
 DEFINE_string(grasp, "",
               "Start grasp, as wuji_sim/wuji_osc_controller --grasp (e.g. "
               "shelf_user_yaw0): initial joints and cube center");
+DEFINE_string(task, "",
+              "Object/scene task folder (wuji_task.h), e.g. jack/palm_up: its "
+              "parameters, object, start and scene replace the other settings");
+DEFINE_int32(goal_seed, -1,
+             "--task: seed of the task's random final goal (negative: random)");
 DEFINE_bool(controller_reposition, false,
             "Plan collision-free joint paths to each trajectory's first knot "
             "here and publish them for the joint-PD executor (wuji_osc_controller "
@@ -233,6 +239,8 @@ DEFINE_double(reposition_clearance, 0,
 DEFINE_double(reposition_tolerance, .05,
               "Reposition ready at once: largest joint error at the target (rad); "
               "otherwise ready once the hand rests after the path");
+DEFINE_double(reposition_budget, 10,
+              "Reposition: seconds of path planning before the request is rejected");
 DEFINE_double(reposition_timeout, 4,
               "Reposition: seconds after the path ends before it is ready even "
               "if the hand is still moving (never an abort)");
@@ -246,6 +254,10 @@ int DoMain(int argc, char** argv) {
     UseGrasp(FLAGS_grasp, &settings);
     settings.controller.goal_params.fixed_target_positions.at(0) =
         settings.initial_cube.tail<3>();
+  }
+  if (!FLAGS_task.empty()) {
+    UseTask(FLAGS_task, &settings);
+    SetTaskFinalGoal(&settings, FLAGS_goal_seed);
   }
   Plant hand_plant(0), object_plant(0);
   AddHand(&hand_plant, nullptr, settings.hand);
@@ -275,6 +287,7 @@ int DoMain(int argc, char** argv) {
     reposition.tolerance = FLAGS_reposition_tolerance;
     reposition.settled_velocity = settings.osc.settled_joint_velocity;
     reposition.stall_timeout = FLAGS_reposition_timeout;
+    reposition.budget = FLAGS_reposition_budget;
     controller->EnableReposition(reposition);
   }
   auto* noise = builder.AddSystem<systems::ObjectPoseNoise>(

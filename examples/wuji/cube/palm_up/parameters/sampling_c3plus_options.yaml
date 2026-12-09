@@ -1,0 +1,335 @@
+# Task copy (helpers/make_task_folders.py): resolve_contacts_to_lists [1, 2, 2, 2, 2, 4] (13 contacts, 52 rays: finger rays 0-35, palm rays 36-51).
+### Wuji joint-space C3 options (examples/wuji/parameters/sampling_c3_controller_params.yaml's
+# sampling_c3_options_file): wuji_fingertip_c3_controller --model=joint (the shelf yaw
+# pmds: wuji_yaw_sim.pmd, wuji_shelf_sim.pmd, wuji_substep_sim.pmd) and wuji_LLM_c3_controller.
+# The previous full-C3 contents: test/c3_tuning/opts/full_c3_sampling_c3plus_options.orig.yaml.
+# Joint-space state: 20 hand joints, cube WXYZ+XYZ, 20 joint velocities,
+# cube angular and linear velocity (53). Input: 20 joint torques.
+# The thumb contributes the closest one of its four URDF link meshes against
+# the cube; each other finger the closest two from distinct links, with its
+# first two links from the palm (proximal, proximal_abd) counted as one link
+# (three links: base, middle, distal). The palm contributes cube-mesh-to-palm-tile contacts.
+# The joint OSC QP tracks the plan and enforces the actuator effort limits.
+#
+# 2026-12-05 tuning (wuji_yaw_sim.pmd flags, goal +45 deg; benchmarks: shelf
+# grasp 0->45 and shelf_yaw45 grasp 45->90, 4 runs each, ~50 s sim): from the
+# user's w_G 0.5 / joint Q 50 / cube xy 5e5 / quat 5000 / G 30 / admm 3 rho 3:
+# joint Q 5 (the stage-start posture pull kept fingertips off the turning
+# cube), joint-velocity Q 3, cube xy Q 4e7 with quaternion weight 1e5 (both x2
+# of 2e7/5e4; x4 worse; xy alone stopped the -y slide, quat alone drove yaw
+# but drifted), palm G 300 vs finger G 30 at w_G 1 (decisive plans),
+# admm_iter 4 with rho_scale 2 (final G 16x instead of 27x). Result: 0->45
+# 3/4 success (mean +37 deg, drift <= 9 mm), 45->90 1/4 (mean +34, drift
+# <= 6 mm), 0 falls; before: 0->45 +13..26 with 25-27 mm -y drift (out of
+# reach), 45->90 -53 (regrasp knock) / +27. Cube z Q 1e3 dropped the cube.
+#
+# 2026-12-07 pinky curl (wuji_yaw_sim.pmd as is: goal 180, cube start -2 cm,
+# 6 runs x 90 s): from the user's joint Q 5 / cube xy Q 5e4 / finger G 30, C3
+# kept curling the pinky MCP (0.43 rad/s, to its limit in ~4 s) pushing the
+# cube's front-left corner, leaving it behind the cube and the -x side open
+# (1/6 fell out that side). Joint Q 80, cube xy Q 5e6, finger g_lambda 100
+# (g_eta 30): curl 0.07 rad/s, pinky flexed > 1 rad 15% of C3 time (was 72%),
+# 0/6 falls, same yaw progress (+58 deg mean, +49..+66; base +33..+89).
+# Joint Q alone (300-3000) stopped the curl but also the turning.
+#
+# Earlier shelf-grasp tuning used fitted contact spheres and joint PD:
+# --model=joint --joint_contacts=spheres --grasp=shelf --lcs_palm=tiles.
+# State: 20 hand joints, cube WXYZ+XYZ, 20 joint velocities, cube angular +
+# linear velocity (53). Input: 20 joint torques. Contacts: per finger, the
+# closest fitted contact sphere on each of 2 distinct links
+# (calibration/right_contact_spheres.json) + the 4 closest cube-corner/palm-tile
+# pairs on distinct corners (14 contacts, 56 rays). G/U diagonal and uniform
+# per contact type (finger-cube 500/1/1, cube-palm 500/10/10 for G, U_lambda,
+# U_eta). 2026-11-13 (frozen joint PD executor, 15-deg substep test on the
+# user's hand-set grasps, calibration/right_shelf_grasp_user_yaw*.json):
+# 2026-11-13 (round 38, user: no vibration; rotation from fingertips on the
+# sides): N 5 (dt 0.05), use_predicted_x0_c3 false (the predicted start undid
+# each plan's finger motion, fingers never reached the cube), joint-velocity
+# Q 3e3 (w_Q scales it: 1-10 was ~0 next to the unscaled quaternion weight;
+# plans sat at the 1.5 rad/s cap -> 16 Hz vibration). Run with
+# wuji_fingertip_c3_controller --joint_contact_links=proximal_abd,distal
+# --joint_thumb_contact_links=middle,distal (first link + fingertip contacts)
+# --osqp_settings_file=examples/wuji/parameters/osqp_options_joint_c3.yaml
+# (polish off, eps 1e-3: ~15 Hz at N 5), as wuji_substep.sh does. Substeps on
+# the user grasps: 10/12 (0 falls), 9/12 (1 fall); yaw passes the goal 12/12;
+# ~190 deg of 200 turned while >= 2 fingertips touch; jitter ~1.6 rad/s
+# (plan-to-plan target jumps ~40 mrad); overshoot 20-30 deg at 45/135/150.
+# Previous (round 36, N 3, predicted x0, joint-velocity Q 1):
+# G 500 + q_quaternion_dependent_weight 200: 10, 9, 11 /12 (median 1.0-1.7 s,
+# 0 falls); previous G 300 + weight 50: 8/12; G 700: 10, 8; weight 100/300:
+# 9, 8 with a fall each; weight 50: 6; G 100/50 (weight 50): 7, 8;
+# R 100: 8; planning dt 0.1: 9 at 11 Hz. C3 plans +yaw at every start yaw
+# (hallucinated where it fails: 30/120, 15/105).
+# Grasp: the cube centered (y) on the MCP joints, half on the palm, half on
+# the level middle/ring first links, the thumb on its back (-y) face
+# (calibration/fit_shelf_grasp.py, variant mcp). Execution: joint PD
+# (wuji_osc_controller --joint_pd --torque_feedforward), which clamps the plan
+# to the joint limits; C3 runs with --c3_joint_limits=false.
+# Speed: w_Q = w_R = w_G = w_U = 1e-5 scale every cost uniformly (same C3
+# solution in exact arithmetic). Unscaled, the 1e9 cube-position weight gave
+# QP objectives ~-4.6e7 that OSQP (eps 1e-5, examples/sampling_c3/
+# shared_parameters/sampling_c3_qp_settings.yaml) never converged on: every QP
+# ran its 2000 iterations, ~37% failed (zero-input fallbacks), ~4 Hz. Scaled:
+# ~72 ms per solve, ~12 Hz at admm_iter 3, no failures. Removing velocity
+# limits is faster still but C3 then flings the cube.
+# Yaw 180 (opts S_w1e-5): not yet solved with accurate QPs; the cube turns to
+# ~90-108 deg, then slides -y onto the palm (2/3 fell). The earlier 3/3
+# successes (admm_iter 1, unscaled) ran on iteration-limited, inaccurate QPs.
+# Larger G * rho_scale^admm_iter * final scaling makes OSQP fail; q_cube_v
+# 1e5 and finger G ~100 were needed for rotation (unscaled units); palm G 100.
+# Full 53-state articulated-hand torque MPC.
+admm_iter: 4
+# rho: 0  #This isn't used anywhere!
+rho_scale: 2
+num_threads: 2
+num_outer_threads: 1
+delta_option: 1
+projection_type: 'C3+'     # 'MIQP' or 'QP' or 'C3+'
+contact_model: 'anitescu'   # 'stewart_and_trinkle' or 'anitescu'.
+warm_start: false
+scale_lcs: true
+end_on_qp_step: false
+solve_time_filter_alpha: 0.5
+publish_frequency: 0
+penalize_input_change: false  # Penalize (u-u_prev) instead of u.
+num_friction_directions: 2
+planar_normal_direction: [0, 0, 1]  # If treating as planar contact, this is the normal direction.
+spring_stiffness: 0.0  # Not used in C3+.
+
+N: 4
+gamma: 1.0  # discount factor on MPC costs
+
+# As alpha -> 0, any complimentarity constraint error in QP projection -> 0.
+qp_projection_alpha: 0.01
+qp_projection_scaling: 1
+
+# Workspace limits specified as linear constraints [x, y, z, lb, ub]
+workspace_limits: [[1, 0, 0, -0.25, 0.25],
+                   [0, 1, 0, -0.1, 0.3],
+                   [0, 0, 1, -0.08, 0.23]]
+
+robot_radius_limits: [0, 0.45]
+workspace_margins: 0.001
+
+# Joint mode uses URDF torque limits in N m; the shared input limits below
+# are inactive. ee_velocity_limits caps joint velocities in rad/s.
+u_horizontal_limits: [-2, 2]
+u_vertical_limits: [-2, 2]
+ee_velocity_limits: [-1.5, 1.5]
+
+use_predicted_x0_c3: false
+use_predicted_x0_repos: false
+use_predicted_x0_reset_mechanism: false  # Resets if prediction is too far.
+
+# The thumb group resolves its closest one of four link meshes against the
+# cube; the other four finger groups resolve two from distinct links (first
+# two links from the palm counted as one). The final palm group resolves the
+# four closest (cube collision mesh, convex palm tile) pairs (--lcs_cube_palm
+# mesh), for 13 contacts and 52 force rays.
+# Friction is a conservative bound for the tip/cube and URDF palm materials.
+mu_per_pair_type: [0.4, 0.4, 0.4, 0.4, 0.4, 0.4]  # the sim friction
+
+resolve_contacts_to_lists: [[1, 2, 2, 2, 2, 4]]
+
+# Per-group contact model flags (same length/order as resolve_contacts_to_lists):
+#   0 → keep original friction directions (use all num_friction_directions)
+#   1 → treat as planar contact (reduce to 2 friction directions per contact)
+resolve_as_planar_contacts_list: [0, 0, 0, 0, 0, 0]
+
+# Index into this list to choose number of contacts for C3 solve and cost.
+num_contacts_index: 0
+num_contacts_index_for_cost: 0
+
+planning_dt_position: 0.05
+planning_dt_pose: 0.05
+
+lcs_dt_resolution: 4
+# Heuristic joint acceleration bound (rad/s^2) for optional prediction;
+# predicted x0 is disabled for the articulated model.
+nominal_ee_accel: 20
+
+# The palm is the fixed environment for cube support. No bin walls.
+include_walls: false
+include_back_wall: false
+include_fixed_environment: true
+
+# Set 4x4 portion of Q for quaternion based on current and desired quaternion.
+use_quaternion_dependent_cost: true
+# Replaces Q's quaternion block directly; w_Q does not multiply this weight.
+q_quaternion_dependent_weight: 30000
+q_quaternion_dependent_regularizer_fraction: 0
+
+Kp_for_ee_pd_rollout: [80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80]
+Kd_for_ee_pd_rollout: [18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18]
+
+# Matrix scaling
+# Keep tracking and consensus costs on the tested absolute numerical scale.
+# Increasing all of them together substantially increases OSQP solve time.
+w_Q: 1
+w_R: 1
+w_G: 1
+w_U: 1
+
+# 2026-12-08 palm-up tuning (test/palm_down_c3 suite_up.sh, set R2c; identical for cube and jack,
+# jack starting on the fingers): joint Q 80 -> 10, object angular-velocity Q 1 -> 30; rest unchanged.
+q_vector: [10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 1, 1, 1, 1, 5e+06, 5e+06, 500000, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 30, 30, 30, 10, 10, 10]
+r_vector: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+
+final_augmented_cost_contact_scaling: 30
+final_augmented_cost_contact_indices: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51]
+planar_demo: false
+
+# Penalty on matching projected variables
+g_x: [0, 0, 0, 0,  # twenty hand joint positions
+      0, 0, 0, 0,
+      0, 0, 0, 0,
+      0, 0, 0, 0,
+      0, 0, 0, 0,
+      0, 0, 0, 0,  # cube quaternion WXYZ
+      0, 0, 0,  # cube position XYZ
+      0, 0, 0, 0,  # twenty hand joint velocities
+      0, 0, 0, 0,
+      0, 0, 0, 0,
+      0, 0, 0, 0,
+      0, 0, 0, 0,
+      0, 0, 0,  # cube angular velocity
+      0, 0, 0]  # cube linear velocity
+g_u: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+# One contact budget: 13 contacts, with 4 friction rays per contact.
+g_gamma_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+g_lambda_n_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+g_lambda_t_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+g_eta_slack_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+g_eta_n_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+g_eta_t_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+g_lambda_list: [[100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300]]
+g_eta_list: [[30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300]]
+
+# Penalty on matching the QP variables. In C3+, we only match \eta and \lambda
+u_x: [0, 0, 0, 0,  # twenty hand joint positions
+      0, 0, 0, 0,
+      0, 0, 0, 0,
+      0, 0, 0, 0,
+      0, 0, 0, 0,
+      0, 0, 0, 0,  # cube quaternion WXYZ
+      0, 0, 0,  # cube position XYZ
+      0, 0, 0, 0,  # twenty hand joint velocities
+      0, 0, 0, 0,
+      0, 0, 0, 0,
+      0, 0, 0, 0,
+      0, 0, 0, 0,
+      0, 0, 0,  # cube angular velocity
+      0, 0, 0]  # cube linear velocity
+u_u: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+# One contact budget: 13 contacts, with 4 friction rays per contact.
+u_gamma_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+u_lambda_n_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+u_lambda_t_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+u_eta_slack_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+u_eta_n_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+u_eta_t_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+u_lambda_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+u_eta_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+
+# Matrix scaling
+w_Q_position: 40
+w_R_position: 6
+w_G_position: 0.18
+w_U_position: 0.26
+
+q_vector_position: [0.01, 0.01, 0.01, 0.01,  # twenty hand joint positions
+                    0.01, 0.01, 0.01, 0.01,
+                    0.01, 0.01, 0.01, 0.01,
+                    0.01, 0.01, 0.01, 0.01,
+                    0.01, 0.01, 0.01, 0.01,
+                    0.2, 0.2, 0.2, 0.2,  # cube quaternion WXYZ
+                    150, 150, 300,  # cube position XYZ
+                    0.5, 0.5, 0.5, 0.5,  # twenty hand joint velocities
+                    0.5, 0.5, 0.5, 0.5,
+                    0.5, 0.5, 0.5, 0.5,
+                    0.5, 0.5, 0.5, 0.5,
+                    0.5, 0.5, 0.5, 0.5,
+                    0.01, 0.01, 0.01,  # cube angular velocity
+                    0.1, 0.1, 0.1]  # cube linear velocity
+
+r_vector_position: [1, 1, 1, 1, 1,  25.0, 11.11111111, 11.11111111, 0.25, 25.0, 11.11111111, 11.11111111, 0.25, 25.0, 11.11111111, 11.11111111, 0.25, 25.0, 11.11111111, 11.11111111]
+
+# Penalty on matching projected variables
+g_x_position: [0, 0, 0, 0,  # twenty hand joint positions
+               0, 0, 0, 0,
+               0, 0, 0, 0,
+               0, 0, 0, 0,
+               0, 0, 0, 0,
+               0, 0, 0, 0,  # cube quaternion WXYZ
+               0, 0, 0,  # cube position XYZ
+               0, 0, 0, 0,  # twenty hand joint velocities
+               0, 0, 0, 0,
+               0, 0, 0, 0,
+               0, 0, 0, 0,
+               0, 0, 0, 0,
+               0, 0, 0,  # cube angular velocity
+               0, 0, 0]  # cube linear velocity
+g_u_position: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+# One contact budget: 13 contacts, with 4 friction rays per contact.
+g_gamma_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+g_lambda_n_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+g_lambda_t_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+g_eta_slack_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+g_eta_n_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+g_eta_t_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+g_lambda_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+g_eta_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+
+# Penalty on matching the QP variables
+u_x_position: [0, 0, 0, 0,  # twenty hand joint positions
+               0, 0, 0, 0,
+               0, 0, 0, 0,
+               0, 0, 0, 0,
+               0, 0, 0, 0,
+               0, 0, 0, 0,  # cube quaternion WXYZ
+               0, 0, 0,  # cube position XYZ
+               0, 0, 0, 0,  # twenty hand joint velocities
+               0, 0, 0, 0,
+               0, 0, 0, 0,
+               0, 0, 0, 0,
+               0, 0, 0, 0,
+               0, 0, 0,  # cube angular velocity
+               0, 0, 0]  # cube linear velocity
+u_u_position: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+# One contact budget: 13 contacts, with 4 friction rays per contact.
+u_gamma_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+u_lambda_n_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+u_lambda_t_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+u_eta_slack_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+u_eta_n_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+u_eta_t_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+# u_lambda is not used for the QP projection; overwritten by alpha*F.
+u_lambda_position_list: [[15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100]]
+u_eta_position_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+
+
+# use_predicted_x0: false   # instead:  use_predicted_x0_c3,
+                          #           use_predicted_x0_repos,
+                          #           use_predicted_x0_reset_mechanism
+dt: 0             # instead:  planning_dt_pose, planning_dt_position
+# solve_dt: 0       # unused
+dt_cost: 0
+num_contacts: 0   # instead based on summing index of resolve_contacts_to_lists
+# Instead for the below, index into their _list versions.
+g_gamma: []
+g_lambda_n: []
+g_lambda_t: []
+g_lambda: []
+u_gamma: []
+u_lambda_n: []
+u_lambda_t: []
+u_lambda: []
+
+g_eta_slack: []
+g_eta_n: []
+g_eta_t: []
+g_eta: []
+u_eta_slack: []
+u_eta_n: []
+u_eta_t: []
+u_eta: []

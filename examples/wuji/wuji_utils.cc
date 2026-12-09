@@ -3,11 +3,13 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <limits>
 #include <regex>
 #include <sstream>
 
 #include <Eigen/SVD>
 
+#include "drake/common/text_logging.h"
 #include "drake/geometry/collision_filter_declaration.h"
 #include "drake/math/roll_pitch_yaw.h"
 #include "drake/multibody/parsing/parser.h"
@@ -28,9 +30,8 @@ struct ReducedParameterFiles {
   }
 };
 }  // namespace
-Settings::Settings(const std::string& side) : hand(side) {
+Settings::Settings(const std::string& side, const std::string& root) : hand(side) {
   DRAKE_THROW_UNLESS(hand == "left" || hand == "right");
-  const std::string root = "examples/wuji/parameters/";
   controller = Load<SamplingC3ControllerParams>(
       root + "sampling_c3_controller_params.yaml");
   const auto files =
@@ -75,6 +76,14 @@ std::vector<FingerContactSphere> FittedFingerContacts(const std::string& side) {
                                  "_contact_spheres.json")
       .spheres;
 }
+namespace {
+RigidTransformd& MutableHandWorldPose() {
+  static RigidTransformd pose;
+  return pose;
+}
+}  // namespace
+void SetHandWorldPose(const RigidTransformd& X_WH) { MutableHandWorldPose() = X_WH; }
+const RigidTransformd& HandWorldPose() { return MutableHandWorldPose(); }
 Index AddHand(Plant* plant, SceneGraph* sg, const std::string& hand,
               const std::string& model_path, bool model_contact_patches) {
   const std::string path =
@@ -91,7 +100,7 @@ Index AddHand(Plant* plant, SceneGraph* sg, const std::string& hand,
   const drake::math::RollPitchYawd rotation(geometry.mount_rpy);
   plant->WeldFrames(plant->world_frame(),
                     plant->GetFrameByName(prefix + "mount"),
-                    RigidTransformd(rotation, Vector3d::Zero()));
+                    HandWorldPose() * RigidTransformd(rotation, Vector3d::Zero()));
   // Drake has no joint effort field without a transmission. Preserve the
   // upstream URDF effort limits when explicitly adding its twenty actuators.
   const std::regex joint_re(
@@ -195,6 +204,61 @@ void UseSphereObject(Settings* settings) {
   settings->sim.object_models = {kSphereObjectModel};
   settings->controller.object_models = {kSphereObjectModel};
 }
+std::string ObjectModelPath(const std::string& object) {
+  if (object == "cube") return "examples/wuji/urdf/cube/cube.sdf";
+  if (object == "jack") return "examples/wuji/urdf/jack/jack.sdf";
+  if (object == "rod") return "examples/wuji/urdf/rod/rod.sdf";
+  throw std::runtime_error("Unknown Wuji object: " + object);
+}
+namespace {
+double FilletedBoxDistance(const Vector3d& p, const Vector3d& half, double fillet) {
+  const Vector3d d = p.cwiseAbs() - (half - Vector3d::Constant(fillet));
+  return d.cwiseMax(0).norm() + std::min(d.maxCoeff(), 0.0) - fillet;
+}
+}  // namespace
+double ObjectSignedDistance(const std::string& object, const Vector3d& p) {
+  if (object == "cube")
+    return FilletedBoxDistance(p, Vector3d::Constant(kCubeSize / 2), kCubeFilletRadius);
+  if (object == "rod") return FilletedBoxDistance(p, kRodHalf, kRodFilletRadius);
+  DRAKE_THROW_UNLESS(object == "jack");
+  double distance = std::numeric_limits<double>::infinity();
+  for (int axis = 0; axis < 3; ++axis) {
+    Vector3d closest = Vector3d::Zero();
+    closest[axis] = std::clamp(p[axis], -kJackHalfLength, kJackHalfLength);
+    distance = std::min(distance, (p - closest).norm() - kJackRadius);
+  }
+  return distance;
+}
+std::vector<std::pair<Vector3d, double>> ObjectContactSpheres(
+    const std::string& object, bool palm_up) {
+  std::vector<std::pair<Vector3d, double>> spheres;
+  if (object == "jack") {
+    for (int axis = 0; axis < 3; ++axis)
+      for (int sign : {-1, 1})
+        spheres.emplace_back(sign * kJackHalfLength * Vector3d::Unit(axis), kJackRadius);
+  } else if (object == "rod") {
+    const double r = kRodFilletRadius;
+    std::vector<double> xs{-(kRodHalf.x() - r), kRodHalf.x() - r};
+    if (palm_up) {
+      // Section boundaries every kRodSectionLength from one end; the end
+      // ones inset by the radius, so their spheres are the end fillets.
+      const int sections = std::lround(2 * kRodHalf.x() / kRodSectionLength);
+      DRAKE_THROW_UNLESS(std::abs(sections * kRodSectionLength - 2 * kRodHalf.x()) < 1e-9);
+      xs.clear();
+      for (int k = 0; k <= sections; ++k)
+        xs.push_back(std::clamp(-kRodHalf.x() + k * kRodSectionLength,
+                                -(kRodHalf.x() - r), kRodHalf.x() - r));
+    }
+    for (double x : xs)
+      for (int y : {-1, 1})
+        for (int z : {-1, 1})
+          spheres.emplace_back(
+              Vector3d(x, y * (kRodHalf.y() - r), z * (kRodHalf.z() - r)), r);
+  } else {
+    DRAKE_THROW_UNLESS(object == "cube");
+  }
+  return spheres;
+}
 ContactPairs AddLcsPalmContacts(Plant* plant, SceneGraph* scene_graph,
                                 Index cube, const Settings& settings) {
   std::vector<drake::geometry::GeometryId> existing;
@@ -218,12 +282,82 @@ ContactPairs AddLcsPalmContacts(Plant* plant, SceneGraph* scene_graph,
     std::ifstream list("examples/wuji/calibration/" + settings.hand +
                        "_palm_tiles.txt");
     std::string path;
-    while (list >> path)
+    std::vector<std::string> paths;
+    std::vector<Eigen::Vector3d> centroid, top;  // per tile: centroid, max z
+    double x_min = 1e9, x_max = -1e9, y_min = 1e9, y_max = -1e9;
+    while (list >> path) {
+      std::ifstream obj(path);
+      std::string line;
+      Eigen::Vector3d sum = Eigen::Vector3d::Zero(), hi = Eigen::Vector3d::Constant(-1e9);
+      int n = 0;
+      while (std::getline(obj, line)) {
+        if (line.rfind("v ", 0) != 0) continue;
+        std::istringstream in(line.substr(2));
+        Eigen::Vector3d v;
+        in >> v.x() >> v.y() >> v.z();
+        sum += v;
+        hi = hi.cwiseMax(v);
+        x_min = std::min(x_min, v.x()), x_max = std::max(x_max, v.x());
+        y_min = std::min(y_min, v.y()), y_max = std::max(y_max, v.y());
+        ++n;
+      }
+      DRAKE_THROW_UNLESS(n > 0);
+      paths.push_back(path);
+      centroid.push_back(sum / n);
+      top.push_back(hi);
+    }
+    const bool skirt = settings.palm_skirt_inset >= 0;
+    const double x_left = x_min + settings.palm_skirt_inset;
+    const double x_right = x_max - settings.palm_skirt_inset;
+    double z_left = -1e9, z_right = -1e9;
+    int dropped = 0;
+    for (size_t i = 0; i < paths.size(); ++i) {
+      const double x = centroid[i].x();
+      if (skirt && (x < x_left || x > x_right)) {
+        ++dropped;
+        continue;
+      }
+      // The local palm height at each inset line: the highest kept tile top
+      // within 10 mm inside it.
+      if (skirt && x < x_left + .01) z_left = std::max(z_left, top[i].z());
+      if (skirt && x > x_right - .01) z_right = std::max(z_right, top[i].z());
       palms.push_back(plant->RegisterCollisionGeometry(
           plant->world_body(), RigidTransformd(Vector3d(0, 0, settings.lcs_palm_offset)),
-          drake::geometry::Convex(path), "lcs_palm_tile_" + std::to_string(palms.size()),
+          drake::geometry::Convex(paths[i]), "lcs_palm_tile_" + std::to_string(palms.size()),
           friction));
+    }
     DRAKE_THROW_UNLESS(!palms.empty());
+    if (skirt) {
+      DRAKE_THROW_UNLESS(z_left > -1e8 && z_right > -1e8);
+      const double angle = settings.palm_skirt_angle_deg * M_PI / 180;
+      const double length = settings.palm_skirt_length, thickness = .01;
+      const double y_center = (y_min + y_max) / 2;
+      const Vector3d size(length, y_max - y_min, thickness);
+      for (const int side : {-1, 1}) {
+        // Top face: starts at the inset line, slopes down and outward.
+        const Vector3d start(side > 0 ? x_right : x_left, y_center,
+                             (side > 0 ? z_right : z_left) + settings.lcs_palm_offset);
+        const Vector3d outward(side * std::cos(angle), 0, -std::sin(angle));
+        const Vector3d normal(side * std::sin(angle), 0, std::cos(angle));
+        const drake::math::RotationMatrixd R =
+            drake::math::RotationMatrixd::MakeYRotation(side * angle);
+        palms.push_back(plant->RegisterCollisionGeometry(
+            plant->world_body(),
+            RigidTransformd(R, start + length / 2 * outward - thickness / 2 * normal),
+            drake::geometry::Box(size),
+            std::string("lcs_palm_skirt_") + (side > 0 ? "plus_x" : "minus_x"), friction));
+      }
+      drake::log()->info(
+          "LCS palm skirt: dropped {} of {} tiles; inset lines x = {:.4f} / {:.4f} m "
+          "(palm z {:.4f} / {:.4f}); slabs slope {:.0f} deg over {:.3f} m",
+          dropped, paths.size(), x_left, x_right, z_left, z_right,
+          settings.palm_skirt_angle_deg, length);
+    }
+  } else if (settings.lcs_palm == "table") {
+    // The table scene's table top (top face at world z = 0).
+    palms.push_back(plant->RegisterCollisionGeometry(
+        plant->world_body(), RigidTransformd(Vector3d(0, 0, -kTableSize.z() / 2)),
+        drake::geometry::Box(kTableSize), "lcs_table", friction));
   } else if (settings.lcs_palm == "urdf") {
     // The true (non-convex) wrist mesh top surface, resampled by fit_palm.py
     // into a clean watertight mesh. Drake's sphere/mesh signed distance uses
@@ -257,6 +391,28 @@ ContactPairs AddLcsPalmContacts(Plant* plant, SceneGraph* scene_graph,
     }
   }
   ContactPairs pairs;
+  if (settings.object != "cube") {
+    // The jack's capsule-end spheres / the rod's corner spheres against each
+    // palm (table) geometry.
+    std::vector<drake::geometry::GeometryId> spheres;
+    for (const auto& [center, radius] :
+         ObjectContactSpheres(settings.object, !settings.table)) {
+      const auto sphere = plant->RegisterCollisionGeometry(
+          body, RigidTransformd(center), drake::geometry::Sphere(radius),
+          "lcs_object_sphere_" + std::to_string(spheres.size()), friction);
+      spheres.push_back(sphere);
+      for (const auto palm : palms) pairs.emplace_back(sphere, palm);
+    }
+    DRAKE_THROW_UNLESS(!spheres.empty());
+    auto proxies = spheres;
+    proxies.insert(proxies.end(), palms.begin(), palms.end());
+    scene_graph->collision_filter_manager().Apply(
+        drake::geometry::CollisionFilterDeclaration()
+            .ExcludeBetween(drake::geometry::GeometrySet(proxies),
+                            drake::geometry::GeometrySet(existing))
+            .ExcludeWithin(drake::geometry::GeometrySet(spheres)));
+    return pairs;
+  }
   DRAKE_THROW_UNLESS(settings.lcs_cube_palm == "spheres" ||
                      settings.lcs_cube_palm == "mesh");
   if (sphere_object || settings.lcs_cube_palm == "mesh") {
@@ -383,14 +539,20 @@ VectorXd ImplicitJointServo(const Plant& plant, Context* pc, const VectorXd& q,
 ContactGroups HandCubeContactPairs(
     const Plant& plant, Index hand, Index cube, const std::string& side,
     const ContactPairs& palm_contacts) {
-  const auto cube_geometries =
+  // The object's own collision shapes (the cube or rod mesh, the jack's
+  // three capsules): its geometries that are not LCS environment proxies
+  // (those appear in palm_contacts). With the cube mesh itself against the
+  // palm ("mesh"), every geometry is in palm_contacts: then all of them.
+  // The palm group holds the environment pairs, and C3 resolves the closest.
+  std::vector<drake::geometry::GeometryId> cube_geometries;
+  const auto all_geometries =
       plant.GetCollisionGeometriesForBody(plant.GetBodyByName("cube", cube));
-  // The object's collision shape first; a cube also carries the eight LCS
-  // corner spheres. The palm group holds one pair per corner and palm
-  // geometry (8 for the single box; more for the fitted tiles), and C3
-  // resolves the closest of them.
-  DRAKE_THROW_UNLESS(!cube_geometries.empty() &&
-                     palm_contacts.size() >= kPalmContacts);
+  for (const auto id : all_geometries)
+    if (std::none_of(palm_contacts.begin(), palm_contacts.end(),
+                     [id](const auto& pair) { return pair.first() == id || pair.second() == id; }))
+      cube_geometries.push_back(id);
+  if (cube_geometries.empty()) cube_geometries = all_geometries;
+  DRAKE_THROW_UNLESS(!cube_geometries.empty() && !palm_contacts.empty());
   ContactGroups groups(6);
   for (int finger = 0; finger < kFingers; ++finger) {
     const std::string prefix =
@@ -402,9 +564,10 @@ ContactGroups HandCubeContactPairs(
       // The URDF's fingertip frames are bodies without collision geometry.
       if (geometries.empty()) continue;
       DRAKE_THROW_UNLESS(geometries.size() == 1);
-      groups[finger].emplace_back(geometries.front(), cube_geometries.front());
+      for (const auto object : cube_geometries)
+        groups[finger].emplace_back(geometries.front(), object);
     }
-    DRAKE_THROW_UNLESS(groups[finger].size() == 4);
+    DRAKE_THROW_UNLESS(groups[finger].size() == 4 * cube_geometries.size());
   }
   groups[5] = palm_contacts;
   return groups;
@@ -456,10 +619,9 @@ HandModel::HandModel(const Settings& s, bool cube, const std::string& hand_path,
         non_tip_.emplace_back(geom, &body);
   }
   if (cube) {
-    cube_geometry_ = plant
-                         ->GetCollisionGeometriesForBody(
-                             plant->GetBodyByName("cube", cube_index))
-                         .at(0);
+    cube_geometries_ = plant->GetCollisionGeometriesForBody(
+        plant->GetBodyByName("cube", cube_index));
+    DRAKE_THROW_UNLESS(!cube_geometries_.empty());
     SetCube(s.initial_cube);
   }
   SetState(s.initial_q);
@@ -493,17 +655,6 @@ MatrixXd HandModel::Jacobian(const VectorXd& q) {
   }
   return J;
 }
-namespace {
-double BoxDistance(const Vector3d& p, const Vector3d& half) {
-  const Vector3d d = p.cwiseAbs() - half;
-  return d.cwiseMax(0).norm() + std::min(d.maxCoeff(), 0.0);
-}
-// Signed distance to the filleted cube (urdf/cube/cube.sdf).
-double CubeDistance(const Vector3d& p) {
-  return BoxDistance(p, Vector3d::Constant(kCubeSize / 2 - kCubeFilletRadius)) -
-         kCubeFilletRadius;
-}
-}  // namespace
 VectorXd HandModel::TipCubeClearances(const VectorXd& q) {
   VectorXd result = VectorXd::Constant(5, 1e6);
   if (!with_cube_) return result;
@@ -511,7 +662,8 @@ VectorXd HandModel::TipCubeClearances(const VectorXd& q) {
       plant->EvalBodyPoseInWorld(*pc, plant->GetBodyByName("cube", cube_index));
   const auto points = Positions(q);
   for (int i = 0; i < 5; ++i)
-    result[i] = CubeDistance(X.inverse() * points.row(i).transpose()) - tip_radii_[i];
+    result[i] = ObjectSignedDistance(settings_.object, X.inverse() * points.row(i).transpose()) -
+                tip_radii_[i];
   return result;
 }
 double HandModel::TipCubeClearance(const VectorXd& q) {
@@ -548,12 +700,13 @@ bool HandModel::Safe(const VectorXd& q, double clearance) {
   const auto X =
       plant->EvalBodyPoseInWorld(*pc, plant->GetBodyByName("cube", cube_index));
   for (int i = 0; i < 5; ++i)
-    if (CubeDistance(X.inverse() * xyz.row(i).transpose()) < tip_radii_[i] - .0002)
+    if (ObjectSignedDistance(settings_.object, X.inverse() * xyz.row(i).transpose()) <
+        tip_radii_[i] - .0002)
       return false;
   for (const auto& [geom, body] : non_tip_)
-    if (query.ComputeSignedDistancePairClosestPoints(geom, cube_geometry_)
-            .distance < clearance)
-      return false;
+    for (const auto object : cube_geometries_)
+      if (query.ComputeSignedDistancePairClosestPoints(geom, object).distance < clearance)
+        return false;
   return true;
 }
 bool HandModel::JointSelfSafe(const VectorXd& q) {
@@ -644,9 +797,9 @@ bool HandModel::SolveIk(const MatrixXd& target, const VectorXd& seed,
                 .solve(Ji);
       }
       VectorXd correction = VectorXd::Zero(20);
-      for (const auto& [geom, body] : non_tip_) {
-        const auto pair =
-            query.ComputeSignedDistancePairClosestPoints(geom, cube_geometry_);
+      for (const auto& [geom, body] : non_tip_)
+      for (const auto object : cube_geometries_) {
+        const auto pair = query.ComputeSignedDistancePairClosestPoints(geom, object);
         if (pair.distance >= clearance) continue;
         MatrixXd point_J(3, plant->num_velocities());
         plant->CalcJacobianTranslationalVelocity(
@@ -865,5 +1018,51 @@ systems::LLMC3Controller::StateConstraint CubeCenterlineConstraint(
   row[cube_position_index] = 1;
   const double now = x[cube_position_index];
   return {row, std::min(-max_dx, now), std::max(max_dx, now)};
+}
+double SupportDepth(const std::string& object, const Eigen::Matrix3d& R_WB) {
+  const Vector3d up = R_WB.row(2).transpose().cwiseAbs();  // world z, body frame
+  if (object == "cube")
+    return (kCubeSize / 2 - kCubeFilletRadius) * up.sum() + kCubeFilletRadius;
+  if (object == "rod")
+    return (kRodHalf - Vector3d::Constant(kRodFilletRadius)).dot(up) + kRodFilletRadius;
+  DRAKE_THROW_UNLESS(object == "jack");
+  return kJackHalfLength * up.maxCoeff() + kJackRadius;
+}
+double MinSupportDepth(const std::string& object) {
+  if (object == "cube") return kCubeSize / 2;  // a face down
+  if (object == "rod") return kRodHalf.minCoeff();  // a long side down
+  DRAKE_THROW_UNLESS(object == "jack");
+  return kJackHalfLength / std::sqrt(3.) + kJackRadius;  // three capsule ends down
+}
+systems::LLMC3Controller::StateConstraint PalmDepthConstraint(
+    const Settings& settings, const VectorXd& x, int cube_position_index,
+    double* support_level) {
+  DRAKE_THROW_UNLESS(settings.palm_max_penetration >= 0 && support_level != nullptr &&
+                     cube_position_index >= 4 && cube_position_index + 3 <= x.size());
+  const RigidTransformd& X_WH = HandWorldPose();
+  const Vector3d n = X_WH.rotation() * Vector3d::UnitZ();  // out of the palm
+  // The support level of an object pose (quaternion wxyz, then position).
+  auto level_of = [&](const VectorXd& pose) {
+    const Eigen::Quaterniond q(pose[0], pose[1], pose[2], pose[3]);
+    return n.dot(pose.tail<3>()) -
+           SupportDepth(settings.object, q.normalized().toRotationMatrix());
+  };
+  if (settings.table) {
+    *support_level = n.dot(X_WH * Vector3d(0, 0, settings.geometry.palm_top));
+  } else {
+    if (std::isnan(*support_level)) {
+      DRAKE_THROW_UNLESS(settings.initial_cube.size() == 7);
+      *support_level = level_of(settings.initial_cube);
+    }
+    const VectorXd pose = x.segment<7>(cube_position_index - 4);
+    if (pose.head<4>().norm() > .5)
+      *support_level = std::min(*support_level, level_of(pose));
+  }
+  Eigen::RowVectorXd row = Eigen::RowVectorXd::Zero(x.size());
+  row.segment<3>(cube_position_index) = n.transpose();
+  const double bound =
+      *support_level + MinSupportDepth(settings.object) - settings.palm_max_penetration;
+  const double now = row.dot(x);
+  return {row, std::min(bound, now), 1e3};
 }
 }  // namespace dairlib::wuji

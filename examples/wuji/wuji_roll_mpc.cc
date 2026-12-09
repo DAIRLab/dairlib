@@ -27,11 +27,7 @@ DEFINE_bool(meshcat, false, "Show Meshcat during the experiment");
 int main(int argc, char** argv) {
   gflags::ParseCommandLineFlags(&argc, &argv, true);
   using namespace dairlib::wuji;
-  auto settings = YawGraspSettings("right");
-  const std::string cube_file = "examples/wuji/urdf/cube/cube_roll_4cm.sdf";
-  settings.sim.object_models = {cube_file};
-  settings.controller.object_models = {cube_file};
-  settings.initial_cube[6] = settings.geometry.palm_top + .02;
+  auto settings = RollGraspSettings("right");
   settings.initial_q = Load<ReducedGrasp>(FLAGS_grasp).joint_positions;
   settings.controller.sampling_c3_options =
       Load<SamplingC3Options>(FLAGS_options);

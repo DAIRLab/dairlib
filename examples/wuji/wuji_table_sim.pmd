@@ -1,0 +1,46 @@
+group "simulations" {
+    cmd "wuji_table_sim" {
+        exec = "bazel-bin/examples/wuji/wuji_sim --hand=right --yaw_mpc --grasp=table --object=cube --cube_drop_height=0.002 --publish_rate=1000 --realtime_rate=1 --meshcat";
+        host = "localhost";
+    }
+}
+group "operator" {
+    cmd "visualizer" {
+        exec = "bazel-bin/examples/wuji/wuji_visualizer --hand=right --grasp=table --show_tip_boxes=none";
+        host = "localhost";
+    }
+}
+group "controllers" {
+    cmd "wuji_table_osc" {
+        exec = "bazel-bin/examples/wuji/wuji_osc_controller --hand=right --yaw_mpc --grasp=table --force_tracking=false --torque_feedforward --controller_frequency=1000 --joint_acceleration=200";
+        host = "localhost";
+    }
+    cmd "wuji_table_c3" {
+        exec = "bazel-bin/examples/wuji/wuji_table_c3_controller --hand=right --grasp=table --yaw_degrees=180";
+        host = "localhost";
+    }
+}
+group "debug" {
+    cmd "lcm-spy" {
+        exec = "bazel-bin/lcmtypes/dair-lcm-spy";
+        host = "localhost";
+    }
+}
+script "init_experiment" {
+    stop cmd "wuji_table_c3";
+    stop cmd "visualizer";
+    stop cmd "wuji_table_osc";
+    stop cmd "wuji_table_sim";
+    wait ms 500;
+    start cmd "wuji_table_osc";
+    start cmd "wuji_table_sim";
+    start cmd "visualizer";
+    wait ms 5000;
+    start cmd "wuji_table_c3";
+}
+script "end_experiment" {
+    stop cmd "wuji_table_c3";
+    stop cmd "visualizer";
+    stop cmd "wuji_table_osc";
+    stop cmd "wuji_table_sim";
+}

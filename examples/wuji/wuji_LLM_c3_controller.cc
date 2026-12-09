@@ -1,9 +1,11 @@
 #include <gflags/gflags.h>
+#include <limits>
 
 #include "dairlib/lcmt_radio_out.hpp"
 #include "examples/wuji/wuji_utils.h"
 #include "examples/wuji/wuji_reduced_model.h"
 #include "examples/wuji/wuji_reposition.h"
+#include "examples/wuji/wuji_task.h"
 #include "lcm/lcm_trajectory.h"
 #include "systems/framework/lcm_driven_loop.h"
 #include "systems/primitives/object_pose_noise.h"
@@ -11,6 +13,7 @@
 
 #include "drake/common/trajectories/piecewise_polynomial.h"
 #include "drake/lcm/drake_lcm.h"
+#include "drake/lcm/lcm_messages.h"
 #include "drake/multibody/parsing/parser.h"
 #include "drake/systems/framework/diagram_builder.h"
 #include "drake/systems/lcm/lcm_publisher_system.h"
@@ -22,7 +25,8 @@ using drake::multibody::SpatialInertia;
 using drake::multibody::UnitInertia;
 constexpr int kActors = 5;
 WujiC3Controller::WujiC3Controller(const Settings& settings)
-    : params_(settings.controller), cube_max_dx_(settings.cube_max_dx) {
+    : params_(settings.controller), cube_max_dx_(settings.cube_max_dx),
+      settings_(settings) {
   auto& params = params_;
   auto& options = params.sampling_c3_options;
   DRAKE_THROW_UNLESS(!options.warm_start && options.scale_lcs);
@@ -64,7 +68,11 @@ WujiC3Controller::WujiC3Controller(const Settings& settings)
   // closest (cube mesh, palm piece) pairs. Each finger group its closest
   // pairs on distinct links. Plans are timed from the measurement they were
   // solved from (--plan_clock=measurement).
-  if (settings.lcs_cube_palm == "spheres")
+  // Rod palm up: the palm group's contacts spread along the rod when more
+  // of its spheres touch than it resolves.
+  if (settings.palm_contact_spread_distance >= 0)
+    controller_->set_spread_contact_groups({5}, settings.palm_contact_spread_distance);
+  else if (settings.lcs_cube_palm == "spheres")
     controller_->set_one_contact_per_object_geometry_groups({5});
   controller_->set_one_contact_per_body_pair_groups({0, 1, 2, 3, 4});
   // Non-thumb fingers: the first two links from the palm count as one link,
@@ -85,10 +93,14 @@ void WujiC3Controller::Update(const VectorXd& measured, const VectorXd& sample,
   radio.channel[12] = force_c3 ? 1 : 0;
   controller.get_input_port_radio().FixValue(context, radio);
   controller.get_input_port_lcs_state().FixValue(context, state);
-  // Cube near the palm centerline (state: cube position at 24-26).
+  // Cube near the palm centerline and out of the palm (state: cube position
+  // at 24-26).
+  std::vector<systems::LLMC3Controller::StateConstraint> constraints;
   if (cube_max_dx_ >= 0)
-    controller.set_extra_state_constraints(
-        {CubeCenterlineConstraint(cube_max_dx_, measured, 24)});
+    constraints.push_back(CubeCenterlineConstraint(cube_max_dx_, measured, 24));
+  if (settings_.palm_max_penetration >= 0)
+    constraints.push_back(PalmDepthConstraint(settings_, measured, 24, &support_level_));
+  if (!constraints.empty()) controller.set_extra_state_constraints(constraints);
   controller.get_input_port_target().FixValue(context, subgoal);
   controller.get_input_port_final_target().FixValue(context, final);
   // LCM carries the sample as float32: a joint set exactly at its limit can
@@ -412,6 +424,33 @@ drake::systems::EventStatus WujiC3System::Update(
 }  // namespace dairlib::wuji
 
 #ifndef DAIRLIB_WUJI_NO_MAIN
+namespace dairlib::wuji {
+namespace {
+// Publishes an lcmt_c3_state input only when its utime changes (forced
+// publish events: each LcmDrivenLoop step checks it).
+class NewC3StatePublisher final : public drake::systems::LeafSystem<double> {
+ public:
+  NewC3StatePublisher(std::string channel, drake::lcm::DrakeLcmInterface* lcm)
+      : channel_(std::move(channel)), lcm_(lcm) {
+    DeclareAbstractInputPort("state", drake::Value<lcmt_c3_state>{});
+    DeclareForcedPublishEvent(&NewC3StatePublisher::Publish);
+  }
+
+ private:
+  drake::systems::EventStatus Publish(const Context& context) const {
+    const auto& message = get_input_port(0).Eval<lcmt_c3_state>(context);
+    if (message.utime != last_utime_) {
+      last_utime_ = message.utime;
+      drake::lcm::Publish(lcm_, channel_, message);
+    }
+    return drake::systems::EventStatus::Succeeded();
+  }
+  std::string channel_;
+  drake::lcm::DrakeLcmInterface* lcm_;
+  mutable int64_t last_utime_{std::numeric_limits<int64_t>::min()};
+};
+}  // namespace
+}  // namespace dairlib::wuji
 
 DEFINE_string(hand, "right", "left or right hand");
 DEFINE_string(lcm_url, "udpm://239.255.76.67:7667?ttl=0", "LCM URL");
@@ -443,6 +482,10 @@ DEFINE_string(lcs_palm, "",
 DEFINE_double(cube_max_dx, 0.02,
               "C3 keeps the cube center within this (m) of the palm "
               "centerline (world x = 0); negative: no such constraint");
+DEFINE_double(palm_max_penetration, 0.002,
+              "C3 keeps the object center at least its smallest resting "
+              "depth from the palm, less this (m); negative: no such "
+              "constraint (PalmDepthConstraint)");
 DEFINE_string(lcs_cube_palm, "mesh",
               "LCS cube/palm contact pairs: mesh (the cube's collision mesh "
               "against each palm geometry; the palm group resolves the "
@@ -451,6 +494,11 @@ DEFINE_string(lcs_cube_palm, "mesh",
 DEFINE_bool(lcs_cube_edge_spheres, true,
             "LCS cube/palm contact spheres on the twelve edge midpoints as "
             "well as the eight corners");
+DEFINE_string(task, "",
+              "Object/scene task folder (wuji_task.h), e.g. jack/palm_up: its "
+              "parameters, object, start and scene replace the other settings");
+DEFINE_int32(goal_seed, -1,
+             "--task: seed of the task's random final goal (negative: random)");
 DEFINE_string(osqp_settings_file, "",
               "OSQP settings for C3 (empty: the controller params file's)");
 DEFINE_bool(controller_reposition, false,
@@ -458,11 +506,17 @@ DEFINE_bool(controller_reposition, false,
             "publish them for the joint OSC (wuji_osc_controller "
             "--controller_reposition), instead of the OSC's flatten-then-move");
 DEFINE_double(reposition_speed, 1., "Reposition path speed (rad/s, fastest joint)");
+DEFINE_double(palm_skirt_inset, -2,
+              "Override the task's palm_skirt_inset (m; negative: off); -2: keep the task's");
+DEFINE_double(palm_skirt_angle_deg, -1,
+              "Override the task's palm_skirt_angle_deg; negative: keep the task's");
 DEFINE_double(reposition_clearance, 0,
               "Reposition path: minimum hand-cube/finger signed distance (m)");
 DEFINE_double(reposition_tolerance, .05,
               "Reposition ready at once: largest joint error at the target (rad); "
               "otherwise ready once the hand rests after the path");
+DEFINE_double(reposition_budget, 10,
+              "Reposition: seconds of path planning before the request is rejected");
 DEFINE_double(reposition_timeout, 4,
               "Reposition: seconds after the path ends before it is ready even "
               "if the hand is still moving (never an abort)");
@@ -536,14 +590,30 @@ int DoMain(int argc, char** argv) {
   settings.lcs_cube_edge_spheres = FLAGS_lcs_cube_edge_spheres;
   settings.lcs_cube_palm = FLAGS_lcs_cube_palm;
   settings.cube_max_dx = FLAGS_cube_max_dx;
+  settings.palm_max_penetration = FLAGS_palm_max_penetration;
   if (!FLAGS_osqp_settings_file.empty())
     settings.controller.osqp_settings_file = FLAGS_osqp_settings_file;
   if (!FLAGS_grasp.empty()) {
     UseGrasp(FLAGS_grasp, &settings);
+    // The table scene's own C3 options (unless --c3_options_file).
+    if (settings.table && FLAGS_c3_options_file.empty())
+      settings.controller.sampling_c3_options =
+          Load<SamplingC3Options>("examples/wuji/parameters/table_c3plus_options.yaml");
     // The task: the same cube center, turned to the goal orientation.
     settings.controller.goal_params.fixed_target_positions.at(0) =
         settings.initial_cube.tail<3>();
   }
+  if (!FLAGS_task.empty()) {
+    UseTask(FLAGS_task, &settings);
+    if (!FLAGS_c3_options_file.empty())
+      settings.controller.sampling_c3_options =
+          Load<SamplingC3Options>(FLAGS_c3_options_file);
+    if (!FLAGS_osqp_settings_file.empty())
+      settings.controller.osqp_settings_file = FLAGS_osqp_settings_file;
+    SetTaskFinalGoal(&settings, FLAGS_goal_seed);
+  }
+  if (FLAGS_palm_skirt_inset > -1.5) settings.palm_skirt_inset = FLAGS_palm_skirt_inset;
+  if (FLAGS_palm_skirt_angle_deg >= 0) settings.palm_skirt_angle_deg = FLAGS_palm_skirt_angle_deg;
   if (FLAGS_steps > 0) return Synthetic(settings);
   Plant hand_plant(0), object_plant(0);
   AddHand(&hand_plant, nullptr, settings.hand);
@@ -580,6 +650,7 @@ int DoMain(int argc, char** argv) {
     reposition.tolerance = FLAGS_reposition_tolerance;
     reposition.settled_velocity = settings.osc.settled_joint_velocity;
     reposition.stall_timeout = FLAGS_reposition_timeout;
+    reposition.budget = FLAGS_reposition_budget;
     controller->EnableReposition(reposition);
   }
   auto* noise = builder.AddSystem<systems::ObjectPoseNoise>(
@@ -641,14 +712,17 @@ int DoMain(int argc, char** argv) {
            std::pair<std::string, const drake::systems::OutputPort<double>*>>{
            {settings.channels.c3_actual_state_channel,
             &controller->get_output_port_actual()},
-           {settings.channels.c3_target_state_channel,
-            &controller->get_output_port_target()},
            {settings.channels.c3_final_target_state_channel,
             &controller->get_output_port_final()}}) {
     auto* pub = builder.AddSystem(
         LcmPublisherSystem::Make<lcmt_c3_state>(channel, &lcm, forced));
     builder.Connect(*port, pub->get_input_port());
   }
+  // The C3 target only when C3 has run (a new update stamp), at C3's rate,
+  // not re-sent on every 1 kHz hand state.
+  auto* target_pub = builder.AddSystem<NewC3StatePublisher>(
+      settings.channels.c3_target_state_channel, &lcm);
+  builder.Connect(controller->get_output_port_target(), target_pub->get_input_port(0));
   std::shared_ptr<drake::systems::Diagram<double>> diagram = builder.Build();
   systems::LcmDrivenLoop<lcmt_robot_output> loop(
       &lcm, diagram, hand_receiver, settings.channels.wuji_state_channel, true);

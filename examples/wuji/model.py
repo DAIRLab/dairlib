@@ -14,23 +14,98 @@ from pydrake.all import (
     RollPitchYaw, Sphere,
 )
 
-from parameters import ROOT, hand_configuration, load_parameters
+from parameters import ROOT, hand_configuration, load_parameters, task_params
 FINGERS = ("thumb", "index_finger", "middle_finger", "ring_finger", "pinky")
 TIP_RADIUS = 0.008
 CUBE_SIZE = 0.04
+CUBE_FILLET_RADIUS = 0.005
+# Jack and rod geometry (urdf/jack/make_jack.py, urdf/rod/make_rod.py; as
+# kJack*/kRod* in wuji_utils.h): jack capsule radius and arm half length
+# (center to capsule-end sphere center; arms along body x, y, z); rod half
+# extents (long axis body x) and fillet radius.
+JACK_RADIUS, JACK_HALF_LENGTH = 0.00625, 0.015625
+ROD_HALF, ROD_FILLET_RADIUS = np.array([0.075, 0.01, 0.01]), 0.003
+
+
+def object_signed_distance(kind, points):
+    """Signed distance (m) of object-frame points (N x 3) to the object's
+    surface (negative inside), as ObjectSignedDistance in wuji_utils.cc."""
+    p = np.atleast_2d(np.asarray(points, dtype=float))
+    if kind in ("cube", "rod"):
+        half, fillet = ((np.full(3, CUBE_SIZE/2), CUBE_FILLET_RADIUS) if kind == "cube"
+                        else (ROD_HALF, ROD_FILLET_RADIUS))
+        d = np.abs(p) - (half - fillet)
+        return np.linalg.norm(np.maximum(d, 0), axis=1) + np.minimum(np.max(d, axis=1), 0) - fillet
+    if kind != "jack":
+        raise ValueError(f"Unknown object {kind}")
+    distances = []
+    for axis in range(3):
+        closest = np.zeros_like(p)
+        closest[:, axis] = np.clip(p[:, axis], -JACK_HALF_LENGTH, JACK_HALF_LENGTH)
+        distances.append(np.linalg.norm(p - closest, axis=1) - JACK_RADIUS)
+    return np.min(distances, axis=0)
+
+
+def support_depth(kind, rotation):
+    """How far the object's lowest point lies below its center (m) at this
+    body-to-world rotation: the center height above a flat support it rests on."""
+    up = np.asarray(rotation, dtype=float)[2, :]  # world z in body coordinates
+    if kind == "cube":
+        return (CUBE_SIZE/2 - CUBE_FILLET_RADIUS) * np.abs(up).sum() + CUBE_FILLET_RADIUS
+    if kind == "rod":
+        return (ROD_HALF - ROD_FILLET_RADIUS) @ np.abs(up) + ROD_FILLET_RADIUS
+    if kind == "jack":
+        return JACK_HALF_LENGTH * np.abs(up).max() + JACK_RADIUS
+    raise ValueError(f"Unknown object {kind}")
+
+
+def object_description(kind):
+    """The object's geometry for prompts and the joint-model details."""
+    if kind == "cube":
+        return {"object": "cube", "cube_size_m": CUBE_SIZE, "fillet_radius_m": CUBE_FILLET_RADIUS}
+    if kind == "jack":
+        return {"object": "jack: three orthogonal capsules through its model origin along its body x, y and z "
+                          "axes", "capsule_radius_m": JACK_RADIUS,
+                "capsule_end_center_distance_m": JACK_HALF_LENGTH,
+                "arm_reach_from_center_m": JACK_HALF_LENGTH + JACK_RADIUS}
+    if kind == "rod":
+        return {"object": "rod: rectangular prism with filleted edges, long axis = body x",
+                "size_m": (2*ROD_HALF).tolist(), "fillet_radius_m": ROD_FILLET_RADIUS}
+    raise ValueError(f"Unknown object {kind}")
 
 
 def load_config(hand="right"):
     return hand_configuration(hand)
 
 
-def add_hand(plant, hand="right", scene_graph=None, model_path=None):
+def table_world_pose(hand="right", grasp=""):
+    """The palm-down table scene: a palm_down task folder's hand pose
+    (task_params.yaml, after parameters.use_task), or grasp "table<suffix>" (as
+    the controllers' --grasp): the hand's world pose from
+    calibration/<hand>_table_grasp<suffix>.json (applied before the mount, as
+    AddHand); else None (the palm-up scene)."""
+    task = task_params()
+    if task["scene"] == "palm_down":
+        return RigidTransform(RollPitchYaw(task["hand_rpy"]), task["hand_xyz"])
+    if not grasp or not grasp.startswith("table"):
+        return None
+    import json
+    data = json.loads((ROOT / "calibration" / f"{hand}_table_grasp{grasp[5:]}.json").read_text())
+    return RigidTransform(RollPitchYaw(data["hand_rpy"]), data["hand_xyz"])
+
+
+def add_hand(plant, hand="right", scene_graph=None, model_path=None, world_pose=None):
+    """world_pose: an extra RigidTransform applied before the mount (the
+    table scene: the palm-up hand frame placed palm down above a table)."""
     parser = Parser(plant, scene_graph) if scene_graph is not None else Parser(plant)
     model_path = Path(model_path) if model_path else ROOT / "urdf/wuji/urdf" / f"{hand}.urdf"
     index = parser.AddModels(str(model_path))[0]
     prefix = hand[0]
     rotation = RollPitchYaw(load_config(hand)["mount_rpy"])
-    plant.WeldFrames(plant.world_frame(), plant.GetFrameByName(f"{prefix}_mount"), RigidTransform(rotation, [0, 0, 0]))
+    mount = RigidTransform(rotation, [0, 0, 0])
+    if world_pose is not None:
+        mount = world_pose.multiply(mount)
+    plant.WeldFrames(plant.world_frame(), plant.GetFrameByName(f"{prefix}_mount"), mount)
     tree = ET.parse(model_path)
     efforts = {joint.get("name"): float(joint.find("limit").get("effort"))
                for joint in tree.getroot().findall("joint") if joint.find("limit") is not None}
@@ -52,13 +127,18 @@ def add_hand(plant, hand="right", scene_graph=None, model_path=None):
 
 
 class HandModel:
-    def __init__(self, hand="right", with_cube=False, hand_model_path=None, cube_model_path=None):
+    def __init__(self, hand="right", with_cube=False, hand_model_path=None, cube_model_path=None,
+                 world_pose=None):
+        """world_pose: the table scene's hand pose (table_world_pose), else palm up."""
         self.hand = hand
+        self.world_pose = world_pose
+        self.object_kind = task_params()["object"]
         self.config = load_config(hand)
         self.non_tip_clearance = load_parameters("osc_params_file")["non_tip_clearance"]
         builder = DiagramBuilder()
         self.plant, self.scene_graph = AddMultibodyPlantSceneGraph(builder, 0.0)
-        self.hand_index = add_hand(self.plant, hand, self.scene_graph, model_path=hand_model_path)
+        self.hand_index = add_hand(self.plant, hand, self.scene_graph, model_path=hand_model_path,
+                                   world_pose=world_pose)
         self.cube_index = None
         if with_cube:
             cube_path = cube_model_path or ROOT.parents[1]/load_parameters("sim_params_file")["object_models"][0]
@@ -102,8 +182,10 @@ class HandModel:
         if with_cube:
             body = self.plant.GetBodyByName("cube", self.cube_index)
             self.cube_body = body
-            self.cube_geometry = self.plant.GetCollisionGeometriesForBody(body)[0]
-            self.set_cube([1, 0, 0, 0, *self.config["cube_position"]])
+            # One geometry for the cube and rod, the jack's three capsules.
+            self.cube_geometries = self.plant.GetCollisionGeometriesForBody(body)
+            self.cube_geometry = self.cube_geometries[0]
+            self.set_cube(self.config["initial_cube_pose"])
         self.set_state(self.config["initial_q"])
 
     def set_state(self, q, v=None):
@@ -130,7 +212,9 @@ class HandModel:
             return []
         query = self.scene_graph.get_query_output_port().Eval(
             self.scene_graph.GetMyContextFromRoot(self.context))
-        return [(query.ComputeSignedDistancePairClosestPoints(geom, self.cube_geometry), body)
+        # Per hand link, its closest object geometry.
+        return [(min((query.ComputeSignedDistancePairClosestPoints(geom, g) for g in self.cube_geometries),
+                     key=lambda pair: pair.distance), body)
                 for geom, body in self.hand_geometries]
 
     def self_collision_free(self):
@@ -199,8 +283,7 @@ class HandModel:
             if self.cube_index is not None:
                 cube_pose = self.plant.EvalBodyPoseInWorld(self.pc, self.cube_body)
                 local = (cube_pose.rotation().matrix().T @ (xyz-cube_pose.translation()).T).T
-                delta = np.abs(local)-CUBE_SIZE/2
-                distance = np.linalg.norm(np.maximum(delta, 0), axis=1) + np.minimum(np.max(delta, axis=1), 0)
+                distance = object_signed_distance(self.object_kind, local)
                 if np.min(distance) < TIP_RADIUS-.0002:
                     raise ValueError("Simultaneous fingertip approach intersects the cube")
             for i in range(5):

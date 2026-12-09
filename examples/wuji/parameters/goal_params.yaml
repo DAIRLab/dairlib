@@ -6,7 +6,7 @@ position_success_threshold: 0.005
 orientation_success_threshold: 0.1
 only_use_xy_position: false
 
-resting_object_heights: [0.0459929492724]
+resting_object_heights: [0.0509929492724]
 ee_target_z_offset_above_object: 0.04
 
 lookahead_step_size: 0.01
@@ -14,7 +14,7 @@ lookahead_angle: 0.261799
 angle_hysteresis: 0.1
 angle_err_to_vel_factor: 0
 
-fixed_target_positions: [[0.002227525811225685, 0.05857714002927988, 0.045992949272362716]]
+fixed_target_positions: [[0.002227525811225685, 0.05857714002927988, 0.050992949272362716]]
 fixed_target_orientations: [[0, 0, 0, 1]]
 
 random_goal_x_limits: [0.00022752581122568484, 0.004227525811225685]

@@ -6,7 +6,7 @@ import numpy as np
 from query_wuji import (ROOT, HandModel, JOINT_OUTPUT_LINES, WujiJointQueryMixin,
                        configure_parser as configure_wuji_parser,
                        decode_joint_response, grasp_fallback_goals, joint_vector,
-                       parse_joint_proposal, self_penetration, validate_joint_path)
+                       parse_joint_proposal, self_penetration, validate_joint_path, table_scene)
 import query_LLM_pd as pd
 from parameters import load_parameters
 
@@ -123,7 +123,7 @@ class WujiPDQueryController(WujiJointQueryMixin, pd.LLMPDQueryController):
     reasoning_trace_filename = "test/results/query_LLM_pd_reasoning_trace.txt"
 
     def __init__(self, args):
-        self.hand_model = HandModel(args.hand, with_cube=True)
+        self.hand_model = HandModel(args.hand, with_cube=True, world_pose=table_scene(args))
         super().__init__(args)
         self.configure_joint_query()
         self.response_format = JOINT_SPLINE_FORMAT if self.spline else JOINT_TRAJECTORY_FORMAT

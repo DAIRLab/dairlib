@@ -32,13 +32,13 @@ from pydrake.all import (AddMultibodyPlantSceneGraph, DiagramBuilder, Meshcat, M
                          Rgba, Role, Sphere)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from model import add_hand, load_config  # noqa: E402
+from model import CUBE_SIZE, add_hand, load_config  # noqa: E402
 from parameters import ROOT, load_parameters  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 FINGERS = ("thumb", "index", "middle", "ring", "pinky")
 LINKS = ("proximal", "proximal_abd", "middle", "distal")
-HALF = .02
+HALF = CUBE_SIZE / 2
 LIMIT_WARN = .1
 
 

@@ -326,7 +326,7 @@ class LLMQueryController:
         self.context_limit_tokens = getattr(args, "context_limit_tokens", 260000)
         self.service_tier = getattr(args, "service_tier", "standard")
         print(f"[Config] Context limit: {self.context_limit_tokens:,} tokens "
-              f"(not applied to Anthropic models) | Service tier: {self.service_tier}")
+              f"(not applied to Anthropic models or CLI backends) | Service tier: {self.service_tier}")
 
         # 6. LLM Provider & Model Setup
         self.provider = getattr(args, "provider", "openai").lower()
@@ -493,9 +493,12 @@ class LLMQueryController:
                 f"({remaining} remaining, including this proposal).")
 
     def context_reset_due(self):
-        """Token-based context reset. Anthropic models keep their context: the
-        per-token cost does not grow as the window fills."""
+        """Token-based context reset. Anthropic models and the CLI backends
+        (codex / claude CLI, any provider) keep their context: the CLI manages
+        its own conversation window."""
         if getattr(self, "provider", None) == "anthropic":
+            return False
+        if getattr(self, "llm_backend", None) == "cli":
             return False
         return (self.context_token_count >= self.context_limit_tokens
                 or self.active_context_tokens >= self.context_limit_tokens)
@@ -670,11 +673,15 @@ class LLMQueryController:
                 self.completed_repositions += 1
                 print(f"[LCM] Reposition {self.completed_repositions} complete"
                       + (f" (limit {self.max_repositions})" if self.max_repositions else ""))
-            timed_out = not msg.is_c3_mode and msg.mode_switch_reason == 6
+            # 6: the reposition timed out; 7: a C3 stage ended because its solve
+            # failed (the hand froze). Both need a new proposal.
+            timed_out = not msg.is_c3_mode and msg.mode_switch_reason in (6, 7)
             new_timeout = timed_out and not getattr(self, "_reposition_timeout_active", False)
             self._reposition_timeout_active = timed_out
             if new_timeout:
-                print("[LCM] Reposition timed out; requesting a new LLM proposal.")
+                print("[LCM] " + ("Reposition timed out" if msg.mode_switch_reason == 6
+                                  else "C3 solve failed; the hand froze")
+                      + "; requesting a new LLM proposal.")
                 self.handled_repositioning = False
                 stop_broadcaster = True
             is_c3 = msg.is_c3_mode

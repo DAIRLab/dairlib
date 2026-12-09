@@ -56,7 +56,11 @@ enum ModeSwitchReason {
   kToReposCost,
   kToReposUnproductive,
   kToC3Xbox,
-  kRepositionTimeout
+  kRepositionTimeout,
+  // The C3 stage ended because its solve failed (a QP fell back, the plan was
+  // not finite, or the measured joints left their limits): the hand freezes
+  // and the query is asked for a new proposal.
+  kC3SolveFailure
 };
 
 enum PursuedTargetSource { kNoTarget, kPrevious, kNewSample, kFromBuffer };
@@ -205,6 +209,15 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
   // (GetClosestPairsOnePerBodyPair); exclusive with the groups above.
   void set_one_contact_per_body_pair_groups(std::vector<int> groups) {
     one_contact_per_body_pair_groups_ = std::move(groups);
+  }
+  // Contact-pair groups resolved by SpreadContactPairsOnePerObjectGeometry
+  // (contact_pair_selection.h) with this touch distance (m): one contact per
+  // object geometry, and, when more geometries touch than the group's count,
+  // the touching ones spread as far apart as possible. Exclusive with the
+  // groups above.
+  void set_spread_contact_groups(std::vector<int> groups, double touch_distance) {
+    spread_contact_groups_ = std::move(groups);
+    spread_touch_distance_ = touch_distance;
   }
   // For those groups: count body `from` as body `to` when choosing at most one
   // contact per body pair (contact resolution only; the LCS keeps both
@@ -380,6 +393,8 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
       const bool& print_current_pos_and_rot_cost) const;
 
   void ResetProgressMetrics() const;
+  // Ends the running C3 stage after a failed solve (kC3SolveFailure).
+  void EndC3StageOnFailure(const std::string& why) const;
 
   void IncludeEEOrientationTargetIfEnabled(
       LcmTrajectory* lcm_trajectory, const Eigen::Vector3d& ee_position,
@@ -475,6 +490,8 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
   std::optional<TiltFootprint> tilt_footprint_;
   mutable bool reposition_requested_ = false;
   std::vector<int> one_contact_per_body_pair_groups_;
+  std::vector<int> spread_contact_groups_;
+  double spread_touch_distance_ = 0;
   std::map<drake::multibody::BodyIndex, drake::multibody::BodyIndex>
       contact_resolution_body_alias_;
   bool workspace_checks_enabled_{true};
@@ -554,6 +571,12 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
 
   mutable bool is_doing_c3_ = false;
   mutable bool prev_is_doing_c3_ = false;
+  // Joint space: the measured joints were more than 1 mrad outside their
+  // limits this update (the state C3 plans from is clamped back to them).
+  mutable bool joint_limit_violation_ = false;
+  // Set when a C3 stage ended on a failed solve (EndC3StageOnFailure); the
+  // debug output reports kC3SolveFailure until a new sample is accepted.
+  mutable bool c3_failure_pending_ = false;
   mutable bool finished_reposition_flag_ = false;
   mutable bool crossed_cost_switching_threshold_ = false;
   mutable bool llm_sample_is_valid_ = false;

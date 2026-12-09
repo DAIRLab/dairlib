@@ -25,6 +25,29 @@ Settings YawGraspSettings(const std::string& side) {
 }
 void UseGrasp(const std::string& grasp, Settings* settings) {
   if (grasp == "designed") return;
+  if (grasp.rfind("table", 0) == 0) {
+    // "table<suffix>": the palm-down table scene,
+    // calibration/<hand>_table_grasp<suffix>.json (e.g. table_yaw45, fitted
+    // to the cube turned by 45 deg; the sim turns it with --cube_yaw_degrees).
+    const auto table = Load<TableGrasp>("examples/wuji/calibration/" + settings->hand +
+                                        "_table_grasp" + grasp.substr(5) + ".json");
+    DRAKE_THROW_UNLESS(table.joint_positions.size() == 20 &&
+                       table.joint_positions.allFinite() &&
+                       table.cube_center.allFinite() && table.hand_xyz.allFinite() &&
+                       table.hand_rpy.allFinite());
+    settings->initial_q = table.joint_positions;
+    settings->initial_cube << 1, 0, 0, 0, table.cube_center;
+    settings->table = true;
+    settings->lcs_palm = "table";
+    settings->lcs_cube_palm = "spheres";
+    settings->lcs_cube_edge_spheres = false;  // Table contacts: the 8 corner spheres.
+    // The table example's own progress params (parameters/table_*).
+    settings->controller.progress_params = Load<SamplingC3ProgressParams>(
+        "examples/wuji/parameters/table_progress_params_c3plus.yaml");
+    SetHandWorldPose(drake::math::RigidTransformd(
+        drake::math::RollPitchYawd(table.hand_rpy), table.hand_xyz));
+    return;
+  }
   // "shelf<suffix>": calibration/<hand>_shelf_grasp<suffix>.json, e.g.
   // shelf_yaw<deg> (fitted to the cube turned by <deg>; the sim turns the
   // cube with --cube_yaw_degrees) or shelf_<tag>_yaw<deg> (fit_shelf_grasp.py
@@ -41,14 +64,16 @@ void UseGrasp(const std::string& grasp, Settings* settings) {
 }
 Settings RollGraspSettings(const std::string& side) {
   auto settings = YawGraspSettings(side);
-  const std::string cube_file = "examples/wuji/urdf/cube/cube_roll_4cm.sdf";
+  const std::string cube_file = "examples/wuji/urdf/cube/cube_roll_5cm.sdf";
   settings.sim.object_models = {cube_file};
   settings.controller.object_models = {cube_file};
-  settings.initial_cube[6] = settings.geometry.palm_top + .02;
+  settings.initial_cube[6] = settings.geometry.palm_top + kCubeSize / 2;
   const std::string grasp_file =
       "examples/wuji/calibration/" + side + "_roll_grasp.json";
   if (std::ifstream(grasp_file).good()) {
-    settings.initial_q = Load<ReducedGrasp>(grasp_file).joint_positions;
+    const auto grasp = Load<ShelfGrasp>(grasp_file);
+    settings.initial_q = grasp.joint_positions;
+    settings.initial_cube.tail<3>() = grasp.cube_center;
   } else {
     settings.initial_q =
         Load<ReducedGrasp>("examples/wuji/calibration/right_roll_grasp.json")

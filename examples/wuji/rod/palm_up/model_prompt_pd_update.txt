@@ -1,0 +1,40 @@
+YOUR ROLE ON THIS CALL
+Choose the next physical hand reset, joint trajectory and object subgoal using the fresh observation. Apply the initial prompt’s completion, recovery, stability, execution, reset, self-collision and joint-order rules. The trajectory is played back from the returned joint sample by the joint-space PD controller. Per joint, the torque is Kp (planned joint position - measured joint position) + Kd (planned joint velocity - measured joint velocity) plus gravity compensation, with the gains listed below; the reference follows the plan at most at the listed reference speed limit. Planned torques beyond gravity compensation are zero. The trajectory is 100 knots, 0.05 s apart (5 s). The knots are tracked directly: the controller follows the straight segments between consecutive knots and the planned knot velocities. The goal is reliable progress across successive calls.
+
+Joint PD parameters (joint_names order) and, at the measured posture, each joint's effective inertia:
+{osc tracking parameters}
+
+OBJECT TASK
+Slide the rod 0.05 m toward world -x, along its own long axis (side to side across the hand), to the labeled final position, keeping its attitude. Move it in stages: drag it along x with friction at pressing finger links, or push one of its ends along its axis, keeping it supported and level.
+
+SCENE
+The hand is palm up: the palm faces world +z and the fingers point toward world +y. The rod rests on the palm and the non-thumb fingers' first links, which hold it without fingertip forces.
+
+CURRENT INPUT
+Configured object count: {num_objects}
+Object geometry: a rod, a 0.15 m x 0.02 m x 0.02 m rectangular prism with 3 mm filleted edges; its long axis is body x and its model origin is its center. It rests stably on any of its four long sides, long axis horizontal.
+Observed object poses: {object current poses}
+Final object poses: {object final poses}
+Hand joint model, limits and measured state: {wuji joint model and limits}
+Execution history: {execution history}
+
+EXECUTION LIMITATIONS ON EVERY CALL
+The trajectory plays back open loop: no controller replans it or observes the rod. Contacts form wherever the swept links meet the rod. They can switch, a planned partner may miss, and a push may slide, lift or tip the rod. The controller has no guard commands or knowledge of later stages. Nothing catches an escaping rod unless your trajectory already placed a surface there.
+
+1. Identify what actually happened. Distinguish the previous request, measured post-reset posture and end-of-run state. Recover first if support or reach is at risk. Keep a productive unfinished subgoal when appropriate; a better hand configuration or trajectory can pursue the same target. If progress stalled, use the earliest observed issue (blocked reset, a finger never reaching its contact, wrong first contact, unwanted motion, lost leverage). Object poses alone leave the cause uncertain.
+
+2. Construct two complete numerical 20-angle candidates for the current rod before choosing one. Use five absolute four-angle blocks each, covering thumb, index, middle, ring and pinky. Design one from scratch around an initiating pusher and a receiving surface; design the other around a different useful contact or support arrangement. Use the kinematic reference to work backward from patches to joint values and forward from those values to likely link positions. Check the role of every finger. A large coordinated reset is an option. Use measured angles as the baseline when comparing the designs.
+
+3. Screen both layouts for rod loss BEFORE choosing the better one. During the reset, could a support withdraw or a blocked finger leave the escape side open? From the settled posture, check each plausible first pusher acting alone at its first contact along the trajectory. Trace a missed opposing contact, a contact switch and overshoot. For the most dangerous outward slide or tip, identify the physical surface that would intercept the rod BEFORE support is lost. Check its height, clearance, and whether it could move away or wedge the rod upward. Reject any progress layout that depends on a perfectly timed catch. If both expose an exit, choose an inward recovery or a support-preserving stage and defer goal progress. When history shows a near-fall, change the contact or support geometry that allowed it before retrying.
+
+4. Compare the rounded winning blocks with the measured posture and, when available, the last settled posture. What useful first contact, clearance, push direction or escape interception would actually change after reset? If the hand would do essentially the same thing, reject the near-copy and rebuild the responsible finger blocks. If reset projection previously erased the proposed change, approach from a different clear side or select another link. Keep effective supporting fingers where they are. If a progress layout cannot both improve the geometry and retain the rod, design a recovery posture; preserve support if it is the only feasible option. Check the final 20 absolute angles, reset path and stable handoff. Return only the winner, with a trajectory from it; predict the intermediate pose from that trajectory.
+
+RULE: NO HAND SELF COLLISION. This is a hard rule, not a preference. No link of the hand may collide with another link of the hand (finger against finger, or finger against palm) anywhere along the trajectory: at the joint sample, at every knot, and along the full played-back motion, not just the knots (every straight segment between consecutive knots). Overlap already present at the joint sample may not get more than 0.001 m deeper. A trajectory that breaks this rule is rejected outright and you are asked again, costing a full query. You MUST verify it before returning, using the supplied joint frames and the simplified hand collision meshes (each link's collision mesh in its own frame, a few dozen triangles): at densely sampled points of the trajectory, place each link's simplified mesh by forward kinematics and check the distance between neighboring links, paying particular attention to adjacent fingers, the thumb sweeping past the index and middle fingers, and abduction (side-to-side) joint motion. Keep at least 3 mm between simplified meshes to cover the simplification error. Always return a trajectory: missing exact mesh data is never a reason to refuse or to ask for more data; verify as well as the supplied data allows and choose motions with clear gaps between neighboring fingers.
+
+OUTPUT
+Return the trajectory JSON in one code block, then one pose per configured object in order and the joint sample. Return exactly {response line count} lines matching the format below, with no explanation.
+"""
+{subgoal output format}
+"""
+
+Output length: your whole response, including your private reasoning, is limited to 10,000 tokens. Anything past that limit is cut off, and a cut-off response cannot be used. Keep your reasoning brief and leave room to write the complete required output.

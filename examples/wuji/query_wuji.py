@@ -10,9 +10,10 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "systems" / "llm"))
 import query_LLM as base
-from model import ROOT, CUBE_SIZE, HandModel
-from parameters import load_parameters
-from hand_context import hand_sdf_context
+from model import (ROOT, CUBE_SIZE, HandModel, object_description, support_depth,
+                   table_world_pose)
+from parameters import current_task, load_parameters, task_params, use_task
+from hand_context import hand_sdf_context, object_files_context
 
 # The trifinger_LLM output contract with a joint sample in place of the
 # fingertip sample locations: one sample line, then each object's goal lines.
@@ -90,7 +91,9 @@ def parse_joint_proposal(text, hand_model, actual_msg=None, reposition=True,
         raise ValueError(JOINT_SAMPLE_FORMAT) from error
     state = (np.asarray(request_state, dtype=float) if request_state is not None
              else np.asarray(actual_msg.state, dtype=float) if actual_msg is not None else None)
-    if reposition and state is not None:
+    if reposition and state is not None and current_task():
+        validate_task_subgoal(parsed, state)
+    elif reposition and state is not None:
         validate_supported_subgoal(parsed, state)
     else:
         validate_stable_subgoal(parsed, hand_model.config)
@@ -104,7 +107,7 @@ def parse_joint_proposal(text, hand_model, actual_msg=None, reposition=True,
         worst = min(((pair.distance, body.name()) for pair, body in hand_model.non_tip_distances()),
                     default=(1., ""))
         if state is not None and worst[0] < -MAX_SAMPLE_PENETRATION:
-            raise ValueError(f"Joint sample penetrates the cube by {-1e3*worst[0]:.1f} mm at "
+            raise ValueError(f"Joint sample penetrates the {hand_model.object_kind} by {-1e3*worst[0]:.1f} mm at "
                              f"{worst[1]}; at most {1e3*MAX_SAMPLE_PENETRATION:g} mm is projected out")
     else:
         hand_model.set_state(q)
@@ -142,7 +145,7 @@ def parse_reduced_subgoal(text, hand_model, actual_msg, max_yaw_degrees):
 def validate_supported_subgoal(parsed, state):
     """The cube stays supported as measured (half on the palm, half on the
     fingers' first links): zero roll and pitch, center within 5 mm of the
-    measured height and 2 cm of the measured center in x and y."""
+    measured height. The center may move any distance in x and y."""
     if len(parsed["objects_pos"]) != 1 or len(parsed["objects_quat"]) != 1:
         raise ValueError("Wuji requires exactly one cube subgoal")
     q = np.asarray(parsed["objects_quat"][0], dtype=float)
@@ -157,9 +160,61 @@ def validate_supported_subgoal(parsed, state):
     current = np.asarray(state[24:27], dtype=float)
     if abs(xyz[2]-current[2]) > .005:
         raise ValueError(f"Cube subgoal center height must be within 0.005 m of the measured {current[2]:.4f} m")
-    if np.linalg.norm(xyz[:2]-current[:2]) > .02:
-        raise ValueError("Cube subgoal center must be within 0.02 m of the measured center in x and y "
-                         f"({current[0]:.4f}, {current[1]:.4f})")
+    parsed["objects_quat"][0] = q.tolist()
+
+
+def quaternion_matrix(q):
+    w, x, y, z = np.asarray(q, dtype=float) / np.linalg.norm(q)
+    return np.array([[1-2*(y*y+z*z), 2*(x*y-w*z), 2*(x*z+w*y)],
+                     [2*(x*y+w*z), 1-2*(x*x+z*z), 2*(y*z-w*x)],
+                     [2*(x*z-w*y), 2*(y*z+w*x), 1-2*(x*x+y*y)]])
+
+
+def resting_tilt(kind, rotation):
+    """How far (rad) the object is tilted from its nearest stable resting
+    attitude: cube, a face down (a body axis vertical); jack, three capsule
+    ends down (world z along a body (+-1, +-1, +-1)/sqrt(3)); rod, a long side
+    down (world z along its body y or z axis: long axis horizontal, flat)."""
+    up = np.asarray(rotation)[2, :]  # world z in body coordinates
+    if kind == "cube":
+        return np.arccos(np.clip(np.max(np.abs(up)), -1, 1))
+    if kind == "jack":
+        return np.arccos(np.clip(np.sum(np.abs(up))/np.sqrt(3), -1, 1))
+    if kind == "rod":
+        return np.arccos(np.clip(max(abs(up[1]), abs(up[2])), -1, 1))
+    raise ValueError(f"Unknown object {kind}")
+
+
+def validate_task_subgoal(parsed, state):
+    """A task folder's stable milestone (task_params.yaml): the object resting
+    as measured, on the same support. Its attitude within
+    subgoal_tilt_tolerance_degrees of a stable resting attitude (resting_tilt),
+    and its center height within subgoal_height_tolerance of the support level
+    (the measured height less the measured support_depth) plus the
+    subgoal's own support_depth. The center may move any distance in x and y."""
+    params = task_params()
+    kind = params["object"]
+    if len(parsed["objects_pos"]) != 1 or len(parsed["objects_quat"]) != 1:
+        raise ValueError(f"Wuji requires exactly one {kind} subgoal")
+    q = np.asarray(parsed["objects_quat"][0], dtype=float)
+    xyz = np.asarray(parsed["objects_pos"][0], dtype=float)
+    if q.shape != (4,) or xyz.shape != (3,) or not np.isfinite(np.r_[q, xyz]).all():
+        raise ValueError(f"The {kind} subgoal must contain a finite WXYZ quaternion and XYZ center")
+    if abs(np.linalg.norm(q)-1) > .02:
+        raise ValueError(f"The {kind} subgoal quaternion must be normalized")
+    q = q / np.linalg.norm(q)
+    tolerance = np.deg2rad(params["subgoal_tilt_tolerance_degrees"])
+    tilt = resting_tilt(kind, quaternion_matrix(q))
+    if tilt > tolerance + 1e-6:
+        raise ValueError(f"The {kind} subgoal is tilted {np.degrees(tilt):.1f} deg from a stable resting "
+                         f"attitude; at most {params['subgoal_tilt_tolerance_degrees']:g} deg is allowed")
+    current = np.asarray(state[24:27], dtype=float)
+    measured = np.asarray(state[20:24], dtype=float)
+    support = current[2] - support_depth(kind, quaternion_matrix(measured))
+    height = support + support_depth(kind, quaternion_matrix(q))
+    if abs(xyz[2]-height) > params["subgoal_height_tolerance"]:
+        raise ValueError(f"The {kind} subgoal center height must be within {params['subgoal_height_tolerance']:g} m "
+                         f"of its resting height {height:.4f} m at that attitude (support level {support:.4f} m)")
     parsed["objects_quat"][0] = q.tolist()
 
 
@@ -280,13 +335,49 @@ def osc_tracking_details(model, actual):
     }
 
 
+def table_scene(args):
+    """--task (examples/wuji/<object>/<scene>/): read its parameters, and its
+    prompts in place of the default examples/wuji/model_prompt_* ones; the
+    hand world pose of a palm_down task, else None.
+    Otherwise the table scene (--grasp=table...): its hand world pose, and the
+    default prompts swapped for model_prompt_table_* (helpers/make_table_prompts.py).
+    None for the palm-up scenes."""
+    task = getattr(args, "task", "")
+    use_task(task)
+    if task:
+        if args.hand != "right":
+            raise ValueError("Task folders are right-hand only")
+        for field in ("prompt_base_file", "prompt_update_file"):
+            path = Path(getattr(args, field))
+            if path.parent == ROOT and path.name.startswith("model_prompt_"):
+                setattr(args, field, str(ROOT / task / path.name))
+        # The shared controller reads <demo_dir>/parameters (channels, the
+        # object model it describes, C3 options, fallback goal).
+        if Path(args.demo_dir) == ROOT:
+            args.demo_dir = str(ROOT / task)
+        return table_world_pose(args.hand)
+    pose = table_world_pose(args.hand, getattr(args, "grasp", ""))
+    if pose is not None:
+        for field in ("prompt_base_file", "prompt_update_file"):
+            path = Path(getattr(args, field))
+            if path.parent == ROOT and path.name.startswith("model_prompt_") and "table" not in path.name:
+                setattr(args, field, str(ROOT / path.name.replace("model_prompt_", "model_prompt_table_", 1)))
+    return pose
+
+
 def grasp_fallback_goals(hand_model, grasp):
     """Final goal when the controller's final-target channel is silent: the
     start grasp's cube center (calibration/<hand>_<grasp>.json, as the
-    controllers' --grasp), turned 180 degrees in yaw."""
+    controllers' --grasp), turned 180 degrees in yaw. A task folder: its goal
+    params' fixed target (the start pose; the controller draws the real goal)."""
+    if current_task():
+        goal = load_parameters("goal_params_file")
+        return {"positions": [list(goal["fixed_target_positions"][0])],
+                "orientations": [list(goal["fixed_target_orientations"][0])]}
     center = hand_model.config["cube_position"]
     if grasp:
-        name = grasp.replace("shelf", f"{hand_model.hand}_shelf_grasp", 1)
+        name = (grasp.replace("table", f"{hand_model.hand}_table_grasp", 1) if grasp.startswith("table")
+                else grasp.replace("shelf", f"{hand_model.hand}_shelf_grasp", 1))
         center = json.loads((ROOT/"calibration"/f"{name}.json").read_text())["cube_center"]
     return {"positions": [list(center)], "orientations": [[0, 0, 0, 1]]}
 
@@ -363,10 +454,13 @@ class WujiJointQueryMixin:
         self._execution_history = (getattr(self, "_execution_history", []) + [record])[-3:]
 
     def build_system_context(self, include_obj=True):
-        context = super().build_system_context(include_obj=include_obj)
-        if include_obj:
-            context += "\n\n" + self.hand_model_context
-        return context
+        # Geometry as simplified collision meshes: the object's (in place of
+        # its raw OBJ files) and, in the first message, the hand's.
+        if not include_obj:
+            return super().build_system_context(include_obj=False)
+        return (object_files_context(self.object_contexts, getattr(self.hand_model, "object_kind", "cube"),
+                                     getattr(self, "env_contexts", None))
+                + "\n\n" + self.hand_model_context)
 
     def build_prompt(self, template_or_actual, actual_or_final=None, final_parsed=None):
         # The trifinger_LLM template placeholders, with the joint-space output.
@@ -393,6 +487,7 @@ class WujiJointQueryMixin:
             "joint_lower": model.lower.tolist(), "joint_upper": model.upper.tolist(),
             "joint_velocity_limits": np.minimum(model.velocity_limits,
                 load_parameters("osc_params_file")["joint_velocity"]).tolist(),
+            **(object_description(model.object_kind) if current_task() else {"cube_size_m": CUBE_SIZE}),
             "measured_joint_positions": actual.get("joint_positions"),
             "measured_joint_velocities": actual.get("joint_velocities"),
             "cube_angular_velocity_xyz": state[47:50] if len(state) == 53 else None,
@@ -402,6 +497,12 @@ class WujiJointQueryMixin:
             "palm_support_polygon": model.config["palm_support_polygon"],
             "mount_rpy": model.config["mount_rpy"],
         }
+        if model.world_pose is not None:  # The table scene: no palm support.
+            from pydrake.all import RollPitchYaw
+            del details["palm_top"], details["palm_support_polygon"]
+            details.update(table_top_z=0.0,
+                           hand_world_xyz=model.world_pose.translation().tolist(),
+                           hand_world_rpy=RollPitchYaw(model.world_pose.rotation()).vector().tolist())
         if getattr(self, "reduced_model", False):
             details["max_subgoal_yaw_degrees"] = self.reduced_llm["max_subgoal_yaw_degrees"]
         prompt = prompt.replace("{wuji joint model and limits}", json.dumps(details, indent=2))
@@ -441,7 +542,7 @@ class WujiQueryController(WujiJointQueryMixin, base.LLMQueryController):
                 field = f"prompt_{kind}_file"
                 if getattr(args, field) == str(ROOT/f"model_prompt_{kind}.txt"):
                     setattr(args, field, str(ROOT/f"model_prompt_reduced_{kind}.txt"))
-        self.hand_model = HandModel(args.hand, with_cube=True)
+        self.hand_model = HandModel(args.hand, with_cube=True, world_pose=table_scene(args))
         super().__init__(args)
         self.configure_joint_query()
         self.fallback_goals = grasp_fallback_goals(self.hand_model, getattr(args, "grasp", ""))
@@ -464,6 +565,9 @@ class WujiQueryController(WujiJointQueryMixin, base.LLMQueryController):
 
 def configure_parser(parser):
     parser.add_argument("--hand", choices=("left", "right"), default="right")
+    parser.add_argument("--task", default="",
+                        help="Object/scene task folder (examples/wuji/<object>/<scene>, e.g. jack/palm_up; "
+                             "as the controllers' --task): its parameters, object, scene and prompts")
     parser.add_argument("--grasp", default="",
                         help="Start grasp, as the controllers' --grasp (e.g. shelf_user_yaw0): "
                              "the fallback final goal keeps its cube center")

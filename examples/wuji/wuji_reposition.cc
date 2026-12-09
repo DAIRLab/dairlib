@@ -4,6 +4,7 @@
 #include <atomic>
 #include <csignal>
 #include <mutex>
+#include <optional>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -18,7 +19,9 @@
 #include "drake/common/sorted_pair.h"
 #include "drake/geometry/collision_filter_declaration.h"
 #include "drake/geometry/geometry_set.h"
+#include "drake/multibody/inverse_kinematics/distance_constraint.h"
 #include "drake/multibody/inverse_kinematics/inverse_kinematics.h"
+#include "drake/multibody/inverse_kinematics/minimum_distance_lower_bound_constraint.h"
 #include "drake/multibody/parsing/parser.h"
 #include "drake/multibody/plant/multibody_plant.h"
 #include "drake/solvers/ipopt_solver.h"
@@ -34,6 +37,64 @@ constexpr double kMaxSolve = .3;
 // m: numerical tolerance on "no deeper into the cube" (IK and distance
 // queries); the planner and its path check use the same value.
 constexpr double kContactSlack = 1e-4;
+// A constraint that never hands IPOPT a non-finite value or gradient. Drake's
+// distance constraints can return NaN (e.g. jack capsules against the finger
+// meshes); IPOPT then steps to a NaN posture, the next evaluation's
+// SetPositions throws inside the solver, and that aborts the process. A
+// non-finite input or output reads as violated by 1 m with a zero gradient,
+// so the solve fails instead (the planner handles a failed solve).
+class FiniteConstraint final : public drake::solvers::Constraint {
+ public:
+  explicit FiniteConstraint(std::shared_ptr<drake::solvers::Constraint> inner)
+      : Constraint(inner->num_outputs(), inner->num_vars(), inner->lower_bound(),
+                   inner->upper_bound()),
+        inner_(std::move(inner)) {}
+
+ private:
+  double Violated(int i) const {
+    return std::isfinite(lower_bound()[i]) ? lower_bound()[i] - 1 : upper_bound()[i] + 1;
+  }
+  void DoEval(const Eigen::Ref<const Eigen::VectorXd>& x,
+              Eigen::VectorXd* y) const override {
+    y->resize(num_outputs());
+    if (x.allFinite()) inner_->Eval(x, y);
+    for (int i = 0; i < num_outputs(); ++i)
+      if (!x.allFinite() || !std::isfinite((*y)[i])) (*y)[i] = Violated(i);
+  }
+  void DoEval(const Eigen::Ref<const drake::AutoDiffVecXd>& x,
+              drake::AutoDiffVecXd* y) const override {
+    bool finite = true;
+    for (int i = 0; i < x.size(); ++i)
+      finite = finite && std::isfinite(x[i].value()) && x[i].derivatives().allFinite();
+    if (finite) inner_->Eval(x, y);
+    const int n = x.size() ? x[0].derivatives().size() : 0;
+    if (!finite) y->resize(num_outputs());
+    for (int i = 0; i < num_outputs(); ++i) {
+      if (!finite || !std::isfinite((*y)[i].value())) {
+        (*y)[i] = drake::AutoDiffXd(Violated(i), Eigen::VectorXd::Zero(n));
+      } else if (!(*y)[i].derivatives().allFinite()) {
+        (*y)[i].derivatives() = (*y)[i].derivatives().unaryExpr(
+            [](double d) { return std::isfinite(d) ? d : 0.; });
+      }
+    }
+  }
+  void DoEval(const Eigen::Ref<const drake::VectorX<drake::symbolic::Variable>>&,
+              drake::VectorX<drake::symbolic::Expression>*) const override {
+    throw std::logic_error("FiniteConstraint: no symbolic evaluation");
+  }
+  std::shared_ptr<drake::solvers::Constraint> inner_;
+};
+// ik.AddDistanceConstraint(pair, lower, inf), never non-finite.
+void AddFiniteDistanceConstraint(
+    const drake::multibody::MultibodyPlant<double>* plant,
+    drake::multibody::InverseKinematics* ik,
+    const drake::SortedPair<drake::geometry::GeometryId>& pair, double lower) {
+  ik->get_mutable_prog()->AddConstraint(
+      std::make_shared<FiniteConstraint>(std::make_shared<drake::multibody::DistanceConstraint>(
+          plant, pair, ik->get_mutable_context(), lower,
+          std::numeric_limits<double>::infinity())),
+      ik->q());
+}
 std::string Mm(const char* format, double meters) {
   char text[160];
   std::snprintf(text, sizeof(text), format, 1e3 * meters);
@@ -84,6 +145,14 @@ JointRepositionPlanner::JointRepositionPlanner(const Settings& settings) {
   const auto cube = drake::multibody::Parser(plant_)
                         .AddModels(settings.sim.object_models.at(0))
                         .at(0);
+  // The table scene's table: an obstacle for every hand link.
+  std::optional<drake::geometry::GeometryId> table;
+  if (settings.table)
+    table = plant_->RegisterCollisionGeometry(
+        plant_->world_body(),
+        drake::math::RigidTransformd(Vector3d(0, 0, -kTableSize.z() / 2)),
+        drake::geometry::Box(kTableSize), "reposition_table",
+        drake::multibody::CoulombFriction<double>(1, 1));
   plant_->Finalize();
   for (const auto j : plant_->GetJointIndices(hand)) {
     const auto& joint = plant_->get_joint(j);
@@ -126,6 +195,10 @@ JointRepositionPlanner::JointRepositionPlanner(const Settings& settings) {
     }
   scene_graph_->collision_filter_manager().Apply(
       drake::geometry::CollisionFilterDeclaration().ExcludeBetween(palm, cube_set));
+  if (table)  // The cube rests on the table: ignore that pair.
+    scene_graph_->collision_filter_manager().Apply(
+        drake::geometry::CollisionFilterDeclaration().ExcludeBetween(
+            drake::geometry::GeometrySet(*table), cube_set));
   diagram_ = builder.Build();
   root_ = diagram_->CreateDefaultContext();
   context_ = &plant_->GetMyMutableContextFromRoot(root_.get());
@@ -171,7 +244,7 @@ void JointRepositionPlanner::SetCube(const VectorXd& pose) {
   VectorXd q = pose;
   q.head<4>().normalize();
   cube_joint_->Unlock(context_);
-  plant_->SetPositions(context_, plant_->GetModelInstanceByName("cube"), q);
+  plant_->SetPositions(context_, plant_->GetBodyByName("cube").model_instance(), q);
   cube_joint_->Lock(context_);
 }
 
@@ -239,7 +312,17 @@ bool JointRepositionPlanner::Project(const VectorXd& desired,
   SetHand(guess);
   drake::multibody::InverseKinematics ik(*plant_, context_, true);
   auto* prog = ik.get_mutable_prog();
-  ik.AddMinimumDistanceLowerBoundConstraint(bound, .01);
+  prog->AddConstraint(
+      std::make_shared<FiniteConstraint>(
+          std::make_shared<drake::multibody::MinimumDistanceLowerBoundConstraint>(
+              plant_, bound, ik.get_mutable_context(),
+              drake::solvers::MinimumValuePenaltyFunction{}, .01)),
+      ik.q());
+  // Pairs out of the distance query (support contacts, pairs already close at
+  // a path end) keep their own floors in the solve too, not just in Clear.
+  for (const auto& floor : floors_)
+    AddFiniteDistanceConstraint(plant_, &ik, drake::SortedPair<Id>(floor.a, floor.b),
+                                floor.floor + 5e-5);
   const auto hand = ik.q()(hand_q_);
   prog->AddQuadraticErrorCost(Eigen::MatrixXd::Identity(20, 20), desired, hand);
   VectorXd initial = plant_->GetPositions(*context_);
@@ -382,8 +465,7 @@ JointRepositionPlanner::Clearance JointRepositionPlanner::ClearOfCube(
     SetHand(start);
     drake::multibody::InverseKinematics ik(*plant_, context_, true);
     auto* prog = ik.get_mutable_prog();
-    for (const auto& [pair, bound] : bounds)
-      ik.AddDistanceConstraint(pair, bound, std::numeric_limits<double>::infinity());
+    for (const auto& [pair, bound] : bounds) AddFiniteDistanceConstraint(plant_, &ik, pair, bound);
     prog->AddQuadraticErrorCost(Eigen::MatrixXd::Identity(20, 20), q0, ik.q()(hand_q_));
     prog->SetInitialGuess(ik.q(), plant_->GetPositions(*context_));
     prog->SetSolverOption(drake::solvers::IpoptSolver::id(), "max_cpu_time",
@@ -528,23 +610,49 @@ JointRepositionPlanner::Path JointRepositionPlanner::Plan(
   std::mt19937 random(0);  // detours: deterministic per request
   std::uniform_real_distribution<double> unit(-1, 1);
   for (const double margin : {params.margin, params.margin / 2}) {
-    // 1. retract.
+    // 1. retract (best effort: a start that cannot get `margin` clear moves
+    // on from where it is; the margin is not a start requirement).
     std::vector<VectorXd> retract{q0};
-    const VectorXd out = Retract(q0, margin, &retract);
-    if (out.size() == 0) {
-      error = Mm("cannot retract to %.1f mm clearance from the start", margin);
-      if (Remaining() < 0) break;
-      continue;
-    }
-    // 3. approach (planned backwards: retract from the goal).
+    VectorXd out = Retract(q0, margin, &retract);
+    if (out.size() == 0) out = q0;
+    // 3. approach (planned backwards: retract from the goal; best effort
+    // too: the target only has to meet `clearance`).
     std::vector<VectorXd> approach{goal};
-    const VectorXd in = Retract(goal, margin, &approach);
-    if (in.size() == 0) {
-      error = Mm("cannot back off %.1f mm from the target", margin);
-      if (Remaining() < 0) break;
-      continue;
-    }
+    VectorXd in = Retract(goal, margin, &approach);
+    if (in.size() == 0) in = goal;
     std::reverse(approach.begin(), approach.end());
+    // Pairs still closer than `margin` at either end of the transfer (an end
+    // that could not back off): out of the margin query for the transfer,
+    // each kept from getting deeper than at its closer end (0.2 mm slack).
+    std::vector<Floor> tight;
+    {
+      std::set<drake::SortedPair<Id>> seen;
+      for (const VectorXd* end : {&out, &in})
+        for (const auto& pair : Near(*end, margin))
+          if (seen.insert(drake::SortedPair<Id>(pair.a, pair.b)).second) tight.push_back(pair);
+      for (const VectorXd* end : {&out, &in}) {
+        SetHand(*end);
+        const auto& query = Query();
+        for (auto& pair : tight)
+          pair.floor = std::min(
+              pair.floor, query.ComputeSignedDistancePairClosestPoints(pair.a, pair.b).distance);
+      }
+      for (auto& pair : tight) pair.floor -= 2e-4;
+    }
+    const size_t base = floors_.size();
+    struct Untighten {
+      JointRepositionPlanner* self;
+      std::optional<drake::geometry::FilterId> id;
+      size_t base;
+      ~Untighten() {
+        if (id) self->Release(*id);
+        self->floors_.resize(base);
+      }
+    } untighten{this, std::nullopt, base};
+    if (!tight.empty()) {
+      untighten.id = Exclude(tight);
+      floors_.insert(floors_.end(), tight.begin(), tight.end());
+    }
     // 2. transfer with margin: the straight line (repaired); at the smaller
     // margin, else through a detour posture (random about the midpoint,
     // projected to margin) until the budget runs out.
@@ -772,6 +880,15 @@ void JointRepositioner::Update(const VectorXd& target, const VectorXd& state,
     auto path = plan_.get();
     if (plan_generation_ == generation_ && !aborted_) {
       if (!path.error.empty()) {
+        // Save the case for test/wuji_reposition_test <file>.
+        const std::string file = "/tmp/wuji_reposition_rejected.txt";
+        if (std::FILE* out = std::fopen(file.c_str(), "w")) {
+          for (const VectorXd* x : {&plan_start_, &target_, &plan_cube_})
+            for (int i = 0; i < x->size(); ++i) std::fprintf(out, "%.17g ", (*x)[i]);
+          std::fprintf(out, "\n");
+          std::fclose(out);
+          path.error += " [case saved to " + file + "]";
+        }
         Reject("Reposition rejected: " + path.error, q, time);
         return;
       }
@@ -796,26 +913,19 @@ void JointRepositioner::Update(const VectorXd& target, const VectorXd& state,
   if (pending_ && !planning_) {
     initial_cube_position_ = cube.tail<3>();
     initial_cube_orientation_ = Eigen::Quaterniond(cube[0], cube[1], cube[2], cube[3]);
-    cube_disturbed_since_ = -1;
   }
   const double cube_shift = (cube.tail<3>() - initial_cube_position_).norm();
   const double cube_turn = initial_cube_orientation_.angularDistance(
       Eigen::Quaterniond(cube[0], cube[1], cube[2], cube[3]));
   const bool lost = cube_shift > params_.cube_position_limit ||
                     cube_turn > params_.cube_angle_limit;
-  const bool displaced = cube_shift > params_.cube_position_tolerance ||
-                         cube_turn > params_.cube_angle_tolerance;
-  if (!displaced) {
-    cube_disturbed_since_ = -1;
-  } else if (cube_disturbed_since_ < 0) {
-    cube_disturbed_since_ = time;
-  }
-  if (lost || (displaced && time - cube_disturbed_since_ > params_.cube_disturbance_time)) {
+  // Only a lost cube aborts: a temporary displacement (the cube pushed and
+  // settling back) never does.
+  if (lost) {
     char reason[160];
     std::snprintf(reason, sizeof(reason),
-                  "Reposition aborted: cube moved %.1f mm and turned %.1f deg%s",
-                  1000 * cube_shift, 180 * cube_turn / M_PI,
-                  lost ? "" : " and stayed displaced");
+                  "Reposition aborted: cube moved %.1f mm and turned %.1f deg",
+                  1000 * cube_shift, 180 * cube_turn / M_PI);
     Reject(reason, q, time);
     return;
   }
@@ -825,6 +935,8 @@ void JointRepositioner::Update(const VectorXd& target, const VectorXd& state,
     planning_ = true;
     plan_generation_ = generation_;
     Hold(q, time);
+    plan_start_ = q;
+    plan_cube_ = cube;
     plan_ = std::async(std::launch::async, [this, q, request = target_, cube] {
       auto path = planner_.Plan(q, request, cube, params_);
       if (path.error.empty()) path.error = planner_.CheckPath(path, cube);

@@ -1,7 +1,162 @@
 """Describe the runtime URDF as SDF without changing the simulation assets."""
 import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import numpy as np
 
 from model import ROOT
+
+
+def _rotation(rpy):
+    """URDF rpy (fixed-axis roll, pitch, yaw) as a rotation matrix."""
+    r, p, y = rpy
+    Rx = np.array([[1, 0, 0], [0, np.cos(r), -np.sin(r)], [0, np.sin(r), np.cos(r)]])
+    Ry = np.array([[np.cos(p), 0, np.sin(p)], [0, 1, 0], [-np.sin(p), 0, np.cos(p)]])
+    Rz = np.array([[np.cos(y), -np.sin(y), 0], [np.sin(y), np.cos(y), 0], [0, 0, 1]])
+    return Rz @ Ry @ Rx
+
+
+def _obj_mesh(path):
+    """Vertices (m) and triangles (0-based) of an OBJ file."""
+    vertices, faces = [], []
+    with open(path) as f:
+        for line in f:
+            if line.startswith("v "):
+                vertices.append([float(v) for v in line.split()[1:4]])
+            elif line.startswith("f "):
+                ids = [int(token.split("/")[0]) for token in line.split()[1:]]
+                ids = [i - 1 if i > 0 else len(vertices) + i for i in ids]
+                faces.extend([ids[0], ids[k], ids[k + 1]] for k in range(1, len(ids) - 1))
+    return np.array(vertices), np.array(faces, dtype=int)
+
+
+# Decimation budget (triangles) per link: fingers, and the large palm/mount.
+FINGER_FACES = 64
+PALM_FACES = 128
+
+
+# Decimation budget (triangles) for the manipulated object's collision mesh.
+OBJECT_FACES = 96
+
+
+def _decimate(vertices, faces, target):
+    """Quadric edge collapse to about `target` triangles; (vertices, faces)."""
+    import pymeshlab
+    meshes = pymeshlab.MeshSet()
+    meshes.add_mesh(pymeshlab.Mesh(vertices, faces))
+    meshes.meshing_merge_close_vertices(threshold=pymeshlab.PercentageValue(0.5))
+    meshes.meshing_decimation_quadric_edge_collapse(
+        targetfacenum=target, preservenormal=True, planarquadric=True, qualitythr=0.3)
+    simplified = meshes.current_mesh()
+    v, f = simplified.vertex_matrix(), simplified.face_matrix()
+    used = np.unique(f)
+    remap = np.zeros(len(v), dtype=int)
+    remap[used] = np.arange(len(used))
+    return v[used], remap[f]
+
+
+def _mesh_text(v, f, decimals=1):
+    return ("vertices_mm [" + " ".join(f"{x:.{decimals}f},{y:.{decimals}f},{z:.{decimals}f}"
+                                      for x, y, z in 1e3 * v)
+            + "] triangles [" + " ".join(f"{a},{b},{c}" for a, b, c in f) + "]")
+
+
+def _sdf_pose(text):
+    """SDF <pose> x y z roll pitch yaw as (R, p)."""
+    values = [float(x) for x in (text or "0 0 0 0 0 0").split()]
+    return _rotation(values[3:6]), np.array(values[:3])
+
+
+def object_collision_context(sdf_path, kind):
+    """The object's SDF collision meshes in its model frame, merged and
+    decimated to about OBJECT_FACES triangles, as prompt text (the full
+    collision OBJ is a thousand triangles). Primitive collision shapes
+    (the jack's capsules) are exact in the SDF itself; None when there is
+    no collision mesh."""
+    from model import object_signed_distance
+    sdf_path = Path(sdf_path)
+    root = ET.parse(sdf_path).getroot()
+    vertices, faces, names = [], [], []
+    for link in root.iter("link"):
+        R_link, p_link = _sdf_pose(link.findtext("pose"))
+        for shape in link.findall("collision"):
+            mesh = shape.find("geometry/mesh")
+            if mesh is None:
+                continue
+            uri = mesh.findtext("uri").strip()
+            v, f = _obj_mesh(sdf_path.parent / uri)
+            v = v * np.array([float(s) for s in (mesh.findtext("scale") or "1 1 1").split()])
+            R, p = _sdf_pose(shape.findtext("pose"))
+            faces.append(f + sum(len(x) for x in vertices))
+            vertices.append((v @ R.T + p) @ R_link.T + p_link)
+            names.append(uri)
+    if not vertices:
+        return None
+    v, f = _decimate(np.vstack(vertices), np.vstack(faces), OBJECT_FACES)
+    # Deviation from the true surface: the simplified vertices and face
+    # centers against the exact (filleted) object, in mm.
+    points = np.vstack([v, v[f].mean(axis=1)])
+    error = 1e3 * np.abs(object_signed_distance(kind, points))
+    return (f"[Object collision mesh, simplified] The {kind}'s collision mesh ({', '.join(names)}, "
+            f"{sum(len(x) for x in faces)} triangles; the SDF above references it) in the object's model "
+            f"frame, decimated to {len(f)} triangles: vertices_mm lists vertex coordinates in millimeters "
+            "(x,y,z), triangles lists 0-based vertex index triples. Simplified vertices and face centers "
+            f"deviate from the true surface by {np.median(error):.1f} mm (median), up to {error.max():.1f} mm. "
+            "Place it with the observed object pose.\n" + _mesh_text(v, f))
+
+
+def object_files_context(object_contexts, kind, env_contexts=None):
+    """The first message's object section for the Wuji runners: each
+    object's SDF and its simplified collision mesh (object_collision_context)
+    in place of the raw OBJ files (a visual mesh, or the full collision mesh)."""
+    from llm_query.geometry import DAIRLIB_DIR, format_object_files_context_str
+    sections = [format_object_files_context_str(
+        [{**c, "obj_content": "", "collision_meshes": []} for c in object_contexts],
+        include_obj=False, env_contexts=env_contexts)]
+    for c in object_contexts:
+        mesh = object_collision_context(Path(DAIRLIB_DIR) / c["sdf_path"], kind)
+        if mesh is not None:
+            sections.append(mesh)
+    return "\n\n".join(sections)
+
+
+def collision_meshes(source, robot):
+    """Per link, its URDF collision meshes in the link frame, merged and
+    decimated (quadric edge collapse) to a few dozen triangles, as prompt text."""
+    lines, seen = [], {}
+    for link in robot.findall("link"):
+        vertices, faces = [], []
+        for shape in link.findall("collision"):
+            mesh = shape.find("geometry/mesh")
+            if mesh is None:
+                continue
+            v, f = _obj_mesh(source.parent / mesh.get("filename"))
+            v = v * np.array([float(s) for s in mesh.get("scale", "1 1 1").split()])
+            origin = shape.find("origin")
+            xyz = np.array([float(x) for x in (origin.get("xyz", "0 0 0") if origin is not None else "0 0 0").split()])
+            rpy = [float(x) for x in (origin.get("rpy", "0 0 0") if origin is not None else "0 0 0").split()]
+            faces.append(f + sum(len(x) for x in vertices))
+            vertices.append(v @ _rotation(rpy).T + xyz)
+        if not vertices:
+            continue
+        name = link.attrib["name"]
+        # Identical geometry (index, middle and ring links share meshes): list once.
+        key = np.round(np.vstack(vertices), 6).tobytes()
+        if key in seen:
+            lines.append(f"{name}: same mesh as {seen[key]} (in its own link frame)")
+            continue
+        seen[key] = name
+        palm = name.endswith(("_wrist", "_mount"))
+        v, f = _decimate(np.vstack(vertices), np.vstack(faces), PALM_FACES if palm else FINGER_FACES)
+        lines.append(f"{name}: {_mesh_text(v, f)}")
+    return ("[Hand collision meshes, simplified] For each link, its URDF collision mesh in that link's own "
+            "frame (the SDF link frame below), decimated to a few dozen triangles: vertices_mm lists "
+            "vertex coordinates in millimeters (x,y,z), triangles lists 0-based vertex index triples. "
+            "Measured against the true collision mesh, the simplified surface deviates about 0.5 mm "
+            "(median) and 2 mm (95th percentile) on finger links, up to 6 mm at the worst spots, and "
+            "about 3 mm (95th percentile, up to 9 mm) on the palm (wrist) and mount; keep at least 3 mm "
+            "between simplified links when checking clearance. Place each link with the joint frames below "
+            "(forward kinematics) to check finger-finger and finger-palm clearance.\n" + "\n".join(lines))
 
 
 def hand_sdf_context(model):
@@ -26,7 +181,12 @@ def hand_sdf_context(model):
             return "0 0 0 0 0 0"
         return origin.get("xyz", "0 0 0") + " " + origin.get("rpy", "0 0 0")
 
-    element(hand, "pose", "0 0 0 " + " ".join(map(str, model.config["mount_rpy"])))
+    mount_pose = "0 0 0 " + " ".join(map(str, model.config["mount_rpy"]))
+    if getattr(model, "world_pose", None) is not None:  # The table scene's hand pose.
+        from pydrake.all import RigidTransform, RollPitchYaw
+        X = model.world_pose.multiply(RigidTransform(RollPitchYaw(model.config["mount_rpy"]), [0, 0, 0]))
+        mount_pose = " ".join(map(str, [*X.translation(), *RollPitchYaw(X.rotation()).vector()]))
+    element(hand, "pose", mount_pose)
     parents = {j.find("child").get("link"): j for j in robot.findall("joint")}
     for link in robot.findall("link"):
         name = link.attrib["name"]
@@ -95,4 +255,4 @@ def hand_sdf_context(model):
             "Use the supplied ordered joint_names for all twenty-element arrays. "
             "Simulation uses only the URDF collision meshes and declared housing filters. The reduced "
             "C3 controller uses fitted link spheres, with local CAD-surface calibration.\n"
-            + ET.tostring(sdf, encoding="unicode"))
+            + ET.tostring(sdf, encoding="unicode") + "\n\n" + collision_meshes(source, robot))

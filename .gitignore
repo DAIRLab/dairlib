@@ -19,3 +19,4 @@ openai_key.txt
 *.env
 .env.*
 /examples/sampling_c3/*/query_LLM*_reasoning_trace.txt
+/runs

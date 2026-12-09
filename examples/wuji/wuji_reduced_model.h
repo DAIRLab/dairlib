@@ -30,6 +30,19 @@ struct ShelfGrasp {
     a->Visit(DRAKE_NVP(cube_center));
   }
 };
+// calibration/<hand>_table_grasp<suffix>.json (fit_table_grasp.py): the
+// palm-down table scene's posture, cube center and hand world pose.
+struct TableGrasp {
+  VectorXd joint_positions;
+  Eigen::Vector3d cube_center, hand_xyz, hand_rpy;
+  template <class A>
+  void Serialize(A* a) {
+    a->Visit(DRAKE_NVP(joint_positions));
+    a->Visit(DRAKE_NVP(cube_center));
+    a->Visit(DRAKE_NVP(hand_xyz));
+    a->Visit(DRAKE_NVP(hand_rpy));
+  }
+};
 struct ReducedGrasp {
   VectorXd joint_positions;
   template <class A>

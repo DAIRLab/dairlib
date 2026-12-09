@@ -2,9 +2,8 @@
 """Generate the filleted wuji cube: cube_filleted_convex.obj (collision),
 cube_v2_filleted.{obj,mtl} (cube_v2's face colors) and cube.sdf's inertia.
 
-The cube is 0.04 m with every edge and corner rounded by FILLET_RADIUS (as in
-examples/sampling_c3/block_ramp/urdf/cube/make_cube.py, same 1/8 fillet/side
-ratio). A filleted box is convex: the convex hull of eight spheres of radius
+The cube is 0.04 m with every edge and corner rounded by FILLET_RADIUS.
+A filleted box is convex: the convex hull of eight spheres of radius
 FILLET_RADIUS centered at the corners of the inner box of half-size
 HALF - FILLET_RADIUS, tessellated so the six flat faces lie exactly at +-HALF.
 cube.sdf uses it as one convex collision geometry (drake:declare_convex). The
@@ -28,7 +27,7 @@ import trimesh
 from PIL import Image
 
 HERE = Path(__file__).resolve().parent
-HALF = 0.02            # half the cube side (m)
+HALF = 0.02             # half the cube side (m)
 FILLET_RADIUS = 0.005  # edge and corner fillet radius (m); = kCubeFilletRadius
 ARC_STEPS = 8          # tessellation steps per quarter circle
 MASS = 0.02190623577605826  # kg, unchanged from the sharp cube

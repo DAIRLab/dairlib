@@ -101,6 +101,12 @@ git_override(
         # GeomGeomCollider: normalize contact normals; fall back to world +z
         # when Drake returns a NaN/zero normal at degenerate configurations.
         "//tools/workspace/c3:contact_normal_fallback.patch",
+        # C3::SetFallbackSolution: hold x0 with the previous solve's inputs
+        # (not zero inputs) when the QP fails.
+        "//tools/workspace/c3:fallback_previous_inputs.patch",
+        # C3::last_solve_failed(): true when the last Solve used the fallback
+        # (a QP failed); LLMC3Controller then ends the C3 stage.
+        "//tools/workspace/c3:solve_failure_flag.patch",
     ],
     patch_strip = 1,
 )

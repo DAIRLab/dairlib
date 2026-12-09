@@ -8,7 +8,8 @@
 
 #include "dairlib/lcmt_c3_state.hpp"
 #include "examples/sampling_c3/parameter_headers/visualizer_params.h"
-#include "examples/wuji/wuji_fingertip_model.h"
+#include "examples/wuji/fingertips/wuji_fingertip_model.h"
+#include "examples/wuji/wuji_task.h"
 #include "examples/wuji/wuji_utils.h"
 #include "examples/wuji/wuji_reduced_model.h"
 #include "examples/wuji/wuji_reposition.h"
@@ -279,11 +280,11 @@ DEFINE_bool(optuna_scenario, false,
             "Use the centered cube and curled tuning posture");
 DEFINE_bool(reduced_model, false, "Use the sphere-contact yaw MPC setup");
 DEFINE_bool(yaw_mpc, false, "Use the existing yaw grasp with full-model torque MPC");
-DEFINE_bool(roll_mpc, false, "Use the 4cm cube roll grasp with full-model torque MPC");
+DEFINE_bool(roll_mpc, false, "Use the 5 cm cube roll grasp with full-model torque MPC");
 DEFINE_double(publish_rate, 0.,
               "Override the state/object publish and actuation update rate "
               "(Hz; 0 = sim_params). The fingertip OSC runs at 1000 Hz");
-DEFINE_string(object, "cube", "Manipulated object: cube or sphere (4 cm)");
+DEFINE_string(object, "cube", "Manipulated object: cube (5 cm) or sphere (4 cm)");
 DEFINE_double(tip_standoff, 0.,
               "Start each fingertip sphere this far (m) off the cube "
               "(yaw/roll grasps only)");
@@ -304,6 +305,9 @@ DEFINE_string(grasp, "designed",
               "Starting grasp: designed (the yaw grasp, with --tip_standoff) or "
               "shelf (calibration/<hand>_shelf_grasp.json: the cube on the "
               "middle/ring first links, the thumb behind it; fit_shelf_grasp.py)");
+DEFINE_string(task, "",
+              "Object/scene task folder (wuji_task.h), e.g. jack/palm_up: its "
+              "parameters, object, start and scene replace the other settings");
 DEFINE_string(initial_q, "",
               "Initial hand posture: 20 comma-separated joint angles (empty: "
               "the standoff/grasp posture)");
@@ -368,6 +372,10 @@ int DoMain(int argc, char** argv) {
   }
   // The shelf grasp's posture and cube position replace the standoff's.
   UseGrasp(FLAGS_grasp, &settings);
+  if (!FLAGS_task.empty()) {
+    DRAKE_THROW_UNLESS(FLAGS_object == "cube" && FLAGS_tip_standoff == 0);
+    UseTask(FLAGS_task, &settings);
+  }
   if (!FLAGS_initial_q.empty()) {
     // A given hand posture (e.g. fingers placed on a turned cube).
     std::vector<double> values;
@@ -398,6 +406,21 @@ int DoMain(int argc, char** argv) {
   const auto cube = drake::multibody::Parser(&plant)
                         .AddModels(settings.sim.object_models.at(0))
                         .at(0);
+  // The table scene: the table top (world z = 0), rigid hydroelastic like
+  // the palm, with the same friction.
+  if (settings.table) {
+    const drake::math::RigidTransformd X_table(Vector3d(0, 0, -kTableSize.z() / 2));
+    drake::geometry::ProximityProperties props;
+    drake::geometry::AddContactMaterial(
+        {}, {}, drake::multibody::CoulombFriction<double>(FLAGS_friction, FLAGS_friction),
+        &props);
+    if (FLAGS_true_palm) drake::geometry::AddRigidHydroelasticProperties(&props);
+    plant.RegisterCollisionGeometry(plant.world_body(), X_table,
+                                    drake::geometry::Box(kTableSize), "table", props);
+    plant.RegisterVisualGeometry(plant.world_body(), X_table,
+                                 drake::geometry::Box(kTableSize), "table_visual",
+                                 Eigen::Vector4d(.55, .45, .35, 1));
+  }
   // One Coulomb friction on every hand and object geometry, so every sim
   // contact pair has it (Drake combines a pair's values harmonically).
   {
@@ -429,13 +452,20 @@ int DoMain(int argc, char** argv) {
         drake::geometry::AddRigidHydroelasticProperties(&props);
       } else {
         const auto& shape = inspector.GetShape(id);
-        // The filleted cube is a Convex (urdf/cube/cube.sdf); the sphere
-        // object a Sphere. The resolution hint matters only for the sphere.
+        // Yaw uses the filleted mesh, while roll uses a sharp box.
         const auto* convex = dynamic_cast<const drake::geometry::Convex*>(&shape);
+        const auto* box = dynamic_cast<const drake::geometry::Box*>(&shape);
         const auto* ball = dynamic_cast<const drake::geometry::Sphere*>(&shape);
-        DRAKE_THROW_UNLESS(convex != nullptr || ball != nullptr);
+        // The jack (wuji_task.h): three capsules.
+        const auto* capsule = dynamic_cast<const drake::geometry::Capsule*>(&shape);
+        DRAKE_THROW_UNLESS(convex != nullptr || box != nullptr || ball != nullptr ||
+                           capsule != nullptr);
         drake::geometry::AddCompliantHydroelasticProperties(
-            convex ? kCubeSize / 8 : ball->radius() / 4,
+            ball      ? ball->radius() / 4
+            : capsule ? capsule->radius() / 2
+            // The 2 cm rod: a finer mesh than the 5 cm cube's.
+            : settings.object == "rod" ? .004
+                                       : kCubeSize / 8,
             FLAGS_cube_hydroelastic_modulus, &props);
         if (props.HasProperty("material", "hunt_crossley_dissipation"))
           props.UpdateProperty("material", "hunt_crossley_dissipation",
@@ -594,7 +624,10 @@ int DoMain(int argc, char** argv) {
                           .meshcat_port
                     : FLAGS_meshcat_port;
     auto meshcat = std::make_shared<drake::geometry::Meshcat>(mp);
-    meshcat->SetCameraPose(vis.camera_pose, vis.camera_target);
+    if (settings.table)
+      meshcat->SetCameraPose(Vector3d(.25, .3, .2), Vector3d(0, -.03, .04));
+    else
+      meshcat->SetCameraPose(vis.camera_pose, vis.camera_target);
     drake::geometry::MeshcatVisualizerParams vp;
     vp.publish_period = 1 / vis.visualizer_publish_rate;
     drake::geometry::MeshcatVisualizer<double>::AddToBuilder(

@@ -32,19 +32,19 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from model import HandModel  # noqa: E402
+from model import CUBE_SIZE, HandModel  # noqa: E402
 from scipy.optimize import least_squares, minimize  # noqa: E402
 
-HALF = .02
+HALF = CUBE_SIZE / 2
 VARIANTS = {
     # The cube's center over the palm's distal edge (y ~ 100 mm), resting on
     # the palm top (~25 mm) and the finger links, whose MCP flexions put
     # their tops at ~25 mm over y = 100-125 mm.
-    "edge": dict(cube=[.002, .100, .047], shelf_mcp={2: .1, 3: -.1},
+    "edge": dict(cube=[.002, .100, .052], shelf_mcp={2: .1, 3: -.1},
                  thumb="+x", pinky="-x", ring=None),
     # The cube centered (in y) on the MCP joints, half on the palm and half
     # on the level first links; the thumb on its back (-y) face.
-    "mcp": dict(cube=[.002, .100, .047], shelf_mcp={2: .1, 3: -.1},
+    "mcp": dict(cube=[.002, .100, .052], shelf_mcp={2: .1, 3: -.1},
                 thumb="-y", pinky="-x", ring=None,
                 tip_gap=.003, clear=.002, face_margin=.010),
     # The cube wholly on the first links; its height and the MCPs (shelf_mcp

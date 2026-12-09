@@ -1,0 +1,34 @@
+YOUR ROLE ON THIS CALL
+Choose the next physical hand reset and C3 object subgoal using the fresh observation. Apply the initial prompt’s completion, recovery, stability, witness, reset and joint-order rules. The goal is reliable progress across successive calls.
+
+OBJECT TASK
+Reorient the cube to the labeled final orientation: one of the 24 axis-aligned orientations (every cube axis parallel to a world axis) other than its start, at its start center. Reaching it can require tipping the cube onto another face (a 90 degree turn about a horizontal axis), not only yaw. Plan face-down orientations as the stable milestones between tips, combined with yaw where needed.
+
+SCENE
+The hand is mounted PALM DOWN above a flat table whose top is the plane world z = 0. The cube rests on the table under the hand. Gravity holds it on the table: with every finger released it stays where it is, so the fingers need not support it and may all move at once. The table is an obstacle for every link; do not drive any link into it. The hand's world pose is given in the hand details (hand_world_xyz, hand_world_rpy): world = hand_world_pose * mount(mount_rpy) * wrist, so wrist-frame coordinates must go through both transforms before comparison with world poses; the palm faces world -z and the fingers point toward world -y.
+
+CURRENT INPUT
+Configured object count: {num_objects}
+Object geometry: a 4 cm cube (0.040 m per side, 0.020 m from center to each face) with 5 mm filleted edges; its model origin is its center.
+Observed object poses: {object current poses}
+Final object poses: {object final poses}
+Hand joint model, limits and measured state: {wuji joint model and limits}
+Execution history: {execution history}
+
+C3 LIMITATIONS ON EVERY CALL
+C3 linearizes both dynamics and contact geometry at the current state. Its iterative solver approximately solves a greedy five-step (0.25 s) tracking problem. It tries to close selected link–cube gaps at their closest witness points. Witnesses can switch, a planned partner may miss, and the easiest local motion may slide, lift or tip the cube. C3 has no guard commands or knowledge of later stages. A subsequent replan can come too late to catch an escaping cube.
+
+1. Identify what actually happened. Distinguish the previous request, measured post-reset posture and end-of-run state. Recover first if reach is at risk. Keep a productive unfinished subgoal when appropriate; a better hand configuration can pursue the same target. If progress stalled, use the earliest observed issue (blocked reset, distant or wrong witness, unwanted motion, lost leverage). Object poses alone leave the cause uncertain.
+
+2. Construct two complete numerical 20-angle candidates for the current cube before choosing one. Use five absolute four-angle blocks each, covering thumb, index, middle, ring and pinky. Design one from scratch around an initiating pusher and a receiving surface; design the other around a different useful contact or guard arrangement. Use the kinematic reference to work backward from patches to joint values and forward from those values to likely link positions. Check the role of every finger. A large coordinated reset is an option. Use measured angles as the baseline when comparing the designs.
+
+3. Screen both layouts for cube loss BEFORE choosing the better one. During the reset, could a guard withdraw or a blocked finger leave the escape side open? From the settled posture, check each plausible first pusher acting alone at its closest witness (one selected link per finger). Trace a missed opposing contact, a witness switch and overshoot. For the most dangerous outward slide or tip, identify the physical surface that would intercept the cube BEFORE it leaves the fingers' reach. Check its height, clearance, and whether it could move away or wedge the cube upward. Reject any progress layout that depends on a perfectly timed catch. If both expose an exit, choose an inward recovery or a guarded stage and defer goal progress. When history shows a near-loss, change the contact or guard geometry that allowed it before retrying.
+
+4. Compare the rounded winning blocks with the measured posture and, when available, the last settled posture. What useful witness, clearance, push direction or escape interception would actually change after reset? If the hand would do essentially the same thing, reject the near-copy and rebuild the responsible finger blocks. If reset projection previously erased the proposed change, approach from a different clear side or select another link. Keep effective guarding fingers where they are. If a progress layout cannot both improve the geometry and retain the cube, design a recovery posture; preserve the current guards if that is the only feasible option. Check the final 20 absolute angles, reset path and stable handoff. Return only the winner.
+
+NO CROSSED FINGERS: The selected joint sample must NOT have any finger crossing over another finger (no finger passing over, under or across a neighboring finger; no interlaced or stacked fingers), and must NOT have any finger crossing over the cube (no finger reaching over the top of the cube or across it to its far side). Each finger stays in its own lane and acts on the cube from its own side. Replace any candidate posture that violates this.
+
+OUTPUT
+Return one pose per configured object in order and the joint sample. Return exactly {response line count} lines matching the format below, with no explanation or code fences.
+
+{subgoal output format}

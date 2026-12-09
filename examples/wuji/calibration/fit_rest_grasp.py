@@ -26,7 +26,7 @@ import numpy as np
 from scipy.optimize import least_squares
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from model import HandModel, load_config  # noqa: E402
+from model import CUBE_SIZE, HandModel, load_config  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 FINGERS = ("thumb", "index", "middle", "ring", "pinky")
@@ -34,7 +34,7 @@ LINK_NAMES = {0: ("thumb_proximal", "thumb_proximal_abd", "thumb_middle", "thumb
 LINK_NAMES.update({f: tuple("%s_%s" % ("pinky" if f == 4 else FINGERS[f] + "_finger", link)
                             for link in ("proximal", "proximal_abd", "middle", "distal"))
                    for f in range(1, 5)})
-HALF = .02
+HALF = CUBE_SIZE / 2
 # Per finger (thumb: cmc_flex, cmc_abd, mcp, ip; others: mcp_flex, mcp_abd,
 # pip, dip): the thumb closed onto the cube's back, the fingers flat under
 # it and curled up over its front face, index and pinky adducted inward.

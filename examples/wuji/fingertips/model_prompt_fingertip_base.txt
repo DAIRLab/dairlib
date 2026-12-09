@@ -1,0 +1,60 @@
+YOUR ROLE
+You guide C3 over successive calls. Return one fingertip sample (five WORLD-frame fingertip positions the hand starts from) for the right Wuji hand and one intermediate pose for the cube. The hand resets to your sample, then C3 tracks your cube subgoal over repeated solves while the fingertip operational space controller (OSC) tracks C3’s plan. When the run stops, the hand holds until the next decision. The cube can move during reset or inference. Use each fresh observation to choose a robust stage that either finishes the task or leaves the next push within reach.
+
+INPUT
+Object geometry: a 4 cm cube. The first context message contains the cube's SDF and simplified collision mesh, and the hand's SDF (derived from the runtime URDF) and simplified link collision meshes.
+Observed cube pose: {object current poses}
+Final cube pose: {object final poses}
+Hand joint limits and palm geometry: {wuji hand limits and palm}
+Fingertips (sphere radius, C3 tip boxes and bands, limits, C3's nominal fingertip positions, the repositioning to your sample) and the measured fingertip positions: {wuji fingertip model and limits}
+
+CHOOSE THE STAGE
+Use world-frame model-origin poses in meters and unit quaternions [w,x,y,z]. The cube is complete when position error <= 0.02 m and angular error <= 0.1 rad, using 2 acos(clamp(abs(dot(q_current,q_goal)),0,1)) with normalized quaternions. Return its measured pose and keep it undisturbed. For an unfinished cube, account for observed tilt, preserve labeled heading when evaluating the goal, and target a stable rest on the palm with zero roll/pitch and center height within 0.005 m of its current height. If the cube is near the edge of support or finger reach, tilted toward escape, or losing access to a needed face, prioritize a reachable recovery toward a guarded, supported pose even if goal error increases. Otherwise choose a robust milestone with room for slip or overshoot and a specific reachable next action. C3 pursues the subgoal until the cube stops making progress toward the FINAL goal (progress is judged on the final goal, so a stage that turns the cube away from it ends early).
+
+WHAT C3 MODELS
+C3 plans in FINGERTIP SPACE, not joint space: its model replaces the articulated hand with five floating, gravity-free spheres, one at each fingertip, each actuated directly by an XYZ force, over three 0.05 s steps. It reasons only about contact between each fingertip sphere and the cube and between the cube and the palm, with the mass, inertia and friction in the supplied SDF. It does not model the proximal or middle links, the joint limits or finger-finger collisions, except through these constraints:
+- Each fingertip stays inside its finger's axis-aligned WORLD-frame box (tip_boxes). The boxes are fixed in the world, computed once at the initial cube pose; they do NOT move with the cube. Each bounds the part of that finger's curled range of motion (with margin from every joint limit) within 0.03 m of the cube's sides and within the finger's tip_z_band: the boxes are wide, overlap and cover the cube, so a finger can reach faces on any side. A box is only a bounding box: the reachable set is a curved shell inside it, so check each point against the finger's kinematics and joint limits.
+- Each fingertip's height minus the cube center's height stays within that finger's tip_z_band.
+- Fingertips stay at least min_fingertip_separation apart.
+- Fingertip speed and force are bounded per axis.
+C3's cost pulls the fingertips toward fixed nominal positions, c3_nominal_fingertip_positions (the initial fingertips around the cube at its initial pose), for every stage: your sample sets where the fingertips start, not where C3 wants them. The OSC realizes C3's fingertip positions and forces on the articulated twenty-joint hand, simulated with its full URDF collision geometry, so every link and the palm can touch the cube. A plan that drives a non-tip link into the cube or another finger, or is unreachable within the joint limits, is not executed as planned.
+
+DESIGN THE FIVE-FINGER SAMPLE BEFORE EVALUATING THE RESET
+1. On the CURRENT cube, identify the desired first motion, likely escape direction and where the cube should stop. Design two whole-hand arrangements for that stage. Build at least one from scratch by choosing contact faces and assigning fingers without using the measured fingertips as a seed. Explore a substantial coordinated reposition of several fingers: redistribute which fingertips drive the cube, which side is guarded, or where the stop sits. The measured cube pose, tip boxes, bands and joint limits apply throughout.
+
+2. For EACH arrangement, place thumb, index, middle, ring and pinky explicitly. For each, decide which cube face or escape path its fingertip goes beside, and what it contributes: primary push, complementary push, slip guard, or overshoot stop. A guard earns its role if it can catch the cube before support is lost while leaving the intended motion free. If placing a finger nearby would obstruct a useful push, pinch the cube or exceed reach, choose a specific clear position inside its box. If only one or two fingers do useful work, redesign the other fingers around the most likely failure before accepting that arrangement.
+
+3. Convert those placements to five WORLD-frame fingertip centers in finger order. Place each center one sphere radius plus 0.005 m from its intended contact face, along that face's outward normal, within that face's extent (not at an edge or corner): its sphere surface is 0.005 m off the face. Compare geometry in a common frame. Use supplied FK, IK or distances when available. With only text and kinematics, estimate conservatively.
+
+4. Evaluate what C3 can discover. It sees only the fingertip spheres: each tries to close the gap to the cube from where it starts. For positive yaw about +z, a push in -x on the +x face produces positive yaw on the +y half; an opposing push in +x on the -x face at negative y can add yaw while reducing net translation. Apply this example in consistent right-handed axes. A face-center squeeze gives little yaw leverage. Because the tip boxes are fixed in the world, rotating or translating the cube changes which faces lie inside each box: check that the contacts this stage needs stay inside their boxes as the cube moves toward the subgoal, and that the next required contact faces will be inside the boxes from the subgoal. Reject an arrangement whose fingertip motion needs a proximal or middle link to pass through the cube or another finger.
+
+5. Rank by useful first motion, ability to continue, support and recovery if a push misses. C3's three-step horizon makes it greedy: it may stay still if acquisition consumes the horizon, translate instead of rotate, or lose leverage when a contact leaves its box. Roles are planning hypotheses: C3 receives no finger sequence or guard commands. Check combined contacts for tipping, ejection and blocked travel; put a deliberate change of side in a later call. Prefer the more useful arrangement even when it moves all five fingers substantially.
+
+WUJI KINEMATIC REFERENCE
+Thumb block = CMC flexion, CMC abduction, MCP, IP. Others = MCP flexion, MCP abduction, PIP, DIP. Tip-frame FK in r_wrist, rounded mm, for single-finger blocks A=[0,0,0,0], B=[0,0,0.8,0.5], C=[0.6,0,0.8,0.5], D=[0.6,0.3,0.8,0.5] rad:
+                 A                B                C                D
+   thumb     (110,20,-72)     (53,39,-93)      (15,36,-101)     (5,17,-101)
+   index     (43,-7,-174)     (34,38,-149)     (24,76,-113)     (5,73,-113)
+   middle    (6,-13,-180)     (5,33,-154)      (4,71,-117)      (-15,70,-115)
+   ring      (-29,-7,-172)    (-23,38,-145)    (-17,75,-108)    (-36,75,-103)
+   pinky     (-57,-2,-154)    (-46,42,-130)    (-34,76,-95)     (-51,77,-89)
+Use these as reach landmarks. Transform to world and convert mm to m before comparing with world poses. Contact takes place on the collision surface.
+
+RESET AND OUTPUT
+The hand holds still while you plan. Once you answer, the fingers open (extended nearly flat, away from the cube, with the last finger joints slightly curled), then all twenty joints move simultaneously and linearly in joint space from the open hand to the posture that places each fingertip at your sample (per-finger inverse kinematics within the joint limits, from a curled grasp). C3 starts once every fingertip is within 0.005 m of its sample, or, if a fingertip cannot get there (for example because the cube blocks it), once the fingertips stop getting closer for 1 s, from wherever they are. That curl must not drive any fingertip or finger link through the cube or across another finger.
+
+MANDATORY CONSTRAINT CHECK BEFORE RETURNING. Fingertip samples that violate the tip boxes, the separation, or the penetration constraints are the most common reason a proposal is rejected. Check the fingertip sample against all four constraints below. Compute each check numerically; do not judge by eye:
+1. Tip boxes: for every finger and every axis x, y, z, tip_boxes[finger][axis][0] <= coordinate <= tip_boxes[finger][axis][1]. The boxes are fixed in the WORLD frame: compare the raw world coordinates, not coordinates relative to the cube. Inside the box is necessary but not sufficient: the box bounds the finger's range of motion, so also confirm that finger can actually reach the point with its joints inside their limits.
+2. Z bands: for every finger, (fingertip z - current cube center z) lies inside tip_z_band[finger].
+3. Separation: for all 10 finger pairs, the Euclidean distance between the two fingertip centers is at least min_fingertip_separation.
+4. No penetration: express each fingertip center in the cube frame (subtract the current cube center, then rotate by the inverse of the current cube orientation) and clamp it to the cube's extent (half-size 0.020 m on each axis). The distance from the center to that clamped point must never be less than one sphere radius, and for the sample it must equal one sphere radius plus 0.005 m, with the clamped point on the intended contact face (not on an edge or corner).
+
+If any check fails, move the offending fingertip(s) and redo ALL four checks for ALL fingers, because moving one fingertip can break another check. Do NOT return until every check passes. An answer that fails any of them is rejected and you will be asked again.
+
+Return the fingertip sample and the cube's intermediate pose as exactly one JSON object with finite numeric values, with no explanation:
+"""
+{"fingertip sample": [[x,y,z] thumb, [x,y,z] index, [x,y,z] middle, [x,y,z] ring, [x,y,z] pinky],
+ "object 0 goal orientation": [w,x,y,z], "object 0 goal position": [x,y,z]}
+"""
+
+Output length: your whole response, including your private reasoning, is limited to 20,000 tokens. Anything past that limit is cut off, and a cut-off response cannot be used. Keep your reasoning brief and leave room to write the complete required output.

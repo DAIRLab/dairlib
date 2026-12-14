@@ -1,8 +1,8 @@
 # Wuji jack: reorientation by toppling
 
-sampling_c3's jack at half size (`urdf/jack/jack.sdf`, made by `make_jack.py`):
-three orthogonal capsules, radius 12.5 mm, each arm reaching 43.75 mm from the
-center (8.75 cm tip to tip; the palm is about 7.7 x 9 cm). The model is a single
+The Wuji jack (`urdf/jack/jack.sdf`, made by `make_jack.py`) has three
+orthogonal capsules with a 9.775 mm radius. Each arm extends 34.2125 mm from the
+center (6.8425 cm tip to tip), and the mass is 21.9 g. The model is a single
 link named `cube`, the Wuji code's object body name. **Goal**: the same draw as
 `trifinger_LLM/jack` (`SetTaskFinalGoal` in `wuji_task.cc`, using sampling_c3's
 `kNominalOrientationsJack`). It is one of the eight stable orientations,
@@ -13,7 +13,7 @@ trifinger instead uses an absolute ±3 cm box.
 
 | | `palm_up` | `palm_down` |
 | --- | --- | --- |
-| Start | on the palm tiles at the palm center, yaw chosen for thumb clearance (`fit_task_start.py --yaw=100 --clearance=0.001`), then settled in the sim | three capsule ends on the table at the origin; hand raised 11 mm from the cube table pose |
+| Start | supported by the palm and proximal finger links | three capsule ends on the table at the origin, with the center at z = 23.884 mm and the hand 2.23 mm below the cube table pose |
 | C3 contacts | thumb 1, other fingers 2 links each (each link against its closest capsule); 3 of the 6 capsule-end spheres against the palm tiles (`[[1, 2, 2, 2, 2, 3]]`, 12) | 2 links per finger; 3 capsule ends against the table (`[[2, 2, 2, 2, 2, 3]]`, 13) |
 
 Stable subgoals rest on three capsule ends: world up within 20 deg (palm up)

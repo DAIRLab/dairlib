@@ -1,0 +1,3070 @@
+{
+  "description": "Planner-only spheres inside the glove's compliant pieces (covered links) or the CAD triangle meshes (uncovered links)",
+  "inset_m": 5e-05,
+  "containment": "inscribed_in_a_convex_piece_or_cad",
+  "meshes": {
+    "l_thumb_proximal_abd": {
+      "path": "urdf/wuji/meshes/left/l_thumb_proximal_abd.obj",
+      "sha256": "4963269302c0b8af167d79031da907d4baa9d86748f19da9b5c05196af009ee7"
+    },
+    "l_thumb_proximal": {
+      "path": "urdf/wuji/meshes/left/l_thumb_proximal.obj",
+      "sha256": "78059a808ee6063e271c786d6869799372a352cf80f84418d77a20e74a8a23b6"
+    },
+    "l_thumb_middle": {
+      "path": "urdf/wuji/meshes/left/l_thumb_middle.obj",
+      "sha256": "a5ffe2327dc54b758e7197d98c1423363e3b3d48384c2b50c95409b4bbf3aea2"
+    },
+    "l_thumb_distal": {
+      "path": "urdf/wuji/meshes/left/l_thumb_distal.obj",
+      "sha256": "65ffcb2ce9bbeb42dead53a69e1b996fa39aeff89182bb317472c080290616b6"
+    },
+    "l_index_finger_proximal_abd": {
+      "path": "urdf/wuji/meshes/left/l_index_finger_proximal_abd.obj",
+      "sha256": "cd5fdd8a3df4cc82e443334f93856f90d5c66f979d4ab84ebcd54d43325c6a7c"
+    },
+    "l_index_finger_proximal": {
+      "path": "urdf/wuji/meshes/left/l_index_finger_proximal.obj",
+      "sha256": "ac86b966fdfc66898af64b858a5b86b4af080b4827636b718bbd28b8864db0a6"
+    },
+    "l_index_finger_middle": {
+      "path": "urdf/wuji/meshes/left/l_index_finger_middle.obj",
+      "sha256": "90de59d40fdf391c058a719ccc3fb31a9ef9d5085a74f4e1da947eb657379a47"
+    },
+    "l_index_finger_distal": {
+      "path": "urdf/wuji/meshes/left/l_index_finger_distal.obj",
+      "sha256": "cff023f7fe86715d630b1b3628078d49e520a20faeb92e796b28db979fffa8df"
+    },
+    "l_middle_finger_proximal_abd": {
+      "path": "urdf/wuji/meshes/left/l_middle_finger_proximal_abd.obj",
+      "sha256": "0ea32ce5b4aa3565069dc5c86569ae4de60c3db85cf0985490deb9424c0579ac"
+    },
+    "l_middle_finger_proximal": {
+      "path": "urdf/wuji/meshes/left/l_middle_finger_proximal.obj",
+      "sha256": "8679157c054855b32f5bc5ce13b858156d7216b409400d929d049a00c69a9b17"
+    },
+    "l_middle_finger_middle": {
+      "path": "urdf/wuji/meshes/left/l_middle_finger_middle.obj",
+      "sha256": "c3973192a46fcabcc0a3c193cf13fca5b12d5fd036b13970de2be5aefdb4c6c1"
+    },
+    "l_middle_finger_distal": {
+      "path": "urdf/wuji/meshes/left/l_middle_finger_distal.obj",
+      "sha256": "13f71b3281cc865ebbc2945c7f73fc91f8c8abb2651ec519bfa4e8043a70e873"
+    },
+    "l_ring_finger_proximal_abd": {
+      "path": "urdf/wuji/meshes/left/l_ring_finger_proximal_abd.obj",
+      "sha256": "892cae0b65232623edc310be1a7dfcae9d1e25cd1b0bcc976ed01994ccca1c84"
+    },
+    "l_ring_finger_proximal": {
+      "path": "urdf/wuji/meshes/left/l_ring_finger_proximal.obj",
+      "sha256": "00c75b6f86168924b7411377a6e9817bab77f63b7e44134a0c432f19c5f9baae"
+    },
+    "l_ring_finger_middle": {
+      "path": "urdf/wuji/meshes/left/l_ring_finger_middle.obj",
+      "sha256": "3a702acdf37e50f8b4a629b654ad6637144cdbfaa80596c9e88957949c4839f6"
+    },
+    "l_ring_finger_distal": {
+      "path": "urdf/wuji/meshes/left/l_ring_finger_distal.obj",
+      "sha256": "0a26f5269a7ac452e4110327ef7b38cd58a0c688ca887af3cd6d781d6beddd46"
+    },
+    "l_pinky_proximal_abd": {
+      "path": "urdf/wuji/meshes/left/l_pinky_proximal_abd.obj",
+      "sha256": "83e81d75e5b5dc70956f10f0edee084142879a4cec6a177a4deca1c6ab2adec3"
+    },
+    "l_pinky_proximal": {
+      "path": "urdf/wuji/meshes/left/l_pinky_proximal.obj",
+      "sha256": "f726235bddaaea6675de6f4a51b81f1bd4452ffe9be983a1893b70755eca9233"
+    },
+    "l_pinky_middle": {
+      "path": "urdf/wuji/meshes/left/l_pinky_middle.obj",
+      "sha256": "7d6465a05bed32f7fa16fd6f8632f3e0ad040083e08058a7a8c7d68050c3ea5d"
+    },
+    "l_pinky_distal": {
+      "path": "urdf/wuji/meshes/left/l_pinky_distal.obj",
+      "sha256": "2cbf3653ddf96e51d771d7fa52d6a01fdc5b1dae08d0f8ef2cadb9dfe01a1b11"
+    }
+  },
+  "spheres": [
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal_abd",
+      "center": [
+        0.006072946289957822,
+        -0.0031253181483388718,
+        -0.03909472
+      ],
+      "radius": 0.0005499874304563641,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal_abd",
+      "center": [
+        -0.0067015656527826045,
+        0.0024899583361424346,
+        -0.03609472
+      ],
+      "radius": 0.00135000015241154,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal_abd",
+      "center": [
+        -0.0072368527625363225,
+        0.001161236520333154,
+        -0.033094719999999994
+      ],
+      "radius": 0.001349999814164948,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal_abd",
+      "center": [
+        -0.008229465650333124,
+        -0.0008853434471555649,
+        -0.03009471999999999
+      ],
+      "radius": 0.001350000192232505,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal_abd",
+      "center": [
+        -0.006486189045856817,
+        0.0017394662695471303,
+        -0.02709471999999999
+      ],
+      "radius": 0.001551740160365229,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal_abd",
+      "center": [
+        -0.004601208298640012,
+        0.0050014282346523085,
+        -0.024094719999999986
+      ],
+      "radius": 0.0021451678832568113,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal_abd",
+      "center": [
+        -0.004461098350956285,
+        0.0025239571669467215,
+        -0.021094719999999983
+      ],
+      "radius": 0.003818020099490428,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal_abd",
+      "center": [
+        0.0025466213711964375,
+        -0.0010606325325723293,
+        -0.01809471999999998
+      ],
+      "radius": 0.006125935892345966,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal_abd",
+      "center": [
+        -1.25817555893368e-05,
+        1.4340916276542162e-05,
+        -0.015094719999999978
+      ],
+      "radius": 0.008861771632453806,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal_abd",
+      "center": [
+        -0.0008521472095208519,
+        0.0007999898530447703,
+        -0.012094719999999975
+      ],
+      "radius": 0.007735355603314643,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal_abd",
+      "center": [
+        -0.001011942063868707,
+        0.0007999999715326825,
+        -0.009094719999999973
+      ],
+      "radius": 0.006274800326825279,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal_abd",
+      "center": [
+        -0.0016514529938820087,
+        0.00071257231034893,
+        -0.00609471999999997
+      ],
+      "radius": 0.005298547001175045,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal_abd",
+      "center": [
+        -0.0033844578259370184,
+        -2.4725318900499105e-05,
+        -0.0030947199999999675
+      ],
+      "radius": 0.0035655421740629816,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal_abd",
+      "center": [
+        -0.003998929249751739,
+        2.135552484017163e-05,
+        -9.471999999996483e-05
+      ],
+      "radius": 0.0029504246831710485,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal_abd",
+      "center": [
+        0.0026755486431155164,
+        0.003763266870341575,
+        0.002905280000000038
+      ],
+      "radius": 0.0029303127018828674,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal_abd",
+      "center": [
+        7.164116576450358e-15,
+        0.0025669175,
+        0.0059052800000000405
+      ],
+      "radius": 0.001033512105645254,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal",
+      "center": [
+        -0.00016649505041446667,
+        -0.01344300964928672,
+        -0.03453397
+      ],
+      "radius": 0.0006048473207730262,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal",
+      "center": [
+        0.0014756762046633605,
+        -0.013082162078023273,
+        -0.031533969999999995
+      ],
+      "radius": 0.0025704943470237543,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal",
+      "center": [
+        0.0032343522995880235,
+        -0.01286841490561866,
+        -0.028533969999999992
+      ],
+      "radius": 0.004409718072930122,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal",
+      "center": [
+        0.004243456825759403,
+        -0.013055288780871074,
+        -0.02553396999999999
+      ],
+      "radius": 0.005894804180280022,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal",
+      "center": [
+        0.002177750195600306,
+        -0.013394728927601185,
+        -0.022533969999999987
+      ],
+      "radius": 0.0070090229539967516,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal",
+      "center": [
+        0.0022159818310673526,
+        -0.013420708940253899,
+        -0.019533969999999984
+      ],
+      "radius": 0.00790915660539252,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal",
+      "center": [
+        0.005439762875613206,
+        -0.012930133966146142,
+        -0.01653396999999998
+      ],
+      "radius": 0.008523719650677377,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal",
+      "center": [
+        0.008723072921936243,
+        -0.012424876101568179,
+        -0.013533969999999979
+      ],
+      "radius": 0.009137573305307208,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal",
+      "center": [
+        0.012059454533822147,
+        -0.012036036705665366,
+        -0.010533969999999976
+      ],
+      "radius": 0.00963164540009918,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal",
+      "center": [
+        0.014198163843769502,
+        -0.011909338098416437,
+        -0.007533969999999973
+      ],
+      "radius": 0.009991089724092026,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal",
+      "center": [
+        0.015626034605009026,
+        -0.012258914167610078,
+        -0.0045339699999999705
+      ],
+      "radius": 0.009955406840770986,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal",
+      "center": [
+        0.014804648954017082,
+        -0.013129537371198489,
+        -0.0015339699999999679
+      ],
+      "radius": 0.009638769785111061,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal",
+      "center": [
+        0.013358025862643152,
+        -0.014024144836982631,
+        0.0014660300000000348
+      ],
+      "radius": 0.009171142115451884,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal",
+      "center": [
+        0.012799728094087215,
+        -0.01418797895967772,
+        0.0044660300000000375
+      ],
+      "radius": 0.008245213117703099,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal",
+      "center": [
+        0.01226873490625001,
+        -0.014396981154638345,
+        0.00746603000000004
+      ],
+      "radius": 0.00719794676655266,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal",
+      "center": [
+        0.014585966474528232,
+        -0.014274692978574411,
+        0.010466030000000043
+      ],
+      "radius": 0.0052190256777036636,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_proximal",
+      "center": [
+        0.01662176840155754,
+        -0.015196139549108648,
+        0.013466030000000045
+      ],
+      "radius": 0.002464766920441098,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_middle",
+      "center": [
+        -0.00591361816318264,
+        0.0012145290072874133,
+        -0.0407797
+      ],
+      "radius": 0.0009365769172104147,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_middle",
+      "center": [
+        -0.0034065712572161153,
+        0.00033632713128162737,
+        -0.0377797
+      ],
+      "radius": 0.0038963225987661706,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_middle",
+      "center": [
+        0.0004309211923003834,
+        2.248361627567003e-05,
+        -0.0347797
+      ],
+      "radius": 0.0065800034525451846,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_middle",
+      "center": [
+        -0.0008136409079658007,
+        -0.0002771396813498744,
+        -0.031779699999999994
+      ],
+      "radius": 0.007811890828300357,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_middle",
+      "center": [
+        -0.0001545545843544239,
+        -0.0006706103060113737,
+        -0.02877969999999999
+      ],
+      "radius": 0.008848586356301412,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_middle",
+      "center": [
+        -0.0002390478779540977,
+        -0.0014058232041643472,
+        -0.02577969999999999
+      ],
+      "radius": 0.009568234247971449,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_middle",
+      "center": [
+        -0.00018724896938359013,
+        -0.001413628874149771,
+        -0.022779699999999986
+      ],
+      "radius": 0.009583057935157738,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_middle",
+      "center": [
+        -7.054559331499195e-05,
+        -0.001375992824386989,
+        -0.019779699999999983
+      ],
+      "radius": 0.009545369596323745,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_middle",
+      "center": [
+        5.431651492551446e-05,
+        -0.0014537404510450492,
+        -0.01677969999999998
+      ],
+      "radius": 0.009472898439590951,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_middle",
+      "center": [
+        0.0001659860852443937,
+        -0.001559179501826691,
+        -0.013779699999999978
+      ],
+      "radius": 0.009381660808318431,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_middle",
+      "center": [
+        0.0002308069123080419,
+        -0.0015617150126284744,
+        -0.010779699999999975
+      ],
+      "radius": 0.009266654297173983,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_middle",
+      "center": [
+        0.0005127794623174184,
+        -0.0034814004745536246,
+        -0.007779699999999973
+      ],
+      "radius": 0.008432504684674677,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_middle",
+      "center": [
+        0.0010463274090301094,
+        -0.0048934058685976296,
+        -0.00477969999999997
+      ],
+      "radius": 0.006932502818309132,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_middle",
+      "center": [
+        0.0012632319740426925,
+        -0.006318579826559067,
+        -0.0017796999999999674
+      ],
+      "radius": 0.005430489479146439,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_middle",
+      "center": [
+        0.0005636934183394771,
+        -0.0003983473900976591,
+        0.0012203000000000352
+      ],
+      "radius": 0.005440970379010283,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_middle",
+      "center": [
+        0.0023023357721687204,
+        -0.0009512063033726551,
+        0.004220300000000038
+      ],
+      "radius": 0.002494528915269859,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_distal",
+      "center": [
+        -2.6752671609402644e-05,
+        0.004218601440574257,
+        -0.02921568
+      ],
+      "radius": 0.0009494451046285572,
+      "fingertip": true
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_distal",
+      "center": [
+        -0.0038033295396482014,
+        0.001921622458109294,
+        -0.02621568
+      ],
+      "radius": 0.002685881444516662,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_distal",
+      "center": [
+        -0.003781751629151535,
+        0.00030091535871765304,
+        -0.023215680000000002
+      ],
+      "radius": 0.0039060056482370198,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_distal",
+      "center": [
+        -0.004827392611674053,
+        -6.484603702650301e-05,
+        -0.020215680000000003
+      ],
+      "radius": 0.004355055056237158,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_distal",
+      "center": [
+        0.005425533812199434,
+        -0.00011328103679225261,
+        -0.017215680000000004
+      ],
+      "radius": 0.004256230256461382,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_distal",
+      "center": [
+        0.005595185766214547,
+        -0.00010890113084683083,
+        -0.014215680000000005
+      ],
+      "radius": 0.0041046530596302085,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_distal",
+      "center": [
+        -0.0013339911590974879,
+        -0.00021702963147189115,
+        -0.011215680000000006
+      ],
+      "radius": 0.0037072928295718032,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_distal",
+      "center": [
+        -4.056489706251181e-05,
+        0.00601910472284487,
+        -0.008215680000000006
+      ],
+      "radius": 0.0020103645848480634,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_distal",
+      "center": [
+        0.006599997961017363,
+        -0.0020151165160693786,
+        -0.005215680000000007
+      ],
+      "radius": 0.001349997961017363,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_distal",
+      "center": [
+        0.006599999998559617,
+        0.0016992806751117862,
+        -0.002215680000000008
+      ],
+      "radius": 0.0013499999985596178,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_distal",
+      "center": [
+        0.006599999841209751,
+        -0.0029766890896734143,
+        0.0007843199999999911
+      ],
+      "radius": 0.0013499998412097511,
+      "fingertip": false
+    },
+    {
+      "finger": 0,
+      "body": "l_thumb_distal",
+      "center": [
+        0.006599998675704799,
+        -0.0016592924814854246,
+        0.003784319999999987
+      ],
+      "radius": 0.001349998675704799,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_proximal_abd",
+      "center": [
+        -0.0027672996665994935,
+        0.0012085877105290751,
+        -0.04341999
+      ],
+      "radius": 0.0009180112406357868,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_proximal_abd",
+      "center": [
+        -0.0012636921978622126,
+        0.0008477408421162854,
+        -0.040419989999999996
+      ],
+      "radius": 0.0038220449625431473,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_proximal_abd",
+      "center": [
+        0.0006208051849213703,
+        2.32558811813479e-05,
+        -0.03741998999999999
+      ],
+      "radius": 0.006618125587825865,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_proximal_abd",
+      "center": [
+        0.0006818255796350679,
+        -0.0006638581043230717,
+        -0.03441998999999999
+      ],
+      "radius": 0.007481802723371455,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_proximal_abd",
+      "center": [
+        0.0008752364633580011,
+        -0.0013133228254179818,
+        -0.03141998999999999
+      ],
+      "radius": 0.008030438492835601,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_proximal_abd",
+      "center": [
+        0.0008906154764597925,
+        -0.0017787304094470577,
+        -0.028419989999999985
+      ],
+      "radius": 0.008383232847473684,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_proximal_abd",
+      "center": [
+        0.0008306562464014135,
+        -0.0018730652520945457,
+        -0.025419989999999983
+      ],
+      "radius": 0.008668138668304463,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_proximal_abd",
+      "center": [
+        0.000694238561105466,
+        -0.0019202185035484779,
+        -0.02241998999999998
+      ],
+      "radius": 0.008877990056914956,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_proximal_abd",
+      "center": [
+        0.000523343095565777,
+        -0.0020860279689722677,
+        -0.019419989999999977
+      ],
+      "radius": 0.009051371928676976,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_proximal_abd",
+      "center": [
+        0.0004252338680654767,
+        -0.0022345951232623147,
+        -0.016419989999999975
+      ],
+      "radius": 0.009147173354377293,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_proximal_abd",
+      "center": [
+        0.00034897053084662186,
+        -0.0024885374802474133,
+        -0.013419989999999972
+      ],
+      "radius": 0.009186953340483807,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_proximal_abd",
+      "center": [
+        0.00027569941370118606,
+        -0.0027958633162707023,
+        -0.01041998999999997
+      ],
+      "radius": 0.009205946741307555,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_proximal_abd",
+      "center": [
+        0.0002024779937284183,
+        -0.003103061133275754,
+        -0.007419989999999967
+      ],
+      "radius": 0.009224925748321252,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_proximal_abd",
+      "center": [
+        0.000230076593607147,
+        -0.0031778863768049522,
+        -0.004419989999999964
+      ],
+      "radius": 0.009227208016685718,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_proximal_abd",
+      "center": [
+        -7.515704651201683e-05,
+        -0.001786430645859025,
+        -0.0014199899999999613
+      ],
+      "radius": 0.007817728495160844,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_proximal_abd",
+      "center": [
+        -0.0001633955906048742,
+        -0.0029533491653302457,
+        0.0015800100000000414
+      ],
+      "radius": 0.005015410801868211,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_proximal_abd",
+      "center": [
+        -0.00043086895625835434,
+        -0.004635788903474987,
+        0.004580010000000044
+      ],
+      "radius": 0.0021162284154600942,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_proximal",
+      "center": [
+        0.0007814296216315758,
+        0.007705826109046704,
+        -0.020382
+      ],
+      "radius": 0.0008734395410184157,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_proximal",
+      "center": [
+        0.0008064406982464592,
+        -0.005945493230322063,
+        -0.017382
+      ],
+      "radius": 0.002990594915743648,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_proximal",
+      "center": [
+        0.001001167878303897,
+        -0.005487304500581432,
+        -0.014382000000000002
+      ],
+      "radius": 0.0049511640809014705,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_proximal",
+      "center": [
+        0.0026214789772840527,
+        -0.004887465919012402,
+        -0.011382000000000003
+      ],
+      "radius": 0.0065235276101264965,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_proximal",
+      "center": [
+        0.002750778184811277,
+        -0.005382288344753239,
+        -0.008382000000000004
+      ],
+      "radius": 0.0076195207013809736,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_proximal",
+      "center": [
+        0.003113326465326494,
+        -0.006196764028721945,
+        -0.005382000000000005
+      ],
+      "radius": 0.008222793602967548,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_proximal",
+      "center": [
+        0.0036817346315373856,
+        -0.006502115411225366,
+        -0.0023820000000000056
+      ],
+      "radius": 0.008630172685884735,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_proximal",
+      "center": [
+        0.004980588688268702,
+        -0.005733207363875656,
+        0.0006179999999999936
+      ],
+      "radius": 0.008264040074051845,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_proximal",
+      "center": [
+        0.0032985398098504207,
+        -0.008211888406050676,
+        0.0036179999999999927
+      ],
+      "radius": 0.006857252953643268,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_proximal",
+      "center": [
+        0.004447174474615299,
+        -0.00894219668071144,
+        0.006617999999999992
+      ],
+      "radius": 0.004647095594010905,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_proximal",
+      "center": [
+        0.004272933001377992,
+        -0.009816760550025557,
+        0.009617999999999991
+      ],
+      "radius": 0.002302484582557348,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_middle",
+      "center": [
+        -0.005064847403063481,
+        -0.0012339764598475122,
+        -0.03530037
+      ],
+      "radius": 0.0009088641487802071,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_middle",
+      "center": [
+        -0.002765867744372236,
+        -0.0009912729095571226,
+        -0.032300369999999995
+      ],
+      "radius": 0.003785460429090418,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_middle",
+      "center": [
+        -0.0006026062966470983,
+        -0.0002847248711681385,
+        -0.029300369999999992
+      ],
+      "radius": 0.006573630317560029,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_middle",
+      "center": [
+        0.0003180536479100943,
+        -0.0005366251675184201,
+        -0.02630036999999999
+      ],
+      "radius": 0.007471393389524123,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_middle",
+      "center": [
+        0.00015656044357409768,
+        -0.001023599878585826,
+        -0.023300369999999987
+      ],
+      "radius": 0.00803079930592893,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_middle",
+      "center": [
+        -0.00015338199220200476,
+        -0.001169881226017278,
+        -0.020300369999999984
+      ],
+      "radius": 0.008249419053013199,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_middle",
+      "center": [
+        -0.00014042188195276435,
+        -0.0012052313444886873,
+        -0.01730036999999998
+      ],
+      "radius": 0.008357553177577949,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_middle",
+      "center": [
+        -8.187595315980225e-05,
+        -0.0012249862003647517,
+        -0.014300369999999979
+      ],
+      "radius": 0.008450168587044256,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_middle",
+      "center": [
+        0.00010547170908217749,
+        -0.001200668320874221,
+        -0.011300369999999976
+      ],
+      "radius": 0.008498885121440357,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_middle",
+      "center": [
+        -0.00016651273094063512,
+        -0.0007433918415086084,
+        -0.008300369999999974
+      ],
+      "radius": 0.008069905874603668,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_middle",
+      "center": [
+        -0.0014847683025352243,
+        0.0005850288764482129,
+        -0.005300369999999971
+      ],
+      "radius": 0.0066340864593368645,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_middle",
+      "center": [
+        -0.0029621084718238835,
+        0.0011813668022046656,
+        -0.0023003699999999683
+      ],
+      "radius": 0.0050087574317863835,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_middle",
+      "center": [
+        -0.004453056572299125,
+        0.0012267176601517124,
+        0.0006996300000000344
+      ],
+      "radius": 0.0033466619002371386,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_middle",
+      "center": [
+        -0.005944016282957536,
+        0.001272554618973801,
+        0.003699630000000037
+      ],
+      "radius": 0.0016845680090540635,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_distal",
+      "center": [
+        4.109537543816444e-07,
+        0.004364352939436022,
+        -0.02503954
+      ],
+      "radius": 0.0006778379180479793,
+      "fingertip": true
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_distal",
+      "center": [
+        7.622593467865471e-06,
+        0.00061309607963669,
+        -0.02203954
+      ],
+      "radius": 0.002577321604955092,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_distal",
+      "center": [
+        9.924293083689525e-07,
+        -0.0007955752416686547,
+        -0.01903954
+      ],
+      "radius": 0.003986294064450738,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_distal",
+      "center": [
+        0.003792963537546932,
+        -0.00011700372108547839,
+        -0.01603954
+      ],
+      "radius": 0.0033246938650148376,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_distal",
+      "center": [
+        0.004222015931327754,
+        0.00012851360491696073,
+        -0.013039540000000002
+      ],
+      "radius": 0.003096141451338818,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_distal",
+      "center": [
+        0.005672403565750082,
+        -0.0018356076294416244,
+        -0.010039540000000003
+      ],
+      "radius": 0.001932613336329092,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_distal",
+      "center": [
+        -0.000307086390065654,
+        0.0050379093963482426,
+        -0.007039540000000004
+      ],
+      "radius": 0.001534393078300724,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_distal",
+      "center": [
+        -0.007,
+        -0.0029170437500000007,
+        -0.004039540000000005
+      ],
+      "radius": 0.00095,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_distal",
+      "center": [
+        -0.007,
+        0.002498528125,
+        -0.0010395400000000055
+      ],
+      "radius": 0.00095,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_distal",
+      "center": [
+        -0.007,
+        -0.0018339293750000004,
+        0.0019604599999999937
+      ],
+      "radius": 0.00095,
+      "fingertip": false
+    },
+    {
+      "finger": 1,
+      "body": "l_index_finger_distal",
+      "center": [
+        -0.007,
+        -0.0029170437500000007,
+        0.004960459999999993
+      ],
+      "radius": 0.00095,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_proximal_abd",
+      "center": [
+        -0.0027672996665994935,
+        0.0012085877105290751,
+        -0.04341999
+      ],
+      "radius": 0.0009180112406357868,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_proximal_abd",
+      "center": [
+        -0.0012636921978622126,
+        0.0008477408421162854,
+        -0.040419989999999996
+      ],
+      "radius": 0.0038220449625431473,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_proximal_abd",
+      "center": [
+        0.0006208051849213703,
+        2.32558811813479e-05,
+        -0.03741998999999999
+      ],
+      "radius": 0.006618125587825865,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_proximal_abd",
+      "center": [
+        0.0006818255796350679,
+        -0.0006638581043230717,
+        -0.03441998999999999
+      ],
+      "radius": 0.007481802723371455,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_proximal_abd",
+      "center": [
+        0.0008752364633580011,
+        -0.0013133228254179818,
+        -0.03141998999999999
+      ],
+      "radius": 0.008030438492835601,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_proximal_abd",
+      "center": [
+        0.0008906154764597925,
+        -0.0017787304094470577,
+        -0.028419989999999985
+      ],
+      "radius": 0.008383232847473684,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_proximal_abd",
+      "center": [
+        0.0008306562464014135,
+        -0.0018730652520945457,
+        -0.025419989999999983
+      ],
+      "radius": 0.008668138668304463,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_proximal_abd",
+      "center": [
+        0.000694238561105466,
+        -0.0019202185035484779,
+        -0.02241998999999998
+      ],
+      "radius": 0.008877990056914956,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_proximal_abd",
+      "center": [
+        0.000523343095565777,
+        -0.0020860279689722677,
+        -0.019419989999999977
+      ],
+      "radius": 0.009051371928676976,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_proximal_abd",
+      "center": [
+        0.0004252338680654767,
+        -0.0022345951232623147,
+        -0.016419989999999975
+      ],
+      "radius": 0.009147173354377293,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_proximal_abd",
+      "center": [
+        0.00034897053084662186,
+        -0.0024885374802474133,
+        -0.013419989999999972
+      ],
+      "radius": 0.009186953340483807,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_proximal_abd",
+      "center": [
+        0.00027569941370118606,
+        -0.0027958633162707023,
+        -0.01041998999999997
+      ],
+      "radius": 0.009205946741307555,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_proximal_abd",
+      "center": [
+        0.0002024779937284183,
+        -0.003103061133275754,
+        -0.007419989999999967
+      ],
+      "radius": 0.009224925748321252,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_proximal_abd",
+      "center": [
+        0.000230076593607147,
+        -0.0031778863768049522,
+        -0.004419989999999964
+      ],
+      "radius": 0.009227208016685718,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_proximal_abd",
+      "center": [
+        -7.515704651201683e-05,
+        -0.001786430645859025,
+        -0.0014199899999999613
+      ],
+      "radius": 0.007817728495160844,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_proximal_abd",
+      "center": [
+        -0.0001633955906048742,
+        -0.0029533491653302457,
+        0.0015800100000000414
+      ],
+      "radius": 0.005015410801868211,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_proximal_abd",
+      "center": [
+        -0.00043086895625835434,
+        -0.004635788903474987,
+        0.004580010000000044
+      ],
+      "radius": 0.0021162284154600942,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_proximal",
+      "center": [
+        0.0007387995149447774,
+        0.007663922911120806,
+        -0.020380509999999998
+      ],
+      "radius": 0.000932929949250047,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_proximal",
+      "center": [
+        0.0011145079179659097,
+        0.006707839288773545,
+        -0.01738051
+      ],
+      "radius": 0.0027421607112264545,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_proximal",
+      "center": [
+        0.0002877709613814416,
+        0.005241666289342184,
+        -0.014380509999999999
+      ],
+      "radius": 0.004208333710657816,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_proximal",
+      "center": [
+        0.002048740023421137,
+        0.003767549988357849,
+        -0.01138051
+      ],
+      "radius": 0.005669626357148133,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_proximal",
+      "center": [
+        0.0008282504921534493,
+        0.002274766658320328,
+        -0.00838051
+      ],
+      "radius": 0.007119449350713479,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_proximal",
+      "center": [
+        -4.016925101107572e-06,
+        0.0004731403236324451,
+        -0.0053805100000000015
+      ],
+      "radius": 0.007954016613989822,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_proximal",
+      "center": [
+        -0.000496346122519918,
+        0.00011917525965012067,
+        -0.0023805100000000023
+      ],
+      "radius": 0.007474373257605062,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_proximal",
+      "center": [
+        -0.0018961208776420077,
+        8.079792506677979e-05,
+        0.0006194899999999968
+      ],
+      "radius": 0.006086906661471249,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_proximal",
+      "center": [
+        0.0005593580334010555,
+        -0.013630397929984508,
+        0.003619489999999996
+      ],
+      "radius": 0.003735052056776839,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_proximal",
+      "center": [
+        -0.002532013489347647,
+        -0.013893653233289628,
+        0.006619489999999995
+      ],
+      "radius": 0.0027314589635738843,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_proximal",
+      "center": [
+        0.0010844172922991223,
+        -0.013811887205962242,
+        0.009619489999999994
+      ],
+      "radius": 0.001435324730329538,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_middle",
+      "center": [
+        -0.005064847403063481,
+        -0.0012339764598475122,
+        -0.03530037
+      ],
+      "radius": 0.0009088641487802071,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_middle",
+      "center": [
+        -0.002765867744372236,
+        -0.0009912729095571226,
+        -0.032300369999999995
+      ],
+      "radius": 0.003785460429090418,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_middle",
+      "center": [
+        -0.0006026062966470983,
+        -0.0002847248711681385,
+        -0.029300369999999992
+      ],
+      "radius": 0.006573630317560029,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_middle",
+      "center": [
+        0.0003180536479100943,
+        -0.0005366251675184201,
+        -0.02630036999999999
+      ],
+      "radius": 0.007471393389524123,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_middle",
+      "center": [
+        0.00015656044357409768,
+        -0.001023599878585826,
+        -0.023300369999999987
+      ],
+      "radius": 0.00803079930592893,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_middle",
+      "center": [
+        -0.00015338199220200476,
+        -0.001169881226017278,
+        -0.020300369999999984
+      ],
+      "radius": 0.008249419053013199,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_middle",
+      "center": [
+        -0.00014042188195276435,
+        -0.0012052313444886873,
+        -0.01730036999999998
+      ],
+      "radius": 0.008357553177577949,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_middle",
+      "center": [
+        -8.187595315980225e-05,
+        -0.0012249862003647517,
+        -0.014300369999999979
+      ],
+      "radius": 0.008450168587044256,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_middle",
+      "center": [
+        0.00010547170908217749,
+        -0.001200668320874221,
+        -0.011300369999999976
+      ],
+      "radius": 0.008498885121440357,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_middle",
+      "center": [
+        -0.00016651273094063512,
+        -0.0007433918415086084,
+        -0.008300369999999974
+      ],
+      "radius": 0.008069905874603668,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_middle",
+      "center": [
+        -0.0014847683025352243,
+        0.0005850288764482129,
+        -0.005300369999999971
+      ],
+      "radius": 0.0066340864593368645,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_middle",
+      "center": [
+        -0.0029621084718238835,
+        0.0011813668022046656,
+        -0.0023003699999999683
+      ],
+      "radius": 0.0050087574317863835,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_middle",
+      "center": [
+        -0.004453056572299125,
+        0.0012267176601517124,
+        0.0006996300000000344
+      ],
+      "radius": 0.0033466619002371386,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_middle",
+      "center": [
+        -0.005944016282957536,
+        0.001272554618973801,
+        0.003699630000000037
+      ],
+      "radius": 0.0016845680090540635,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_distal",
+      "center": [
+        4.109537543816444e-07,
+        0.004364352939436022,
+        -0.02503954
+      ],
+      "radius": 0.0006778379180479793,
+      "fingertip": true
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_distal",
+      "center": [
+        7.622593467865471e-06,
+        0.00061309607963669,
+        -0.02203954
+      ],
+      "radius": 0.002577321604955092,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_distal",
+      "center": [
+        9.924293083689525e-07,
+        -0.0007955752416686547,
+        -0.01903954
+      ],
+      "radius": 0.003986294064450738,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_distal",
+      "center": [
+        0.003792963537546932,
+        -0.00011700372108547839,
+        -0.01603954
+      ],
+      "radius": 0.0033246938650148376,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_distal",
+      "center": [
+        0.004222015931327754,
+        0.00012851360491696073,
+        -0.013039540000000002
+      ],
+      "radius": 0.003096141451338818,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_distal",
+      "center": [
+        0.005672403565750082,
+        -0.0018356076294416244,
+        -0.010039540000000003
+      ],
+      "radius": 0.001932613336329092,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_distal",
+      "center": [
+        -0.000307086390065654,
+        0.0050379093963482426,
+        -0.007039540000000004
+      ],
+      "radius": 0.001534393078300724,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_distal",
+      "center": [
+        -0.007,
+        -0.0029170437500000007,
+        -0.004039540000000005
+      ],
+      "radius": 0.00095,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_distal",
+      "center": [
+        -0.007,
+        0.002498528125,
+        -0.0010395400000000055
+      ],
+      "radius": 0.00095,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_distal",
+      "center": [
+        -0.007,
+        -0.0018339293750000004,
+        0.0019604599999999937
+      ],
+      "radius": 0.00095,
+      "fingertip": false
+    },
+    {
+      "finger": 2,
+      "body": "l_middle_finger_distal",
+      "center": [
+        -0.007,
+        -0.0029170437500000007,
+        0.004960459999999993
+      ],
+      "radius": 0.00095,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_proximal_abd",
+      "center": [
+        -0.0027672996665994935,
+        0.0012085877105290751,
+        -0.04341999
+      ],
+      "radius": 0.0009180112406357868,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_proximal_abd",
+      "center": [
+        -0.0012636921978622126,
+        0.0008477408421162854,
+        -0.040419989999999996
+      ],
+      "radius": 0.0038220449625431473,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_proximal_abd",
+      "center": [
+        0.0006208051849213703,
+        2.32558811813479e-05,
+        -0.03741998999999999
+      ],
+      "radius": 0.006618125587825865,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_proximal_abd",
+      "center": [
+        0.0006818255796350679,
+        -0.0006638581043230717,
+        -0.03441998999999999
+      ],
+      "radius": 0.007481802723371455,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_proximal_abd",
+      "center": [
+        0.0008752364633580011,
+        -0.0013133228254179818,
+        -0.03141998999999999
+      ],
+      "radius": 0.008030438492835601,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_proximal_abd",
+      "center": [
+        0.0008906154764597925,
+        -0.0017787304094470577,
+        -0.028419989999999985
+      ],
+      "radius": 0.008383232847473684,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_proximal_abd",
+      "center": [
+        0.0008306562464014135,
+        -0.0018730652520945457,
+        -0.025419989999999983
+      ],
+      "radius": 0.008668138668304463,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_proximal_abd",
+      "center": [
+        0.000694238561105466,
+        -0.0019202185035484779,
+        -0.02241998999999998
+      ],
+      "radius": 0.008877990056914956,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_proximal_abd",
+      "center": [
+        0.000523343095565777,
+        -0.0020860279689722677,
+        -0.019419989999999977
+      ],
+      "radius": 0.009051371928676976,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_proximal_abd",
+      "center": [
+        0.0004252338680654767,
+        -0.0022345951232623147,
+        -0.016419989999999975
+      ],
+      "radius": 0.009147173354377293,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_proximal_abd",
+      "center": [
+        0.00034897053084662186,
+        -0.0024885374802474133,
+        -0.013419989999999972
+      ],
+      "radius": 0.009186953340483807,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_proximal_abd",
+      "center": [
+        0.00027569941370118606,
+        -0.0027958633162707023,
+        -0.01041998999999997
+      ],
+      "radius": 0.009205946741307555,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_proximal_abd",
+      "center": [
+        0.0002024779937284183,
+        -0.003103061133275754,
+        -0.007419989999999967
+      ],
+      "radius": 0.009224925748321252,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_proximal_abd",
+      "center": [
+        0.000230076593607147,
+        -0.0031778863768049522,
+        -0.004419989999999964
+      ],
+      "radius": 0.009227208016685718,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_proximal_abd",
+      "center": [
+        -7.515704651201683e-05,
+        -0.001786430645859025,
+        -0.0014199899999999613
+      ],
+      "radius": 0.007817728495160844,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_proximal_abd",
+      "center": [
+        -0.0001633955906048742,
+        -0.0029533491653302457,
+        0.0015800100000000414
+      ],
+      "radius": 0.005015410801868211,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_proximal_abd",
+      "center": [
+        -0.00043086895625835434,
+        -0.004635788903474987,
+        0.004580010000000044
+      ],
+      "radius": 0.0021162284154600942,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_proximal",
+      "center": [
+        -8.176185325330456e-05,
+        0.008581417672390405,
+        -0.02036156
+      ],
+      "radius": 0.0008680466302316208,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_proximal",
+      "center": [
+        0.0004171653649869591,
+        0.0065138077503278675,
+        -0.01736156
+      ],
+      "radius": 0.002936192249672132,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_proximal",
+      "center": [
+        -0.0009079153343446247,
+        0.00484008775633577,
+        -0.014361560000000002
+      ],
+      "radius": 0.004609911666917538,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_proximal",
+      "center": [
+        -0.0016393338352781468,
+        0.0031514703183748343,
+        -0.011361560000000003
+      ],
+      "radius": 0.006275352597142656,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_proximal",
+      "center": [
+        -0.00047985154996746317,
+        0.0014532710997207472,
+        -0.008361560000000004
+      ],
+      "radius": 0.007934327426589702,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_proximal",
+      "center": [
+        -0.00029918256170974235,
+        0.0006225519392508279,
+        -0.005361560000000005
+      ],
+      "radius": 0.008237147271431338,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_proximal",
+      "center": [
+        -0.000798860826972858,
+        -4.206672160177352e-06,
+        -0.0023615600000000056
+      ],
+      "radius": 0.007739183245662435,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_proximal",
+      "center": [
+        0.0008477730973640824,
+        -0.00011842822499795176,
+        0.0006384399999999936
+      ],
+      "radius": 0.006056846286191327,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_proximal",
+      "center": [
+        -0.0018337371720988055,
+        -0.012940813578553607,
+        0.003638439999999993
+      ],
+      "radius": 0.0042126744740754035,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_proximal",
+      "center": [
+        -0.001336714269027112,
+        -0.012922981336817421,
+        0.006638439999999992
+      ],
+      "radius": 0.0031686754208951925,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_proximal",
+      "center": [
+        -0.001593662647095307,
+        -0.012818303748466368,
+        0.009638439999999991
+      ],
+      "radius": 0.0018672500308872777,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_middle",
+      "center": [
+        -0.005064847403063481,
+        -0.0012339764598475122,
+        -0.03530037
+      ],
+      "radius": 0.0009088641487802071,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_middle",
+      "center": [
+        -0.002765867744372236,
+        -0.0009912729095571226,
+        -0.032300369999999995
+      ],
+      "radius": 0.003785460429090418,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_middle",
+      "center": [
+        -0.0006026062966470983,
+        -0.0002847248711681385,
+        -0.029300369999999992
+      ],
+      "radius": 0.006573630317560029,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_middle",
+      "center": [
+        0.0003180536479100943,
+        -0.0005366251675184201,
+        -0.02630036999999999
+      ],
+      "radius": 0.007471393389524123,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_middle",
+      "center": [
+        0.00015656044357409768,
+        -0.001023599878585826,
+        -0.023300369999999987
+      ],
+      "radius": 0.00803079930592893,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_middle",
+      "center": [
+        -0.00015338199220200476,
+        -0.001169881226017278,
+        -0.020300369999999984
+      ],
+      "radius": 0.008249419053013199,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_middle",
+      "center": [
+        -0.00014042188195276435,
+        -0.0012052313444886873,
+        -0.01730036999999998
+      ],
+      "radius": 0.008357553177577949,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_middle",
+      "center": [
+        -8.187595315980225e-05,
+        -0.0012249862003647517,
+        -0.014300369999999979
+      ],
+      "radius": 0.008450168587044256,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_middle",
+      "center": [
+        0.00010547170908217749,
+        -0.001200668320874221,
+        -0.011300369999999976
+      ],
+      "radius": 0.008498885121440357,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_middle",
+      "center": [
+        -0.00016651273094063512,
+        -0.0007433918415086084,
+        -0.008300369999999974
+      ],
+      "radius": 0.008069905874603668,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_middle",
+      "center": [
+        -0.0014847683025352243,
+        0.0005850288764482129,
+        -0.005300369999999971
+      ],
+      "radius": 0.0066340864593368645,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_middle",
+      "center": [
+        -0.0029621084718238835,
+        0.0011813668022046656,
+        -0.0023003699999999683
+      ],
+      "radius": 0.0050087574317863835,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_middle",
+      "center": [
+        -0.004453056572299125,
+        0.0012267176601517124,
+        0.0006996300000000344
+      ],
+      "radius": 0.0033466619002371386,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_middle",
+      "center": [
+        -0.005944016282957536,
+        0.001272554618973801,
+        0.003699630000000037
+      ],
+      "radius": 0.0016845680090540635,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_distal",
+      "center": [
+        4.0981684143845096e-07,
+        0.004364324963800574,
+        -0.02503954
+      ],
+      "radius": 0.0006778379434561714,
+      "fingertip": true
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_distal",
+      "center": [
+        7.622593467865471e-06,
+        0.00061309607963669,
+        -0.02203954
+      ],
+      "radius": 0.002577321604955092,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_distal",
+      "center": [
+        9.924293083689525e-07,
+        -0.0007955752416686547,
+        -0.01903954
+      ],
+      "radius": 0.003986294064450738,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_distal",
+      "center": [
+        0.003792963537546932,
+        -0.00011700372108547839,
+        -0.01603954
+      ],
+      "radius": 0.0033246938650148376,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_distal",
+      "center": [
+        0.004222015931327754,
+        0.00012851360491696073,
+        -0.013039540000000002
+      ],
+      "radius": 0.003096141451338818,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_distal",
+      "center": [
+        0.005672403565750082,
+        -0.0018356076294416244,
+        -0.010039540000000003
+      ],
+      "radius": 0.001932613336329092,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_distal",
+      "center": [
+        -0.000307086390065654,
+        0.0050379093963482426,
+        -0.007039540000000004
+      ],
+      "radius": 0.001534393078300724,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_distal",
+      "center": [
+        -0.007,
+        -0.0029170437500000007,
+        -0.004039540000000005
+      ],
+      "radius": 0.00095,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_distal",
+      "center": [
+        -0.007,
+        0.002498528125,
+        -0.0010395400000000055
+      ],
+      "radius": 0.00095,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_distal",
+      "center": [
+        -0.007,
+        -0.0018339293750000004,
+        0.0019604599999999937
+      ],
+      "radius": 0.00095,
+      "fingertip": false
+    },
+    {
+      "finger": 3,
+      "body": "l_ring_finger_distal",
+      "center": [
+        -0.007,
+        -0.0029170437500000007,
+        0.004960459999999993
+      ],
+      "radius": 0.00095,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_proximal_abd",
+      "center": [
+        0.004848983004116517,
+        -0.001052977618904505,
+        -0.03939017
+      ],
+      "radius": 0.0009403962282166653,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_proximal_abd",
+      "center": [
+        0.0018780629952560614,
+        -0.00024568026317892155,
+        -0.03639017
+      ],
+      "radius": 0.0039115851139615385,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_proximal_abd",
+      "center": [
+        5.766628736865323e-05,
+        -0.0017690102224232392,
+        -0.03339017
+      ],
+      "radius": 0.005003117574838548,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_proximal_abd",
+      "center": [
+        0.0012042440861338164,
+        -0.005106046857525954,
+        -0.030390169999999994
+      ],
+      "radius": 0.0020031549442317323,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_proximal_abd",
+      "center": [
+        0.0028602958172266523,
+        0.005721709763291697,
+        -0.02739016999999999
+      ],
+      "radius": 0.000899411374188483,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_proximal_abd",
+      "center": [
+        0.0014281566727995564,
+        0.0031778265911661385,
+        -0.02439016999999999
+      ],
+      "radius": 0.0038991005003137353,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_proximal_abd",
+      "center": [
+        0.001035154615086774,
+        5.939595697526582e-05,
+        -0.021390169999999986
+      ],
+      "radius": 0.006898765215809814,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_proximal_abd",
+      "center": [
+        -5.4586050603461073e-05,
+        -0.0020446009320836014,
+        -0.018390169999999983
+      ],
+      "radius": 0.008881972880477608,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_proximal_abd",
+      "center": [
+        -5.8612344741340896e-05,
+        -0.002264512374854857,
+        -0.01539016999999998
+      ],
+      "radius": 0.008986447813285846,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_proximal_abd",
+      "center": [
+        -7.505276220879815e-05,
+        -0.0024793046322018992,
+        -0.012390169999999978
+      ],
+      "radius": 0.009085765924933552,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_proximal_abd",
+      "center": [
+        -8.348135427311491e-05,
+        -0.0026496955762225684,
+        -0.009390169999999975
+      ],
+      "radius": 0.00913909550710028,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_proximal_abd",
+      "center": [
+        -6.973601645425007e-05,
+        -0.0028206662342023852,
+        -0.006390169999999973
+      ],
+      "radius": 0.009187455868043906,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_proximal_abd",
+      "center": [
+        0.0002774140306020987,
+        -0.0026628140758466496,
+        -0.00339016999999997
+      ],
+      "radius": 0.008919280881308852,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_proximal_abd",
+      "center": [
+        0.0004520608612839833,
+        -0.0005833374826757431,
+        -0.0003901699999999675
+      ],
+      "radius": 0.006726136262037756,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_proximal_abd",
+      "center": [
+        0.0011200732282997223,
+        0.0021031318465380344,
+        0.002609830000000035
+      ],
+      "radius": 0.003928974593991217,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_proximal_abd",
+      "center": [
+        0.0010775120455027132,
+        0.0048673209741840005,
+        0.005609830000000038
+      ],
+      "radius": 0.001055654998797591,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_proximal",
+      "center": [
+        0.00014995327533250273,
+        0.008508966127382838,
+        -0.020400679999999997
+      ],
+      "radius": 0.0008728725215631589,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_proximal",
+      "center": [
+        0.0004189910780275627,
+        -0.00560501741817197,
+        -0.017400679999999998
+      ],
+      "radius": 0.0033722618894240406,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_proximal",
+      "center": [
+        -0.0001734040023374887,
+        -0.0053907277904769665,
+        -0.014400679999999999
+      ],
+      "radius": 0.00554759250412639,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_proximal",
+      "center": [
+        -0.00092464199612982,
+        -0.00501451762533491,
+        -0.01140068
+      ],
+      "radius": 0.0075958724630676,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_proximal",
+      "center": [
+        -0.001645934354386252,
+        -0.004510261173311239,
+        -0.00840068
+      ],
+      "radius": 0.009458455103725377,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_proximal",
+      "center": [
+        -0.0025236867339598927,
+        -0.0036366901111788124,
+        -0.0054006800000000015
+      ],
+      "radius": 0.010936414811176031,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_proximal",
+      "center": [
+        -0.0002518979052493406,
+        -0.0025551853248868732,
+        -0.0024006800000000023
+      ],
+      "radius": 0.009104452333008503,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_proximal",
+      "center": [
+        0.0024624953605116165,
+        -0.0005849426850412219,
+        0.0005993199999999969
+      ],
+      "radius": 0.006237074910713518,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_proximal",
+      "center": [
+        0.005311471606698937,
+        -0.0007517328795642791,
+        0.003599319999999996
+      ],
+      "radius": 0.0032993651907325754,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_middle",
+      "center": [
+        0.004803838022372829,
+        -0.0011302403824617635,
+        -0.03333001
+      ],
+      "radius": 0.0009380125624361704,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_middle",
+      "center": [
+        0.0018160028321269077,
+        -0.000333273793530952,
+        -0.03033001
+      ],
+      "radius": 0.0039020509504000974,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_middle",
+      "center": [
+        -0.000550248246865984,
+        0.00011883396825209641,
+        -0.027330010000000002
+      ],
+      "radius": 0.006615703430439799,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_middle",
+      "center": [
+        -0.000287292515189831,
+        -0.0004032901520455525,
+        -0.024330010000000003
+      ],
+      "radius": 0.007537522251789962,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_middle",
+      "center": [
+        -0.00019310304275559607,
+        -0.0007547843514062198,
+        -0.021330010000000003
+      ],
+      "radius": 0.007873348519417275,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_middle",
+      "center": [
+        -0.0002477999478827477,
+        -0.0009466112600780162,
+        -0.018330010000000004
+      ],
+      "radius": 0.007967691378568132,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_middle",
+      "center": [
+        -0.0003024955339759498,
+        -0.00113844783195898,
+        -0.015330010000000005
+      ],
+      "radius": 0.008062029636623032,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_middle",
+      "center": [
+        -0.00035718171900477177,
+        -0.001330291308612098,
+        -0.012330010000000006
+      ],
+      "radius": 0.008156356684116737,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_middle",
+      "center": [
+        -0.00034245841654156764,
+        -0.0014718966672773782,
+        -0.009330010000000007
+      ],
+      "radius": 0.00820315690225649,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_middle",
+      "center": [
+        0.0010937298951842942,
+        -0.0003384026464012175,
+        -0.0063300100000000074
+      ],
+      "radius": 0.0070312692968625,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_middle",
+      "center": [
+        0.0023174745244172604,
+        0.0009730621079718541,
+        -0.0033300100000000082
+      ],
+      "radius": 0.0056733435579133145,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_middle",
+      "center": [
+        0.0036076036930318385,
+        0.001190800446435704,
+        -0.0003300100000000125
+      ],
+      "radius": 0.004215218156883305,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_middle",
+      "center": [
+        0.005007774667625956,
+        -1.5533703760962245e-05,
+        0.00266998999999999
+      ],
+      "radius": 0.002641485193938663,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_middle",
+      "center": [
+        0.006548346961107728,
+        -0.0003939538945901932,
+        0.005669989999999993
+      ],
+      "radius": 0.0009324967610472176,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_distal",
+      "center": [
+        4.5797553718506017e-07,
+        0.004960932589667175,
+        -0.02484885
+      ],
+      "radius": 0.000748667161748644,
+      "fingertip": true
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_distal",
+      "center": [
+        1.3885892575321261e-05,
+        0.00106281772862313,
+        -0.02184885
+      ],
+      "radius": 0.0026771378060832826,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_distal",
+      "center": [
+        8.386369235354223e-07,
+        -0.0003828805571248075,
+        -0.01884885
+      ],
+      "radius": 0.00405946291735401,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_distal",
+      "center": [
+        0.00384628367092602,
+        0.00032271938624805623,
+        -0.01584885
+      ],
+      "radius": 0.003293795346519581,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_distal",
+      "center": [
+        -0.004235604681225604,
+        0.000463543212917299,
+        -0.012848850000000002
+      ],
+      "radius": 0.00309278555538233,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_distal",
+      "center": [
+        0.00010344007356021005,
+        0.005752065440828028,
+        -0.009848850000000003
+      ],
+      "radius": 0.002154872748628331,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_distal",
+      "center": [
+        -0.007,
+        -0.00274323875,
+        -0.0038488500000000044
+      ],
+      "radius": 0.00095,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_distal",
+      "center": [
+        -0.007,
+        -0.00274323875,
+        -0.0008488500000000052
+      ],
+      "radius": 0.00095,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_distal",
+      "center": [
+        -0.007,
+        -0.001665381875,
+        0.002151149999999994
+      ],
+      "radius": 0.00095,
+      "fingertip": false
+    },
+    {
+      "finger": 4,
+      "body": "l_pinky_distal",
+      "center": [
+        -0.007,
+        -0.00274323875,
+        0.005151149999999993
+      ],
+      "radius": 0.00095,
+      "fingertip": false
+    }
+  ],
+  "joint_positions": [
+    -0.7894561608697722,
+    0.5965144400386019,
+    1.5636143643020783,
+    0.7230039906951646,
+    0.5078271933434851,
+    0.3261279842598708,
+    2.006514664863914,
+    0.7257643836556392,
+    0.6791901606099662,
+    0.15142910136707763,
+    1.794656664296684,
+    0.5479903781952284,
+    0.47356274066078785,
+    0.03536363078091134,
+    1.833999159645594,
+    0.964548533997171,
+    0.7189294772816675,
+    0.34239294548221244,
+    1.6761700363269414,
+    1.0215935816875266
+  ]
+}

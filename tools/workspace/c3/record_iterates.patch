@@ -1,0 +1,181 @@
+diff --git a/core/c3.cc b/core/c3.cc
+index f49b819..317056e 100644
+--- a/core/c3.cc
++++ b/core/c3.cc
+@@ -431,6 +431,7 @@ void C3::Solve(const VectorXd& x0) {
+   vector<VectorXd> w(N_, VectorXd::Zero(n_z_));
+   vector<MatrixXd> G = cost_matrices_.G;
+ 
++  qp_iterates_.clear();
+   drake::log()->debug("C3::Solve starting ADMM iterations.");
+ 
+   for (int iter = 0; iter < options_.admm_iter; iter++) {
+@@ -467,6 +468,11 @@ void C3::Solve(const VectorXd& x0) {
+     z_sol_->at(i).segment(n_x_, n_lambda_) *= AnDn_;
+   }
+ 
++  if (record_iterates_) {
++    // z_sol_'s λ is already unscaled here.
++    pre_rollout_solution_ = RecordCurrentSolution(options_.admm_iter, true,
++                                                  last_solve_failed_);
++  }
+   if (rollout_qp_) SolveFinalRollout(x0, G, WD, u_target);
+ 
+   auto finish = std::chrono::high_resolution_clock::now();
+@@ -598,8 +604,10 @@ vector<VectorXd> C3::SolveQP(const VectorXd& x0, const vector<MatrixXd>& G,
+   SetInitialGuessQP(x0, admm_iteration);
+ 
+   drake::log()->trace("C3::SolveQP calling solver.");
++  bool qp_ok = false;
+   try {
+     MathematicalProgramResult result = osqp_.Solve(prog_);
++    qp_ok = result.is_success();
+     if (!result.is_success()) {
+       const auto& details =
+           result.get_solver_details<drake::solvers::OsqpSolver>();
+@@ -617,9 +625,37 @@ vector<VectorXd> C3::SolveQP(const VectorXd& x0, const vector<MatrixXd>& G,
+     SetFallbackSolution(x0, is_final_solve);
+   }
+ 
++  if (record_iterates_) {
++    // z_sol_ holds this QP's solution (or the fallback), λ in scaled units.
++    const bool failed = !qp_ok;
++    RecordedSolution r = RecordCurrentSolution(admm_iteration, is_final_solve,
++                                               failed);
++    if (failed) r.x[N_] = x0;
++    for (auto& lambda : r.lambda) lambda *= AnDn_;
++    qp_iterates_.push_back(std::move(r));
++  }
++
+   return *z_sol_;
+ }
+ 
++C3::RecordedSolution C3::RecordCurrentSolution(int admm_iteration,
++                                               bool is_final_solve,
++                                               bool qp_failed) const {
++  RecordedSolution r;
++  r.admm_iteration = admm_iteration;
++  r.is_final_solve = is_final_solve;
++  r.qp_failed = qp_failed;
++  r.x.reserve(N_ + 1);
++  for (int i = 0; i < N_; ++i) {
++    r.x.push_back(z_sol_->at(i).segment(0, n_x_));
++    r.lambda.push_back(z_sol_->at(i).segment(n_x_, n_lambda_));
++    r.u.push_back(z_sol_->at(i).segment(n_x_ + n_lambda_, n_u_));
++  }
++  r.x.push_back(x_sol_final_.size() == n_x_ ? x_sol_final_
++                                            : Eigen::VectorXd(r.x.back()));
++  return r;
++}
++
+ /// When the QP solver fails to find a solution (either returns an
+ /// unsuccessful status or throws an exception), we fall back to holding the
+ /// current state with the previous solve's inputs. Zero inputs would drop
+diff --git a/core/c3.h b/core/c3.h
+index 5bb7934..7beea5f 100644
+--- a/core/c3.h
++++ b/core/c3.h
+@@ -269,6 +269,33 @@ class C3 {
+    */
+   const RolloutModeFixedQP* GetRolloutQP() const { return rollout_qp_.get(); }
+ 
++  /*!
++   * A recorded solution: N + 1 states (the last is the QP's terminal state),
++   * N forces in physical (unscaled) units and N inputs.
++   */
++  struct RecordedSolution {
++    std::vector<Eigen::VectorXd> x;
++    std::vector<Eigen::VectorXd> lambda;
++    std::vector<Eigen::VectorXd> u;
++    int admm_iteration = -1;  // admm_iter for the final QP
++    bool is_final_solve = false;
++    bool qp_failed = false;   // the QP fell back (SetFallbackSolution)
++  };
++
++  /*!
++   * Debugging aid, off by default. When on, Solve() records the solution of
++   * every QP (each ADMM iteration, then the final QP) and the solution Solve()
++   * would return without the final rollout (GetFullSolution before it is
++   * replaced; with end_on_qp_step false, the half step). Costs a copy per QP.
++   */
++  void SetRecordIterates(bool record) { record_iterates_ = record; }
++  const std::vector<RecordedSolution>& GetQPIterates() const {
++    return qp_iterates_;
++  }
++  const RecordedSolution& GetPreRolloutSolution() const {
++    return pre_rollout_solution_;
++  }
++
+   // Seed ADMM with a nominal contact trajectory in internal solver units.
+   // The caller can obtain a feasible seed by forward contact simulation.
+   void SetInitialProjection(const std::vector<Eigen::VectorXd>& trajectory) {
+@@ -526,6 +553,14 @@ class C3 {
+   // Final rollout + mode-fixed QP, only created if do_final_rollout is true
+   std::unique_ptr<RolloutModeFixedQP> rollout_qp_;
+ 
++  // SetRecordIterates
++  bool record_iterates_ = false;
++  std::vector<RecordedSolution> qp_iterates_;
++  RecordedSolution pre_rollout_solution_;
++  RecordedSolution RecordCurrentSolution(int admm_iteration,
++                                         bool is_final_solve,
++                                         bool qp_failed) const;
++
+  private:
+   /*!
+    * Runs the rollout and mode-fixed QP and overwrites the solution with its
+diff --git a/core/test/c3_with_rollout_test.cc b/core/test/c3_with_rollout_test.cc
+index 2869845..815fec6 100644
+--- a/core/test/c3_with_rollout_test.cc
++++ b/core/test/c3_with_rollout_test.cc
+@@ -239,3 +239,50 @@ TYPED_TEST(C3WithRolloutTest, ClosedLoopWithConstraints) {
+ }
+ 
+ }  // namespace
++
++namespace {
++
++// SetRecordIterates: one record per QP (each ADMM iteration, then the final
++// QP), and the pre-rollout solution is what Solve would have returned
++// without the rollout.
++TYPED_TEST(C3WithRolloutTest, RecordsQPIteratesAndPreRolloutSolution) {
++  this->options.end_on_qp_step = true;
++  this->options.do_final_rollout = std::nullopt;
++  auto plain = this->MakeSolver(false);
++  plain->Solve(this->x0);
++
++  this->options.do_final_rollout = true;
++  auto solver = this->MakeSolver();
++  EXPECT_TRUE(solver->GetQPIterates().empty());  // off by default
++  solver->SetRecordIterates(true);
++  solver->Solve(this->x0);
++
++  const auto& iterates = solver->GetQPIterates();
++  ASSERT_EQ(static_cast<int>(iterates.size()), this->options.admm_iter + 1);
++  for (int i = 0; i <= this->options.admm_iter; ++i) {
++    EXPECT_EQ(iterates[i].admm_iteration, i);
++    EXPECT_EQ(iterates[i].is_final_solve, i == this->options.admm_iter);
++    ASSERT_EQ(static_cast<int>(iterates[i].x.size()), this->N + 1);
++    ASSERT_EQ(static_cast<int>(iterates[i].lambda.size()), this->N);
++    ASSERT_EQ(static_cast<int>(iterates[i].u.size()), this->N);
++    EXPECT_TRUE(iterates[i].x[0].isApprox(this->x0, 1e-6));
++  }
++
++  // Without the rollout, the solve is identical (same problem, same solver),
++  // so the pre-rollout record matches the plain solver's solution.
++  const auto& pre = solver->GetPreRolloutSolution();
++  const auto z = plain->GetFullSolution();
++  for (int i = 0; i < this->N; ++i) {
++    EXPECT_TRUE(pre.x[i].isApprox(z[i].head(this->n), 1e-6)) << i;
++    EXPECT_TRUE(pre.lambda[i].isApprox(z[i].segment(this->n, this->m), 1e-6) ||
++                (pre.lambda[i] - z[i].segment(this->n, this->m)).norm() < 1e-8)
++        << i;
++  }
++  // The final QP record is the pre-rollout solution (end_on_qp_step).
++  EXPECT_TRUE(iterates.back().x[1].isApprox(pre.x[1], 1e-9));
++  // The returned solution is the mode-fixed QP's.
++  const auto& qp = solver->GetRolloutQP()->GetStateSolution();
++  EXPECT_TRUE(solver->GetFullSolution()[1].head(this->n).isApprox(qp[1], 1e-9));
++}
++
++}  // namespace

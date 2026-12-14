@@ -1,36 +1,36 @@
 group "simulations" {
     cmd "wuji_sim" {
-        exec = "bazel-bin/examples/wuji/wuji_sim --hold_during_llm_query --hand=left";
+        exec = "bazel-bin/examples/wuji/wuji_sim --glove_covers --hand=left";
         host = "localhost";
     }
 }
 
 group "operator" {
     cmd "visualizer" {
-        exec = "bazel-bin/examples/wuji/wuji_visualizer --hand=left --show_tip_boxes=none";
+        exec = "bazel-bin/examples/wuji/wuji_visualizer --glove_covers --hand=left --show_tip_boxes=none";
         host = "localhost";
     }
     cmd "query_wuji_pd" {
-        exec = "bazel-bin/examples/wuji/query_wuji_pd --hand=left";
+        exec = "bazel-bin/examples/wuji/query_wuji_pd --glove-covers --hand=left";
         host = "localhost";
     }
     cmd "query_wuji_pd_spline" {
-        exec = "bazel-bin/examples/wuji/query_wuji_pd --hand=left --spline";
+        exec = "bazel-bin/examples/wuji/query_wuji_pd --glove-covers --hand=left --spline";
         host = "localhost";
     }
 }
 
 group "controllers" {
     cmd "wuji_osc" {
-        exec = "bazel-bin/examples/wuji/wuji_osc_controller --trajectory_playback --force_tracking=false --hand=left";
+        exec = "bazel-bin/examples/wuji/wuji_osc_controller --glove_covers --trajectory_playback --force_tracking=false --hand=left";
         host = "localhost";
     }
     cmd "wuji_LLM_pd" {
-        exec = "bazel-bin/examples/wuji/wuji_LLM_pd_controller --hand=left";
+        exec = "bazel-bin/examples/wuji/wuji_LLM_pd_controller --glove_covers --hand=left";
         host = "localhost";
     }
     cmd "wuji_LLM_pd_spline" {
-        exec = "bazel-bin/examples/wuji/wuji_LLM_pd_controller --hand=left --spline";
+        exec = "bazel-bin/examples/wuji/wuji_LLM_pd_controller --glove_covers --hand=left --spline";
         host = "localhost";
     }
 }

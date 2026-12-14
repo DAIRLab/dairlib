@@ -78,6 +78,19 @@ cc_library(
 )
 
 cc_library(
+    name = "c3_inspector",
+    srcs = ["c3_inspector.cc"],
+    hdrs = ["c3_inspector.h"],
+    data = ["freeze_experiment.py"],
+    deps = [
+        ":meshcat_hide",
+        "//lcmtypes:lcmt_robot",
+        "@drake//:drake_shared_library",
+        "@gflags",
+    ],
+)
+
+cc_library(
     name = "object_state_triad",
     hdrs = ["object_state_triad.h"],
     deps = [":meshcat_hide", "//lcmtypes:lcmt_robot", "@drake//:drake_shared_library"],

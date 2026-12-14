@@ -19,11 +19,15 @@
 #include "drake/common/trajectories/piecewise_polynomial.h"
 #include "drake/lcm/drake_lcm.h"
 
+DEFINE_bool(glove_covers, false,
+            "The hardware's glove (urdf/<hand>_glove.urdf, as wuji_sim "
+            "--glove_covers): the OSC's dynamics include its cover pieces' "
+            "mass and inertia");
 DEFINE_string(hand, "right", "left or right hand");
 DEFINE_string(lcm_url, "udpm://239.255.76.67:7667?ttl=0", "LCM URL");
 DEFINE_bool(yaw_mpc, false, "Yaw task (yaw grasp)");
 DEFINE_bool(roll_mpc, false, "Roll task (roll grasp)");
-DEFINE_bool(force_tracking, true, "Track C3's XYZ fingertip force plan");
+DEFINE_bool(force_tracking, false, "Track C3's XYZ fingertip force plan");
 DEFINE_bool(external_force_task, true,
             "With force tracking: track C3's tip forces as OSC external-force "
             "variables; false: add them as joint torques J^T u after the OSC "
@@ -104,6 +108,7 @@ VectorXd Interpolate(const VectorXd& times, const MatrixXd& data, double t) {
 
 int DoMain(int argc, char** argv) {
   gflags::ParseCommandLineFlags(&argc, &argv, true);
+  SetGloveCovers(FLAGS_glove_covers);
   DRAKE_THROW_UNLESS(FLAGS_yaw_mpc != FLAGS_roll_mpc);
   const auto settings = FLAGS_roll_mpc ? RollGraspSettings(FLAGS_hand)
                                        : YawGraspSettings(FLAGS_hand);

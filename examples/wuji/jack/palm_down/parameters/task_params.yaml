@@ -17,7 +17,7 @@
 #   about the resting height at the subgoal's attitude, subgoal_tilt_tolerance_degrees from a stable resting attitude.
 object: jack
 scene: palm_down
-hand_xyz: [-0.00038380006174563053, 0.10003357358458853, 0.1007439690123476]  # 2026-12-08: quarter-size jack; make_task_folders rule (table grasp z + 2*JACK_REST - 0.05)
+hand_xyz: [-0.000383800061746, 0.100033573585, 0.117969767507]  # Cube table grasp z + 2 * jack resting height - 0.05 m.
 hand_rpy: [3.141592653589793, 0.0, 0.0]
 lcs_palm: table
 lcs_object_palm: spheres

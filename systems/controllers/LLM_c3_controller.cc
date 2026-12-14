@@ -195,19 +195,22 @@ LLMC3Controller::LLMC3Controller(
                                 sampling_c3_options_.planning_dt_position);
 
   auto x_desired_placeholder = vector<VectorXd>(N_ + 1, VectorXd::Zero(n_x_));
+  // The placeholder is never solved: no final rollout (it needs a factory).
+  C3Options placeholder_options = c3_options;
+  placeholder_options.do_final_rollout = false;
 
   if (sampling_c3_options_.projection_type == "MIQP") {
-    c3_curr_plan_ = std::make_unique<C3MIQP>(lcs_placeholder,
-                                             C3::CostMatrices(Q_, R_, G_, U_),
-                                             x_desired_placeholder, c3_options);
+    c3_curr_plan_ = std::make_unique<C3MIQP>(
+        lcs_placeholder, C3::CostMatrices(Q_, R_, G_, U_),
+        x_desired_placeholder, placeholder_options);
   } else if (sampling_c3_options_.projection_type == "QP") {
-    c3_curr_plan_ = std::make_unique<C3QP>(lcs_placeholder,
-                                           C3::CostMatrices(Q_, R_, G_, U_),
-                                           x_desired_placeholder, c3_options);
+    c3_curr_plan_ = std::make_unique<C3QP>(
+        lcs_placeholder, C3::CostMatrices(Q_, R_, G_, U_),
+        x_desired_placeholder, placeholder_options);
   } else if (sampling_c3_options_.projection_type == "C3+") {
-    c3_curr_plan_ = std::make_unique<C3Plus>(lcs_placeholder,
-                                             C3::CostMatrices(Q_, R_, G_, U_),
-                                             x_desired_placeholder, c3_options);
+    c3_curr_plan_ = std::make_unique<C3Plus>(
+        lcs_placeholder, C3::CostMatrices(Q_, R_, G_, U_),
+        x_desired_placeholder, placeholder_options);
   } else {
     std::cerr << ("Unknown projection type") << std::endl;
     DRAKE_THROW_UNLESS(false);
@@ -317,6 +320,11 @@ LLMC3Controller::LLMC3Controller(
       this->DeclareAbstractOutputPort("sampling_c3_debug",
                                       dairlib::lcmt_sampling_c3_debug(),
                                       &LLMC3Controller::OutputDebug)
+          .get_index();
+  c3_inspection_port_ =
+      this->DeclareAbstractOutputPort("c3_inspection",
+                                      dairlib::lcmt_c3_inspection(),
+                                      &LLMC3Controller::OutputC3Inspection)
           .get_index();
 
   plan_start_time_index_ = DeclareDiscreteState(1);
@@ -735,9 +743,12 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
           sampling_c3_options_.resolve_contacts_to,
           sampling_c3_options_.num_friction_directions_per_contact.value(),
           verbose_);
-  LCS lcs_curr = LCSFactory(plant_, *context_, plant_ad_, *context_ad_,
-                            resolved_contact_pairs, lcs_factory_options)
-                     .GenerateLCS();
+  // C3's final rollout (do_final_rollout) relinearizes with this factory
+  // during Solve, so it is kept with the plan (lcs_factory_curr_plan_).
+  auto lcs_factory = std::make_shared<LCSFactory>(
+      plant_, *context_, plant_ad_, *context_ad_, resolved_contact_pairs,
+      lcs_factory_options);
+  LCS lcs_curr = lcs_factory->GenerateLCS();
   // Revert context to current system state.
   UpdateModelContext(x_lcs_curr);
 
@@ -779,16 +790,26 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
     DRAKE_THROW_UNLESS(nominal_state.allFinite());
   }
   C3::CostMatrices c3_costmat(Q_, R_, G_, U_);
+  const bool final_rollout = c3_options.do_final_rollout.value_or(false);
+  if (final_rollout && c3_options.rollout_slack_costs.has_value() &&
+      c3_options.rollout_slack_costs->size() == 1) {
+    // One slack cost for every contact variable.
+    c3_options.rollout_slack_costs = std::vector<double>(
+        n_lambda_, c3_options.rollout_slack_costs->front());
+  }
+  c3::multibody::LCSFactory* rollout_factory =
+      final_rollout ? lcs_factory.get() : nullptr;
   if (sampling_c3_options_.projection_type == "MIQP") {
     c3_curr_plan_ = std::make_shared<C3MIQP>(lcs_curr, c3_costmat, x_desired,
-                                             c3_options);
+                                             c3_options, rollout_factory);
   } else if (sampling_c3_options_.projection_type == "QP") {
     c3_curr_plan_ = std::make_shared<C3QP>(lcs_curr, c3_costmat, x_desired,
-                                           c3_options);
+                                           c3_options, rollout_factory);
   } else if (sampling_c3_options_.projection_type == "C3+") {
     c3_curr_plan_ = std::make_shared<C3Plus>(lcs_curr, c3_costmat, x_desired,
-                                             c3_options);
+                                             c3_options, rollout_factory);
   }
+  lcs_factory_curr_plan_ = lcs_factory;
   if (acceleration_cost_ > 0)
     c3_curr_plan_->AddAccelerationCost(
         n_q_, acceleration_cost_num_v_ > 0 ? acceleration_cost_num_v_ : n_v_,
@@ -975,9 +996,22 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
   // }
 
   c3_curr_plan_->SetSolverOptions(solver_options_);
+  // The rollout's mode-fixed QP uses the same OSQP settings as C3's QPs.
+  c3_curr_plan_->SetRolloutQPSolverOptions(solver_options_);
+  c3_curr_plan_->SetRecordIterates(c3_inspection_);
   record_stage(2);
   c3_curr_plan_->Solve(plan_init_state);
   record_stage(3);
+  // The rollout moved the model contexts along its trajectory.
+  if (final_rollout) UpdateModelContext(x_lcs_curr);
+  if (c3_inspection_) {
+    ++inspection_solve_count_;
+    inspection_time_ = context.get_time();
+    inspection_is_c3_mode_ = is_doing_c3_;
+    inspection_plan_init_state_ = plan_init_state;
+    inspection_contact_pairs_ = resolved_contact_pairs;
+    inspection_lcs_factory_options_ = lcs_factory_options;
+  }
   // A failed solve (a QP fell back in C3) or a non-finite plan is never
   // executed: the stage ends, the hand freezes, and a new proposal is asked.
   bool solve_failed = c3_curr_plan_->last_solve_failed();
@@ -2268,6 +2302,212 @@ void LLMC3Controller::OutputDebug(
   debug_msg->lowest_orientation_error = lowest_orientation_error_;
   debug_msg->current_pos_error = current_position_error_;
   debug_msg->current_rot_error = current_orientation_error_;
+}
+
+namespace {
+// The contact (index into the resolved pairs) of each contact variable, -1
+// for slack variables, following LCSFactory's stacking (as the finger-lambda
+// loop in ComputePlan). Empty if the sizes do not add up.
+std::vector<int> ContactOfLambda(const std::string& contact_model,
+                                 const std::vector<int>& friction_dirs,
+                                 int n_contacts, int n_lambda) {
+  std::vector<int> owner;
+  owner.reserve(n_lambda);
+  const auto rays = [&](int c) {
+    return 2 * (c < static_cast<int>(friction_dirs.size()) ? friction_dirs[c]
+                                                           : 2);
+  };
+  if (contact_model == "anitescu") {
+    for (int c = 0; c < n_contacts; ++c) owner.insert(owner.end(), rays(c), c);
+  } else if (contact_model == "stewart_and_trinkle") {
+    owner.assign(n_contacts, -1);  // slack
+    for (int c = 0; c < n_contacts; ++c) owner.push_back(c);  // normal
+    for (int c = 0; c < n_contacts; ++c) owner.insert(owner.end(), rays(c), c);
+  } else {
+    for (int c = 0; c < n_contacts; ++c) owner.push_back(c);
+  }
+  if (static_cast<int>(owner.size()) != n_lambda) owner.clear();
+  return owner;
+}
+
+void Fill(const std::vector<VectorXd>& rows, int cols,
+          std::vector<std::vector<float>>* out) {
+  out->assign(rows.size(), std::vector<float>(cols, 0.f));
+  for (size_t i = 0; i < rows.size(); ++i)
+    for (int j = 0; j < cols && j < rows[i].size(); ++j)
+      (*out)[i][j] = rows[i][j];
+}
+}  // namespace
+
+void LLMC3Controller::OutputC3Inspection(
+    const drake::systems::Context<double>& context,
+    dairlib::lcmt_c3_inspection* out) const {
+  *out = dairlib::lcmt_c3_inspection();
+  out->utime = inspection_time_ * 1e6;
+  out->solve_count = inspection_solve_count_;
+  out->is_c3_mode = inspection_is_c3_mode_;
+  out->n_x = n_x_;
+  out->n_lambda = n_lambda_;
+  out->n_u = n_u_;
+  out->N = N_;
+  out->admm_iter = sampling_c3_options_.admm_iter;
+  out->joint_space = joint_space_;
+  out->n_actor = n_ee_;
+  out->num_objects = controller_params_.num_objects;
+  for (int i = 0; i < out->num_objects; ++i)
+    out->object_pose_start.push_back(n_ee_ + 7 * i);
+  out->solve_time = plan_timing_[3] * 1e-3;
+  out->num_layers = 0;
+  if (!c3_inspection_ || inspection_solve_count_ == 0 || !c3_curr_plan_ ||
+      inspection_plan_init_state_.size() != n_x_)
+    return;
+  const C3& c3 = *c3_curr_plan_;
+  const c3::RolloutModeFixedQP* rollout = c3.GetRolloutQP();
+  out->final_rollout = rollout != nullptr;
+
+  // Body of geometry B (the pair's second geometry) of each resolved contact.
+  const auto& pairs = inspection_contact_pairs_;
+  const int n_c = pairs.size();
+  std::unordered_map<GeometryId, drake::multibody::BodyIndex> geom_to_body;
+  for (drake::multibody::BodyIndex b(0); b < plant_.num_bodies(); ++b)
+    for (const auto& g :
+         plant_.GetCollisionGeometriesForBody(plant_.get_body(b)))
+      geom_to_body[g] = b;
+  std::vector<const drake::multibody::Body<double>*> body_B(n_c, nullptr);
+  for (int c = 0; c < n_c; ++c) {
+    const auto it = geom_to_body.find(pairs[c].second());
+    if (it != geom_to_body.end()) body_B[c] = &plant_.get_body(it->second);
+  }
+  const auto& factory_options = inspection_lcs_factory_options_;
+  const std::vector<int> owner = ContactOfLambda(
+      factory_options.contact_model,
+      factory_options.ResolveNumFrictionDirections(), n_c, n_lambda_);
+  if (owner.empty()) return;
+
+  // Contact geometry at a state: per contact, the witness point on B, the
+  // force basis of each of its contact variables, and B's pose.
+  struct Geometry {
+    std::vector<Vector3d> point;
+    std::vector<Vector3d> basis;  // per contact variable
+    std::vector<drake::math::RigidTransformd> X_WB;
+  };
+  const auto poses_at = [&](const VectorXd& x) {
+    UpdateModelContext(x);
+    std::vector<drake::math::RigidTransformd> X(n_c);
+    for (int c = 0; c < n_c; ++c)
+      if (body_B[c]) X[c] = plant_.EvalBodyPoseInWorld(*context_, *body_B[c]);
+    return X;
+  };
+  const auto geometry_at = [&](const VectorXd& x) {
+    Geometry g;
+    g.X_WB = poses_at(x);
+    const auto descriptions =
+        LCSFactory(plant_, *context_, plant_ad_, *context_ad_, pairs,
+                   factory_options)
+            .GetContactDescriptions();
+    g.point.assign(n_c, Vector3d::Zero());
+    g.basis.assign(n_lambda_, Vector3d::Zero());
+    for (int j = 0; j < n_lambda_ && j < static_cast<int>(descriptions.size());
+         ++j) {
+      if (owner[j] < 0 || descriptions[j].is_slack) continue;
+      g.basis[j] = descriptions[j].force_basis;
+      g.point[owner[j]] = descriptions[j].witness_point_B;
+    }
+    return g;
+  };
+
+  const auto add_layer = [&](const std::string& name, int kind, int iteration,
+                             bool ok, const std::vector<VectorXd>& x,
+                             const std::vector<VectorXd>& lambda,
+                             const std::vector<VectorXd>& u) {
+    dairlib::lcmt_c3_inspection_layer layer;
+    layer.name = name;
+    layer.kind = kind;
+    layer.admm_iteration = iteration;
+    layer.ok = ok;
+    layer.slack_norm = 0;
+    layer.n_x = n_x_;
+    layer.n_lambda = n_lambda_;
+    layer.n_u = n_u_;
+    layer.num_states = x.size();
+    layer.num_steps = lambda.size();
+    Fill(x, n_x_, &layer.x);
+    Fill(lambda, n_lambda_, &layer.lambda_sol);
+    Fill(u, n_u_, &layer.u);
+    layer.num_contacts = n_c;
+    layer.contact_point.assign(
+        layer.num_steps,
+        std::vector<std::vector<float>>(n_c, std::vector<float>(3, 0.f)));
+    layer.contact_force = layer.contact_point;
+    out->layers.push_back(std::move(layer));
+    return &out->layers.back();
+  };
+  // Net force and anchor of each contact at step k: the anchor is `from`'s
+  // witness point carried with B's body to the layer's state.
+  const auto set_forces = [&](dairlib::lcmt_c3_inspection_layer* layer, int k,
+                              const Geometry& from, const VectorXd& lambda,
+                              const VectorXd& x) {
+    const auto X = poses_at(x);
+    std::vector<Vector3d> force(n_c, Vector3d::Zero());
+    for (int j = 0; j < n_lambda_; ++j)
+      if (owner[j] >= 0) force[owner[j]] += lambda[j] * from.basis[j];
+    for (int c = 0; c < n_c; ++c) {
+      const Vector3d p = X[c] * (from.X_WB[c].inverse() * from.point[c]);
+      for (int a = 0; a < 3; ++a) {
+        layer->contact_point[k][c][a] = p[a];
+        layer->contact_force[k][c][a] = force[c][a];
+      }
+    }
+  };
+
+  // C3's LCS: linearized at the plan's initial state.
+  const Geometry initial = geometry_at(inspection_plan_init_state_);
+  const auto add_c3_layer = [&](const std::string& name, int kind,
+                                const C3::RecordedSolution& r) {
+    if (static_cast<int>(r.x.size()) != N_ + 1 ||
+        static_cast<int>(r.lambda.size()) != N_)
+      return;
+    auto* layer = add_layer(name, kind, r.admm_iteration, !r.qp_failed, r.x,
+                            r.lambda, r.u);
+    for (int k = 0; k < N_; ++k)
+      set_forces(layer, k, initial, r.lambda[k], r.x[k]);
+  };
+  const auto& iterates = c3.GetQPIterates();
+  // add_layer returns a pointer into out->layers: never reallocate.
+  out->layers.reserve(iterates.size() + 3);
+  for (size_t i = 0; i < iterates.size(); ++i) {
+    const auto& r = iterates[i];
+    add_c3_layer(r.is_final_solve
+                     ? std::string("final QP")
+                     : "ADMM QP " + std::to_string(r.admm_iteration + 1),
+                 0, r);
+  }
+  add_c3_layer("C3 solution", 1, c3.GetPreRolloutSolution());
+
+  if (rollout) {
+    const auto& rx = rollout->GetRolloutStateTrajectory();
+    const auto& rl = rollout->GetRolloutForceTrajectory();
+    const auto& ru = rollout->GetRolloutInputTrajectory();
+    std::vector<Geometry> step(N_);
+    for (int k = 0; k < N_; ++k) step[k] = geometry_at(rx[k]);
+    auto* layer = add_layer("LCS rollout", 2, -1, true, rx, rl, ru);
+    for (int k = 0; k < N_; ++k) set_forces(layer, k, step[k], rl[k], rx[k]);
+    const auto& qx = rollout->GetStateSolution();
+    const auto& ql = rollout->GetForceSolution();
+    layer = add_layer("mode-fixed QP", 3, -1, rollout->Succeeded(), qx, ql,
+                      rollout->GetInputSolution());
+    double slack = 0;
+    for (const auto& e : rollout->GetSlackSolution()) slack += e.squaredNorm();
+    layer->slack_norm = std::sqrt(slack);
+    for (int k = 0; k < N_; ++k) set_forces(layer, k, step[k], ql[k], qx[k]);
+  }
+  out->num_layers = out->layers.size();
+
+  // Revert the model contexts to the current system state.
+  const TimestampedVector<double>* lcs_x =
+      (TimestampedVector<double>*)this->EvalVectorInput(context,
+                                                        lcs_state_input_port_);
+  UpdateModelContext(lcs_x->get_data());
 }
 
 }  // namespace systems

@@ -113,6 +113,10 @@ def read_json_http_response(request, timeout_seconds, max_timeout_retries=1):
 LLM_BACKENDS = ("auto", "cli", "api")
 CODEX_CLI_ENV = "CODEX_CLI"    # optional path override for the `codex` executable
 CLAUDE_CLI_ENV = "CLAUDE_CLI"  # optional path override for the `claude` executable
+AGY_CLI_ENV = "AGY_CLI"        # optional path override for the Antigravity `agy` executable
+# Where agy keeps one SQLite file per conversation (<id>.db).
+AGY_CONVERSATIONS_ENV = "AGY_CONVERSATIONS_DIR"
+AGY_MAX_ARG_BYTES = 120_000
 # Both CLIs look sessions up from their working directory, so every call runs
 # in the same empty directory (also keeps repo files / CLAUDE.md / AGENTS.md
 # out of the model's context).
@@ -144,6 +148,11 @@ def resolve_llm_backend(provider, model, requested="auto"):
         raise ValueError(f"Unknown LLM backend '{requested}' (choose from {', '.join(LLM_BACKENDS)}).")
     if provider == "ollama":
         return "api"
+    if provider == "google":
+        if requested == "api":
+            raise ValueError("Google models are only available through the Antigravity CLI (agy); "
+                             "use --llm-backend auto or cli.")
+        return "cli"
     if provider == "anthropic" and not anthropic_model_in_claude_cli(model):
         if requested == "cli":
             raise ValueError(f"{model} is not available in the Claude CLI by default; use --llm-backend api.")
@@ -427,6 +436,129 @@ def claude_cli_request(model, prompt_content, system_context, resume_id=None,
         "usage": result.get("usage") or {},
         # Client-side estimate, cumulative over a resumed session's earlier turns.
         "total_cost_usd": result.get("total_cost_usd"),
+    }
+
+
+def _agy_conversation_files(conversation_id):
+    base = os.environ.get(AGY_CONVERSATIONS_ENV) or op.expanduser(
+        "~/.gemini/antigravity-cli/conversations")
+    db = op.join(base, f"{conversation_id}.db")
+    return [db, db + "-wal", db + "-shm"]
+
+
+def agy_snapshot_conversation(conversation_id):
+    """Copies an agy conversation's files; returns a snapshot handle or None.
+
+    agy resumes a conversation in place and cannot fork one, so a copy taken
+    before a request lets agy_restore_conversation roll the conversation back
+    (e.g. drop a rejected attempt). Restoring the files was checked to work
+    with agy 1.1.13; a copy under a new id is NOT accepted by agy.
+    """
+    if not conversation_id:
+        return None
+    files = _agy_conversation_files(conversation_id)
+    if not op.exists(files[0]):
+        print(f"[Antigravity Warning] Conversation file {files[0]} not found; "
+              "rejected attempts cannot be rolled back.")
+        return None
+    snap_dir = tempfile.mkdtemp(prefix="agy_snap_", dir=_cli_workdir())
+    saved = {}
+    for path in files:
+        if op.exists(path):
+            dst = op.join(snap_dir, op.basename(path))
+            shutil.copy2(path, dst)
+            saved[path] = dst
+    return {"id": conversation_id, "dir": snap_dir, "files": files, "saved": saved}
+
+
+def agy_restore_conversation(snapshot):
+    """Rolls a conversation back to a snapshot (the snapshot stays usable)."""
+    if not snapshot:
+        return
+    for path in snapshot["files"]:
+        if path in snapshot["saved"]:
+            shutil.copy2(snapshot["saved"][path], path)
+        elif op.exists(path):
+            os.remove(path)
+
+
+def agy_discard_snapshot(snapshot):
+    if snapshot:
+        shutil.rmtree(snapshot["dir"], ignore_errors=True)
+
+
+def agy_cli_request(model, prompt_content, system_context, resume_id=None, timeout=600):
+    """Runs one `agy -p` (Antigravity CLI) turn and returns an Anthropic-Message-shaped dict.
+
+    agy has no system-prompt flag, so system_context is sent at the top of a
+    new conversation's first message; a resumed conversation already holds it.
+    resume_id continues that conversation IN PLACE (agy cannot fork): use
+    agy_snapshot_conversation / agy_restore_conversation to undo a turn.
+    model is an agy model id with its effort suffix (gemini-4-hydrogen-high);
+    agy has no output-token limit flag. Its agent tools cannot be switched
+    off: the run uses plan mode and the terminal sandbox, and the prompt asks
+    for no tool use. The returned dict's "id" is the conversation id.
+    """
+    exe = _cli_executable(AGY_CLI_ENV, "agy")
+    text, images = _split_prompt_content(prompt_content)
+    if images:
+        raise LLMCLIError("The Antigravity CLI backend does not take image inputs.")
+    if not resume_id:
+        text = ("<system_instructions>\n" + (system_context or "") + CLI_NO_TOOLS_NOTE
+                + "\n</system_instructions>\n\n" + text)
+    # agy takes the prompt only as an argument, and Linux caps one argument at
+    # 128 KiB: a longer prompt goes in a file the model is asked to read.
+    prompt_file = None
+    if len(text.encode("utf-8")) > AGY_MAX_ARG_BYTES:
+        fd, prompt_file = tempfile.mkstemp(prefix="agy_prompt_", suffix=".md", dir=_cli_workdir())
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        print(f"[Antigravity] Prompt is {len(text.encode('utf-8')):,} bytes; sending it as {prompt_file}.")
+        text = (f"Your full message is in the file {prompt_file}. Read the whole file with your "
+                "file viewer (this is the only tool you may use), then do exactly what it says.")
+    cmd = [exe, f"-p={text}", "--output-format", "stream-json", "--model", model,
+           "--mode", "plan", "--sandbox", "--print-timeout", f"{int(timeout)}s"]
+    if resume_id:
+        cmd += ["--conversation", resume_id]
+    try:
+        proc = _run_cli(cmd, None, timeout + 30, "agy -p")
+    finally:
+        if prompt_file:
+            os.remove(prompt_file)
+
+    events = _parse_jsonl(proc.stdout)
+    texts, thinking, result, conversation_id = [], [], None, resume_id
+    for ev in events:
+        if ev.get("event") == "init":
+            conversation_id = ev.get("conversation_id") or conversation_id
+        elif ev.get("event") == "step_update":
+            step = ev.get("step_update") or {}
+            if step.get("step_type") == "agent_response":
+                if step.get("text_delta"):
+                    texts.append(step["text_delta"])
+                for key in ("thinking_delta", "thinking"):
+                    if isinstance(step.get(key), str):
+                        thinking.append(step[key])
+        elif ev.get("event") == "result":
+            result = ev.get("result") or {}
+    if result is None:
+        raise _cli_failure("agy -p", proc, "no result event returned")
+    if result.get("status") != "SUCCESS":
+        raise _cli_failure("agy -p", proc, result.get("error") or result.get("status"))
+    response = result.get("response") or "".join(texts)
+    usage = result.get("usage") or {}
+    content = []
+    if thinking:
+        content.append({"type": "thinking", "thinking": "".join(thinking)})
+    content.append({"type": "text", "text": response.strip()})
+    return {
+        "type": "message",
+        "id": result.get("conversation_id") or conversation_id,
+        "model": model,
+        "content": content,
+        "stop_reason": result.get("finished_reason"),
+        # agy: input_tokens exclude cache_read_tokens; output_tokens include thinking_tokens.
+        "usage": usage,
     }
 
 

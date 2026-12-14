@@ -1,28 +1,28 @@
 group "simulations" {
     cmd "wuji_sim" {
-        exec = "bazel-bin/examples/wuji/wuji_sim --hold_during_llm_query --hand=right --yaw_mpc --object=cube --publish_rate=1000 --grasp=table --cube_drop_height=0.002 --cube_yaw_degrees=0 --realtime_rate=1";
+        exec = "bazel-bin/examples/wuji/wuji_sim --glove_covers --hand=right --yaw_mpc --object=cube --publish_rate=1000 --grasp=table --cube_drop_height=0.002 --cube_yaw_degrees=0 --realtime_rate=1";
         host = "localhost";
     }
 }
 
 group "operator" {
     cmd "visualizer" {
-        exec = "bazel-bin/examples/wuji/wuji_visualizer --hand=right --grasp=table --meshcat_port=0 --show_tip_boxes=none";
+        exec = "bazel-bin/examples/wuji/wuji_visualizer --glove_covers --hand=right --grasp=table --meshcat_port=0 --show_tip_boxes=none";
         host = "localhost";
     }
     cmd "query_wuji" {
-        exec = "bazel-bin/examples/wuji/query_wuji --hand=right --grasp=table";
+        exec = "bazel-bin/examples/wuji/query_wuji --glove-covers --hand=right --grasp=table";
         host = "localhost";
     }
 }
 
 group "controllers" {
     cmd "wuji_osc" {
-        exec = "bazel-bin/examples/wuji/wuji_osc_controller --hand=right --yaw_grasp --force_tracking=false --grasp=table --torque_feedforward --controller_reposition --controller_frequency=1000";
+        exec = "bazel-bin/examples/wuji/wuji_osc_controller --glove_covers --hand=right --yaw_grasp --force_tracking=false --grasp=table --torque_feedforward --controller_reposition --controller_frequency=1000";
         host = "localhost";
     }
     cmd "wuji_LLM_c3" {
-        exec = "bazel-bin/examples/wuji/wuji_LLM_c3_controller --hand=right --yaw_grasp --grasp=table --osqp_settings_file=examples/wuji/parameters/osqp_options_joint_c3.yaml --controller_reposition";
+        exec = "bazel-bin/examples/wuji/wuji_LLM_c3_controller --glove_covers --hand=right --yaw_grasp --grasp=table --osqp_settings_file=examples/wuji/parameters/osqp_options_joint_c3.yaml --controller_reposition";
         host = "localhost";
     }
 }

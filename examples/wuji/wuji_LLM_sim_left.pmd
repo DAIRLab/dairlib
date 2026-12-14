@@ -1,24 +1,24 @@
 group "simulations" {
     cmd "wuji_sim" {
-        exec = "bazel-bin/examples/wuji/wuji_sim --hold_during_llm_query --hand=left --reduced_model";
+        exec = "bazel-bin/examples/wuji/wuji_sim --glove_covers --hand=left --reduced_model";
         host = "localhost";
     }
 }
 
 group "operator" {
     cmd "visualizer" {
-        exec = "bazel-bin/examples/wuji/wuji_visualizer --hand=left --reduced_model --meshcat_port=0 --show_tip_boxes=none";
+        exec = "bazel-bin/examples/wuji/wuji_visualizer --glove_covers --hand=left --reduced_model --meshcat_port=0 --show_tip_boxes=none";
         host = "localhost";
     }
     cmd "query_wuji" {
-        exec = "bazel-bin/examples/wuji/query_wuji --hand=left --reduced-model";
+        exec = "bazel-bin/examples/wuji/query_wuji --glove-covers --hand=left --reduced-model";
         host = "localhost";
     }
 }
 
 group "controllers" {
     cmd "wuji_LLM_c3" {
-        exec = "bazel-bin/examples/wuji/wuji_LLM_c3_controller --hand=left --reduced_model --llm_subgoals";
+        exec = "bazel-bin/examples/wuji/wuji_LLM_c3_controller --glove_covers --hand=left --reduced_model --llm_subgoals";
         host = "localhost";
     }
 }

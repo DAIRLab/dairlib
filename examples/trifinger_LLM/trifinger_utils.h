@@ -156,7 +156,8 @@ void OverrideFinalGoalXY(Settings*, const std::string& xy);
 // between two of its three ground-contacting capsule ends onto the opposite end
 // of its third arm. The topple is chosen at random by seed; the goal's pose is
 // the exact pivot about that edge, so it keeps the start's support height.
-void ToppleFinalGoal(Settings*, unsigned seed);
+// arm >= 0 (0-2) picks the toppling arm instead of the seed.
+void ToppleFinalGoal(Settings*, unsigned seed, int arm = -1);
 // The pose after toppling `start` (WXYZ quaternion, XYZ) over the edge opposite
 // its ground arm `arm` (0..2: the jack body's x, y, z capsule).
 // Surface clearance (m) between a fingertip sphere (radius 0.01) centered at
@@ -315,6 +316,13 @@ class TrifingerLlmController {
   // info, plus, for C3, its current and dynamically feasible plans, contact
   // forces and debug output.
   void PublishPlannerChannels(drake::lcm::DrakeLcmInterface*) const;
+  // C3 only: record and publish every solve's ADMM QPs, rollout and
+  // mode-fixed QP (lcmt_c3_inspection) on this channel, after the planner
+  // channels (empty: off).
+  void set_c3_inspection_channel(const std::string& channel) {
+    inspection_channel_ = channel;
+    if (c3_) c3_->set_c3_inspection(!channel.empty());
+  }
   ReducedModel model;
 
  private:
@@ -322,6 +330,7 @@ class TrifingerLlmController {
   void Advance(T&, const VectorXd&, double);
   lcmt_timestamped_saved_traj Reposition(const VectorXd&, double);
   Settings settings_;
+  std::string inspection_channel_;
   std::unique_ptr<systems::LLMC3Controller> c3_;
   std::unique_ptr<systems::LLMPDController> pd_;
   std::unique_ptr<Context> context_;
@@ -359,7 +368,10 @@ namespace dairlib::trifinger_llm {
 // With sampling (jack C3 only), TrifingerSamplingC3 chooses the samples and
 // subgoals instead of the LLM channels, and the chosen sample is published on
 // SAMPLING_C3_REPOSITION_TARGET.
+// A non-empty inspection_channel publishes lcmt_c3_inspection there (C3 only;
+// TrifingerLlmController::set_c3_inspection_channel).
 int RunController(const Settings&, const std::string& lcm_url, int steps,
                   bool pd, bool manual_start = false, bool spline = false,
-                  bool sampling = false);
+                  bool sampling = false,
+                  const std::string& inspection_channel = "");
 }

@@ -220,6 +220,7 @@ cc_library(
     srcs = ["wuji_LLM_c3_controller.cc"],
     local_defines = ["DAIRLIB_WUJI_NO_MAIN"],
     deps = [
+        "//systems/controllers:c3_inspection_publisher",
         "//systems/primitives:object_pose_noise",
         ":wuji_reduced_model",
         ":wuji_utils",
@@ -326,6 +327,7 @@ cc_binary(
     name = "wuji_visualizer",
     srcs = ["wuji_visualizer.cc"],
     deps = [
+        "//systems/visualization:c3_inspector",
         "//systems/primitives:object_pose_noise",
         "//systems/visualization:meshcat_figure_controls",
         "//systems/visualization:meshcat_hide",
@@ -369,6 +371,7 @@ cc_binary(
     name = "wuji_LLM_c3_controller",
     srcs = ["wuji_LLM_c3_controller.cc"],
     deps = [
+        "//systems/controllers:c3_inspection_publisher",
         "//systems/primitives:object_pose_noise",
         ":wuji_reduced_model",
         ":wuji_utils",
@@ -410,7 +413,8 @@ cc_binary(
 cc_binary(
     name = "wuji_contact_diagnostics",
     srcs = ["test/wuji_contact_diagnostics.cc"],
-    deps = [":wuji_utils", ":c3_controller_support", "//common:update_context", "@gflags"],
+    deps = [
+        "//systems/controllers:c3_inspection_publisher",":wuji_utils", ":c3_controller_support", "//common:update_context", "@gflags"],
     data = [":assets"],
 )
 
@@ -539,6 +543,7 @@ cc_test(
     args = ["--steps=2", "--lcm_url=memq://"],
     data = [":assets"],
     deps = [
+        "//systems/controllers:c3_inspection_publisher",
         "//systems/primitives:object_pose_noise",
         ":wuji_reduced_model",
         ":wuji_utils",
@@ -561,6 +566,7 @@ cc_test(
     args = ["--steps=2", "--hand=left", "--lcm_url=memq://"],
     data = [":assets"],
     deps = [
+        "//systems/controllers:c3_inspection_publisher",
         "//systems/primitives:object_pose_noise",
         ":wuji_reduced_model",
         ":wuji_utils",

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <future>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -22,7 +23,7 @@ struct RepositionParams {
   double acceleration{4.};      // rad/s^2, its acceleration limit
   double margin{.002};          // m, clearance while moving between postures
   double clearance{0};          // m, minimum signed distance at the target
-  double step{.05};             // rad, largest joint change between knots
+  double step{.15};             // rad, RRT extension: largest joint change per edge
   double sample{.02};           // s, spacing of the published path samples
   double tolerance{.05};        // rad: ready at once when every joint is this
                                 // close to the end and settled...
@@ -47,17 +48,25 @@ struct RepositionParams {
 //     no such move exists the transfer starts at the measured posture, with
 //     pairs closer than `margin` there only kept from getting deeper (the
 //     same for the target end in 3.); `margin` never rejects a request;
-//  2. transfer: to the retracted target, every knot and segment keeping
-//     `margin` (straight joint-space line, colliding knots projected out,
-//     colliding segments repaired with projected midpoints); if no such path
-//     exists, `margin` / 2 is tried, then paths through random detour
-//     postures at `margin` / 2 until the budget runs out;
+//  2. transfer: to the retracted target, every posture on the path keeping
+//     `margin` (checked every 0.01 rad of joint motion): the straight line
+//     if clear, else a few fingers at a time (breadth-first over which
+//     fingers have moved: a 4-joint RRT-Connect per finger, or 8 joints for
+//     two adjacent fingers, the others held; most of the time slice), else
+//     RRT-Connect over all 20 joint limits (then random shortcutting); half
+//     the remaining budget at `margin`, then at `margin` / 2 until the
+//     budget runs out. No full path: the fingers that reached their targets
+//     move, the others stay at their retracted start (as fingers blocked on
+//     the way); a request no IK can clear keeps the fewest fingers (one or
+//     two) at their measured joints;
 //  3. approach: a straight move into the target, the closest posture to the
-//     request with `clearance` (pairs closer at the target may only close in
-//     from the retracted side).
+//     request with `clearance` (support contacts: no deeper than at the
+//     start; pairs closer at the target may only close in from the
+//     retracted side).
 // Support contacts (palm and first links against the cube) may not get
 // deeper than at the start (or than `clearance`). Every returned path is
-// verified (CheckPath): it never intersects the cube, else it is rejected. Pairs that already
+// verified (CheckPath): it is rejected only if its final posture penetrates
+// the cube; small dips along the way are reported, not rejected. Pairs that already
 // overlap at the flat and initial postures (neighboring links within a
 // finger) are excluded as structural. Planning gives up after `budget`
 // seconds (it runs inside the controller loop); WUJI_REPOSITION_DEBUG=1
@@ -74,12 +83,13 @@ class JointRepositionPlanner {
   };
   Path Plan(const VectorXd& start, const VectorXd& request,
             const VectorXd& cube_pose, const RepositionParams& params);
-  // Empty if no finger link intersects the cube (at `cube_pose`) anywhere on
-  // the path, checked every `resolution` rad of joint motion: a link outside
-  // the cube at the start stays outside, one already inside (resting
-  // contact) gets no deeper. Else the first violation.
+  // Empty unless a finger link ends inside the cube (at `cube_pose`) at the
+  // path's final posture: a link outside the cube at the start ends outside,
+  // one already inside (resting contact) ends no deeper. Else that violation.
+  // `warning` (optional): the deepest such dip along the path, checked every
+  // `resolution` rad of joint motion (empty if none); never a rejection.
   std::string CheckPath(const Path& path, const VectorXd& cube_pose,
-                        double resolution = .01);
+                        double resolution = .01, std::string* warning = nullptr);
   // Smallest signed distance (m) over the checked pairs at hand posture q,
   // with the cube at the last planned pose.
   double MinDistance(const VectorXd& q);
@@ -112,14 +122,27 @@ class JointRepositionPlanner {
   bool Project(const VectorXd& desired, const VectorXd& guess, double bound,
                VectorXd* q);
   bool SegmentClear(const VectorXd& a, const VectorXd& b, double bound);
-  // Appends knots from a (excluded) to b: b itself when the segment is clear,
-  // else via projected midpoints, at most four levels deep.
-  bool Connect(const VectorXd& a, const VectorXd& b, double bound, int depth,
-               std::vector<VectorXd>* knots);
-  // Appends a path from a (excluded) to b keeping margin: the straight
-  // line in `step` knots, colliding knots projected, segments repaired.
-  bool Line(const VectorXd& a, const VectorXd& b, double margin, double step,
-            std::vector<VectorXd>* knots, std::string* error);
+  // Clear at b and every 0.01 rad between a and b (a itself not checked).
+  bool EdgeClear(const VectorXd& a, const VectorXd& b, double bound);
+  // Appends a path from a (excluded) to b keeping margin: the straight edge
+  // if clear, else RRT-Connect (`step` rad edges) and shortcutting. Gives up
+  // when Remaining() < reserve.
+  // fingers: bit f set = finger f's four joints move (a and b differ only
+  // there); samples vary only them. 31: all twenty (then shortcut).
+  bool Rrt(const VectorXd& a, const VectorXd& b, double margin, double step,
+           double reserve, std::vector<VectorXd>* knots, std::string* error,
+           int fingers = 31);
+  // Appends a path from a (excluded) to b moving one finger (or two adjacent
+  // fingers) at a time: breadth-first over which fingers have moved, each
+  // move an Rrt over its fingers; false when none reaches b before
+  // Remaining() < reserve.
+  // On failure, `partial` (if given) gets the path from a to the composite
+  // with the most fingers moved (`partial_set`, a finger bit set; 0: none).
+  bool FingerByFinger(const VectorXd& a, const VectorXd& b, double margin, double step,
+                      double reserve, std::vector<VectorXd>* knots,
+                      std::vector<VectorXd>* partial = nullptr, int* partial_set = nullptr);
+  // Shortcuts `path` in place (straight edges keeping margin).
+  void Shortcut(double margin, std::vector<VectorXd>* path);
   // Unfiltered pairs' smallest distance >= bound and every floor met.
   bool Clear(const VectorXd& q, double bound);
   // Unfiltered pairs closer than bound at q.
@@ -155,8 +178,8 @@ class JointRepositionPlanner {
 // holding the measured posture. When the plan is ready the entire path is
 // published once, timed from that moment, and the joint controller plays it
 // in sequence. Ready once the path has ended and the hand is at the target
-// or at rest (a finger blocked short of it is fine). Planning failure, or
-// large or lasting cube motion, requests a new LLM proposal.
+// or at rest (a finger blocked short of it is fine). Planning failure or
+// loss of the object requests a new LLM proposal.
 class JointRepositioner {
  public:
   JointRepositioner(const Settings& settings, const RepositionParams& params);
@@ -180,6 +203,7 @@ class JointRepositioner {
   void Reject(const std::string& reason, const VectorXd& q, double time);
   JointRepositionPlanner planner_;  // used only by the worker thread
   RepositionParams params_;
+  std::optional<double> rod_support_height_;  // palm or table top in world z
   VectorXd target_, rejected_;
   Eigen::Vector3d initial_cube_position_;
   Eigen::Quaterniond initial_cube_orientation_;

@@ -13,7 +13,9 @@
 #include "lcm/lcm_trajectory.h"
 #include "systems/robot_lcm_systems.h"
 #include "systems/primitives/object_pose_noise.h"
+#include "systems/visualization/c3_inspector.h"
 #include "systems/visualization/goal_object_ghost.h"
+#include "systems/visualization/meshcat_hide.h"
 #include "systems/visualization/meshcat_figure_controls.h"
 #include "systems/visualization/noisy_object_state_visualizer.h"
 #include "systems/visualization/object_state_triad.h"
@@ -82,14 +84,17 @@ int Main(int argc, char** argv) {
                                                alpha));
       meshcat->SetTransform(path, triad_axis_transforms[axis]);
     }
-    meshcat->SetProperty(triad + "/pose", "visible", false);
+    // Scene checkboxes are the user's (meshcat_hide.h): hide by scale until
+    // the first valid pose.
+    systems::HideByScale(meshcat.get(), triad + "/pose");
   }
   drake::geometry::MeshcatVisualizerParams vp;
   vp.prefix = "trifinger";
   vp.publish_period = 1 / vis.visualizer_publish_rate;
+  // MeshcatVisualizer sets its prefix's "visible" once, on its first draw.
+  vp.visible_by_default = vis.visualize_c3_state;
   drake::geometry::MeshcatVisualizer<double>::AddToBuilder(&builder, scene,
                                                            meshcat, vp);
-  meshcat->SetProperty(vp.prefix, "visible", vis.visualize_c3_state);
   using drake::geometry::Rgba;
   const auto color = [](const VectorXd& rgb, const Rgba& fallback) {
     return rgb.size() == 3 ? Rgba(rgb[0], rgb[1], rgb[2]) : fallback;
@@ -142,8 +147,10 @@ int Main(int argc, char** argv) {
   const std::array<drake::geometry::Rgba, 3> finger_colors{
       drake::geometry::Rgba(.9, .1, .1), drake::geometry::Rgba(.1, .75, .1),
       drake::geometry::Rgba(.15, .35, 1)};
-  // As c3_plan: the parent is user-controlled, the child follows freshness.
-  meshcat->SetProperty("sample_candidates/current", "visible", false);
+  // As c3_plan: the parent is user-controlled; the child follows freshness by
+  // scale (meshcat_hide.h), never by "visible".
+  systems::HideByScale(meshcat.get(), "sample_candidates/current");
+  int candidate_sets_created = 0;
   drake::lcm::Subscriber<lcmt_c3_state> final_goal(
       &bus, settings.channels.c3_final_target_state_channel);
   // trifinger_manual_start's slider fingertips, hidden once they go stale.
@@ -162,9 +169,11 @@ int Main(int argc, char** argv) {
   int c3_plan_knots = 0;  // Knots with spheres drawn so far.
   double c3_plan_time = -1;
   bool c3_plan_visible = false;
-  // The parent is user-controlled. Only the child follows plan freshness.
+  // The parent's "visible" is set once, here; afterwards it is the user's.
+  // The child follows plan freshness by scale.
   meshcat->SetProperty("c3_plan", "visible", vis.visualize_c3_plan_curr);
-  meshcat->SetProperty("c3_plan/current", "visible", false);
+  systems::HideByScale(meshcat.get(), "c3_plan/current");
+  int c3_plan_knots_created = 0;
   int64_t last_plan = 0;
   int64_t sample_count_at_reset = 0, mode_count_at_reset = 0;
   int64_t subgoal_count_at_reset = 0, final_goal_count_at_reset = 0;
@@ -181,7 +190,60 @@ int Main(int argc, char** argv) {
     const Vector3d origin(state[13], state[14], state[15]);
     meshcat->SetTransform(path + "/pose",
                           drake::math::RigidTransformd(orientation, origin));
-    meshcat->SetProperty(path + "/pose", "visible", true);
+  };
+  // Every drawing below is created once and then only moved, or hidden by
+  // scale (meshcat_hide.h): SetObject/SetLine/Delete would reset the user's
+  // Scene checkboxes.
+  using drake::math::RigidTransformd;
+  const auto set_segment = [&](const std::string& path, const Vector3d& a,
+                               const Vector3d& b, double radius) {
+    const Vector3d d = b - a;
+    if (!(d.norm() > 1e-7)) {
+      systems::HideByScale(meshcat.get(), path);
+      return;
+    }
+    Eigen::Matrix4d X = Eigen::Matrix4d::Identity();
+    X.topLeftCorner<3, 3>() =
+        drake::math::RotationMatrixd::MakeFromOneVector(d, 2).matrix() *
+        Vector3d(radius, radius, d.norm()).asDiagonal();
+    X.topRightCorner<3, 1>() = (a + b) / 2;
+    meshcat->SetTransform(path, X);
+  };
+  // The LLM sample's fingertips.
+  for (int i = 0; vis.visualize_sample_locations && i < 3; ++i) {
+    meshcat->SetObject("samples/" + kTips[i], drake::geometry::Sphere(.01),
+                       color(vis.sample_color, Rgba(1, 1, 0)));
+    systems::HideByScale(meshcat.get(), "samples/" + kTips[i]);
+  }
+  // trifinger_manual_start's preview: one sphere per shade, the right one
+  // shown.
+  const std::array<std::pair<std::string, Rgba>, 3> preview_shades{
+      std::pair<std::string, Rgba>{"clear", Rgba(0, .8, 1, .6)},
+      {"near", Rgba(1, .5, 0, .7)},
+      {"overlap", Rgba(1, 0, 0, .8)}};
+  for (const auto& tip : kTips)
+    for (const auto& [shade, rgba] : preview_shades) {
+      const std::string path = "manual_preview/" + tip + "/" + shade;
+      meshcat->SetObject(path, drake::geometry::Sphere(.01), rgba);
+      systems::HideByScale(meshcat.get(), path);
+    }
+  // Execution plan polylines as unit-cylinder segments, and the sample
+  // buffer as spheres, created as needed.
+  std::array<int, 3> execution_segments{0, 0, 0}, execution_created{0, 0, 0};
+  int buffer_created = 0;
+  const auto hide_execution = [&]() {
+    for (int i = 0; i < 3; ++i) {
+      for (int j = 0; j < execution_created[i]; ++j)
+        systems::HideByScale(meshcat.get(),
+                             "execution/" + kTips[i] + "/" + std::to_string(j));
+      execution_segments[i] = 0;
+    }
+  };
+  const auto hide_buffer = [&](int from) {
+    for (int i = 0; i < 3; ++i)
+      for (int j = from; j < buffer_created; ++j)
+        systems::HideByScale(meshcat.get(),
+                             "sample_buffer/" + kTips[i] + "/" + std::to_string(j));
   };
   std::unique_ptr<systems::ObjectStateTriad> true_triad;
   if (draw_triads)
@@ -238,11 +300,23 @@ int Main(int argc, char** argv) {
         std::vector<std::string>{object_path},
         std::vector<std::string>{"goal_object"}, hidden);
   }
+  // C3 inspector (--c3_inspection_channel): every C3 solve's ADMM QPs, C3
+  // solution, LCS rollout and mode-fixed QP.
+  systems::C3Inspector::Config inspector_config;
+  inspector_config.lcm_url = FLAGS_lcm_url;
+  inspector_config.object_model_files = {vis.object_vis_models.at(0)};
+  inspector_config.actor_radius = .008;
+  inspector_config.force_scale = .02;
+  const auto inspector =
+      systems::MakeC3InspectorFromFlags(meshcat, inspector_config);
   int64_t drawn_joints_count = 0;
   double last_time = -1;
   auto last_publish = std::chrono::steady_clock::now() - std::chrono::seconds(1);
   while (true) {
     bus.HandleSubscriptions(30);
+    // Before any skip below: the inspector stays live while the experiment
+    // is frozen.
+    if (inspector) inspector->Poll();
     if (figure) {
       figure->Poll();
       // A frozen experiment publishes nothing: keep the scene exactly as
@@ -274,27 +348,26 @@ int Main(int argc, char** argv) {
         noisy_drawn = false;
       }
       if (goal_ghost) goal_ghost->Reset();
-      meshcat->Delete("execution");
-      meshcat->Delete("c3_plan/current");
-      meshcat->SetProperty("c3_plan/current", "visible", false);
+      // Hide (never delete) the previous experiment's drawings.
+      hide_execution();
+      systems::HideByScale(meshcat.get(), "c3_plan/current");
       c3_plan_count = c3_plan.count();
       c3_plan_knots = 0;
       c3_plan_time = -1;
       c3_plan_visible = false;
       for (const auto& tip : kTips)
-        meshcat->SetProperty("samples/" + tip, "visible", false);
-      meshcat->Delete("sample_candidates/current");
-      meshcat->Delete("sample_buffer");
+        if (vis.visualize_sample_locations)
+          systems::HideByScale(meshcat.get(), "samples/" + tip);
+      systems::HideByScale(meshcat.get(), "sample_candidates/current");
+      hide_buffer(0);
       candidate_sets = 0;
       candidates_visible = false;
       sample_locations_count = sample_locations.count();
       sample_buffer_count = sample_buffer.count();
       if (draw_triads) {
-        meshcat->SetProperty("subgoal/pose", "visible", false);
-        meshcat->SetProperty("final_goal/pose", "visible", false);
+        systems::HideByScale(meshcat.get(), "subgoal/pose");
+        systems::HideByScale(meshcat.get(), "final_goal/pose");
       }
-      // Deleted groups come back visible: restore figure mode's defaults.
-      if (figure) figure->ApplyInitialVisibility();
       plant.SetPositions(&pc, cube, settings.sim.q_init_objects.at(0));
     }
     receiver.get_input_port().FixValue(rc.get(), joints.message());
@@ -312,7 +385,6 @@ int Main(int argc, char** argv) {
                           Eigen::Quaterniond(pose[0], pose[1], pose[2], pose[3])
                               .normalized(),
                           pose.tail<3>()));
-        meshcat->SetProperty("object/pose", "visible", true);
       }
     }
     if (noisy_state) {
@@ -349,10 +421,10 @@ int Main(int argc, char** argv) {
           !Eigen::Map<const Eigen::VectorXf>(points.data(), 9).isZero();
       for (int i = 0; i < 3; ++i) {
         const std::string path = "samples/" + kTips[i];
-        meshcat->SetProperty(path, "visible", valid);
-        if (!valid) continue;
-        meshcat->SetObject(path, drake::geometry::Sphere(.01),
-                           color(vis.sample_color, Rgba(1, 1, 0)));
+        if (!valid) {
+          systems::HideByScale(meshcat.get(), path);
+          continue;
+        }
         const Vector3d point =
             Eigen::Map<const Eigen::Vector3f>(points.data() + 3 * i)
                 .cast<double>();
@@ -372,15 +444,18 @@ int Main(int argc, char** argv) {
             for (int i = 0; i < 3; ++i) {
               const std::string path = "sample_candidates/current/" +
                                        std::to_string(k) + "/" + kTips[i];
-              if (k >= candidate_sets)
+              if (k >= candidate_sets_created)
                 meshcat->SetObject(path, drake::geometry::Sphere(.006),
                                    finger_colors[i]);
               meshcat->SetTransform(
                   path, drake::math::RigidTransformd(
                             Vector3d(points.block<3, 1>(3 * i, k))));
             }
-          for (int k = points.cols(); k < candidate_sets; ++k)
-            meshcat->Delete("sample_candidates/current/" + std::to_string(k));
+          candidate_sets_created =
+              std::max<int>(candidate_sets_created, points.cols());
+          for (int k = points.cols(); k < candidate_sets_created; ++k)
+            systems::HideByScale(
+                meshcat.get(), "sample_candidates/current/" + std::to_string(k));
           candidate_sets = points.cols();
         }
       }
@@ -393,7 +468,10 @@ int Main(int argc, char** argv) {
                   .count() < 1;
       if (fresh != candidates_visible) {
         candidates_visible = fresh;
-        meshcat->SetProperty("sample_candidates/current", "visible", fresh);
+        if (fresh)
+          meshcat->SetTransform("sample_candidates/current", RigidTransformd());
+        else
+          systems::HideByScale(meshcat.get(), "sample_candidates/current");
       }
     }
     if (vis.visualize_sample_buffer &&
@@ -402,15 +480,20 @@ int Main(int argc, char** argv) {
       const auto& buffer = sample_buffer.message();
       const int n = std::min(buffer.num_in_buffer, buffer.buffer_length);
       if (buffer.num_configurations == 9 && n > 0) {
-        for (int i = 0; i < 3; ++i) {
-          drake::perception::PointCloud cloud(n);
-          auto xyzs = cloud.mutable_xyzs();
-          for (int j = 0; j < n; ++j)
-            for (int a = 0; a < 3; ++a)
-              xyzs(a, j) = buffer.configurations[j][3 * i + a];
-          meshcat->SetObject("sample_buffer/" + kTips[i], cloud, .004,
-                             finger_colors[i]);
-        }
+        for (int i = 0; i < 3; ++i)
+          for (int j = 0; j < n; ++j) {
+            const std::string path =
+                "sample_buffer/" + kTips[i] + "/" + std::to_string(j);
+            if (j >= buffer_created)
+              meshcat->SetObject(path, drake::geometry::Sphere(.002),
+                                 finger_colors[i]);
+            meshcat->SetTransform(
+                path, RigidTransformd(Vector3d(buffer.configurations[j][3 * i],
+                                               buffer.configurations[j][3 * i + 1],
+                                               buffer.configurations[j][3 * i + 2])));
+          }
+        buffer_created = std::max(buffer_created, n);
+        hide_buffer(n);
       }
     }
     if (preview.count() != preview_count) {
@@ -427,22 +510,28 @@ int Main(int argc, char** argv) {
           Eigen::Map<const Eigen::VectorXf>(points.data(), 9).allFinite();
       VectorXd pose = plant.GetPositions(pc, cube);
       for (int i = 0; i < 3; ++i) {
-        const std::string path = "manual_preview/" + kTips[i];
-        meshcat->SetProperty(path, "visible", valid);
-        if (!valid) continue;
-        const Vector3d point =
-            Eigen::Map<const Eigen::Vector3f>(points.data() + 3 * i)
-                .cast<double>();
         // Fingertip-size spheres: red when overlapping the jack, orange within
         // 5 mm of it, cyan otherwise.
-        Rgba shade(0, .8, 1, .6);
-        if (jack) {
-          const double clearance = JackClearance(pose.head<7>(), point);
-          if (clearance < 0) shade = Rgba(1, 0, 0, .8);
-          else if (clearance < .005) shade = Rgba(1, .5, 0, .7);
+        int shown = -1;
+        Vector3d point = Vector3d::Zero();
+        if (valid) {
+          point = Eigen::Map<const Eigen::Vector3f>(points.data() + 3 * i)
+                      .cast<double>();
+          shown = 0;
+          if (jack) {
+            const double clearance = JackClearance(pose.head<7>(), point);
+            if (clearance < 0) shown = 2;
+            else if (clearance < .005) shown = 1;
+          }
         }
-        meshcat->SetObject(path, drake::geometry::Sphere(.01), shade);
-        meshcat->SetTransform(path, drake::math::RigidTransformd(point));
+        for (int j = 0; j < 3; ++j) {
+          const std::string path =
+              "manual_preview/" + kTips[i] + "/" + preview_shades[j].first;
+          if (j == shown)
+            meshcat->SetTransform(path, RigidTransformd(point));
+          else
+            systems::HideByScale(meshcat.get(), path);
+        }
       }
     }
     if (subgoal.count() > subgoal_count_at_reset)
@@ -461,10 +550,24 @@ int Main(int argc, char** argv) {
         if (saved.HasTrajectory("end_effector_position_target")) {
           const auto& points =
               saved.GetTrajectory("end_effector_position_target").datapoints;
-          for (int i = 0; i < 3; ++i)
-            meshcat->SetLine("execution/" + kTips[i],
-                             points.middleRows<3>(3 * i), 2,
-                             color(vis.c3_curr_ee_color, Rgba(.8, .8, .8)));
+          for (int i = 0; i < 3; ++i) {
+            const int segments = std::max<int>(points.cols() - 1, 0);
+            for (int j = 0; j < segments; ++j) {
+              const std::string path =
+                  "execution/" + kTips[i] + "/" + std::to_string(j);
+              if (j >= execution_created[i])
+                meshcat->SetObject(
+                    path, drake::geometry::Cylinder(1, 1),
+                    color(vis.c3_curr_ee_color, Rgba(.8, .8, .8)));
+              set_segment(path, points.block<3, 1>(3 * i, j),
+                          points.block<3, 1>(3 * i, j + 1), .001);
+            }
+            execution_created[i] = std::max(execution_created[i], segments);
+            for (int j = segments; j < execution_segments[i]; ++j)
+              systems::HideByScale(
+                  meshcat.get(), "execution/" + kTips[i] + "/" + std::to_string(j));
+            execution_segments[i] = segments;
+          }
         }
       }
     }
@@ -483,7 +586,7 @@ int Main(int argc, char** argv) {
               for (int i = 0; i < 3; ++i) {
                 const std::string path =
                     "c3_plan/current/knot" + std::to_string(k) + "/" + kTips[i];
-                if (k >= c3_plan_knots)
+                if (k >= c3_plan_knots_created)
                   meshcat->SetObject(
                       path, drake::geometry::Sphere(.01),
                       Rgba(1, .55, 0,
@@ -492,8 +595,11 @@ int Main(int argc, char** argv) {
                     path, drake::math::RigidTransformd(
                               Vector3d(knots.block<3, 1>(3 * i, k))));
               }
-            for (int k = knots.cols(); k < c3_plan_knots; ++k)
-              meshcat->Delete("c3_plan/current/knot" + std::to_string(k));
+            c3_plan_knots_created =
+                std::max<int>(c3_plan_knots_created, knots.cols());
+            for (int k = knots.cols(); k < c3_plan_knots_created; ++k)
+              systems::HideByScale(meshcat.get(),
+                                   "c3_plan/current/knot" + std::to_string(k));
             c3_plan_knots = knots.cols();
           }
         }
@@ -504,7 +610,10 @@ int Main(int argc, char** argv) {
                          mode.message().is_c3_mode;
       if (fresh != c3_plan_visible) {
         c3_plan_visible = fresh;
-        meshcat->SetProperty("c3_plan/current", "visible", fresh);
+        if (fresh)
+          meshcat->SetTransform("c3_plan/current", RigidTransformd());
+        else
+          systems::HideByScale(meshcat.get(), "c3_plan/current");
       }
     }
     last_time = time;

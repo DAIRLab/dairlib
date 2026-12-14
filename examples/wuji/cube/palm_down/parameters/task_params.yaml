@@ -10,13 +10,15 @@
 # palm_contact_spread_distance: >= 0, the environment group's contacts are spread out
 #   when more spheres than it resolves lie within this signed distance (m).
 # rod_goal_dx: rod, the goal is the start moved by this along world x (m).
+# cube_goal_yaw_deg: cube, the goal is the start turned by this about world z (deg);
+#   absent, a random axis-aligned orientation.
 # start_fitted: helpers/fit_task_start.py wrote the start (sim_params q_init_*) and
 #   hand pose; make_task_folders.py then keeps them.
 # Python-only (query_wuji.py validate_task_subgoal): subgoal_height_tolerance (m)
 #   about the resting height at the subgoal's attitude, subgoal_tilt_tolerance_degrees from a stable resting attitude.
 object: cube
 scene: palm_down
-hand_xyz: [-0.00038380006174563053, 0.10003357358458853, 0.08620177310017178]  # 2026-12-08: 4 cm cube; hand lowered (34 mm below the 5 cm-era 0.1202) so the palm clears a pivoting cube by ~5.7 mm (test/palm_down_c3/palm_clear.py)
+hand_xyz: [-0.00038380006174563053, 0.10003357358458853, 0.11420177310017178]  # 2026-12-09: raised 28 mm from 0.0862 (user: fingers could lie flat on the table); fingertips now reach only ~6-10 mm into the table (scratchpad table_reach.py)
 hand_rpy: [3.141592653589793, 0.0, 0.0]
 lcs_palm: table
 lcs_object_palm: spheres
@@ -24,6 +26,7 @@ lcs_cube_edge_spheres: false
 cube_max_dx: 0.02
 palm_contact_spread_distance: -1
 rod_goal_dx: 0.0
+cube_goal_yaw_deg: 180.0
 start_fitted: false
 subgoal_height_tolerance: 0.005
 subgoal_tilt_tolerance_degrees: 5

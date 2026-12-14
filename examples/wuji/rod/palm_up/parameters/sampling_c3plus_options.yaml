@@ -88,7 +88,7 @@ projection_type: 'C3+'     # 'MIQP' or 'QP' or 'C3+'
 contact_model: 'anitescu'   # 'stewart_and_trinkle' or 'anitescu'.
 warm_start: false
 scale_lcs: true
-end_on_qp_step: false
+end_on_qp_step: true
 solve_time_filter_alpha: 0.5
 publish_frequency: 0
 penalize_input_change: false  # Penalize (u-u_prev) instead of u.
@@ -127,7 +127,7 @@ use_predicted_x0_reset_mechanism: false  # Resets if prediction is too far.
 # four closest (cube collision mesh, convex palm tile) pairs (--lcs_cube_palm
 # mesh), for 13 contacts and 52 force rays.
 # Friction is a conservative bound for the tip/cube and URDF palm materials.
-mu_per_pair_type: [0.4, 0.4, 0.4, 0.4, 0.4, 0.4]  # the sim friction
+mu_per_pair_type: [0.2, 0.2, 0.2, 0.2, 0.2, 0.2]  # the sim friction
 
 resolve_contacts_to_lists: [[2, 2, 2, 2, 2, 4]]
 
@@ -156,7 +156,7 @@ include_fixed_environment: true
 # Set 4x4 portion of Q for quaternion based on current and desired quaternion.
 use_quaternion_dependent_cost: true
 # Replaces Q's quaternion block directly; w_Q does not multiply this weight.
-q_quaternion_dependent_weight: 30000
+q_quaternion_dependent_weight: 3000000
 q_quaternion_dependent_regularizer_fraction: 0
 
 Kp_for_ee_pd_rollout: [80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80]
@@ -167,13 +167,13 @@ Kd_for_ee_pd_rollout: [18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 1
 # Increasing all of them together substantially increases OSQP solve time.
 w_Q: 1
 w_R: 1
-w_G: 1
+w_G: 0.1
 w_U: 1
 
 q_vector: [80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80,
             1, 1, 1, 1, 5000000, 5000000, 500000,
             3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
-            1, 1, 1, 10, 10, 10]
+            1, 1, 1, 1, 1, 1]
 r_vector: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
 
 final_augmented_cost_contact_scaling: 30

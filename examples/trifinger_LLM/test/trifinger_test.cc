@@ -991,6 +991,116 @@ TEST(Trifinger, C3KeepsSolvingAfterContactNearWorkspaceBounds) {
                 (p.array() <= s.c3_upper.array() + 5e-4).all());
   }
 }
+// C3 inspector: with inspection on, the controller reports every ADMM QP,
+// the C3 solution before the final rollout and, with do_final_rollout, the
+// rollout and mode-fixed QP (whose solution is the executed plan). Off, no
+// layers; without the rollout, no rollout layers.
+TEST(Trifinger, C3InspectionReportsAdmmIteratesRolloutAndModeFixedQP) {
+  VectorXd x(31);
+  x << .0599331483, .0384480394, .0594717972,
+      .0150387473, -.0763261095, .0528906509,
+      -.0661523044, -.0011030028, .0412062556,
+      .9961367249, .0000015906, -.0000009477, -.0878708735,
+      -.0059914021, -.0085557243, .0519974381,
+      .0000401789, -.0000638341, .0000244255,
+      -.0008848306, .0006725197, .0039278916,
+      .0005233102, .0027651661, .0007399231,
+      -.0000023060, .0000014060, -.0000781576,
+      -.0000081185, -.0000125514, -.0000000083;
+  const auto solve = [&](bool inspect, bool rollout) {
+    Settings s;
+    for (auto* options : {&s.controller.sampling_c3_options.c3_options_pose,
+                          &s.controller.sampling_c3_options.c3_options_position}) {
+      options->do_final_rollout = rollout;
+      options->rollout_slack_costs = std::vector<double>{1e3};
+    }
+    auto model = std::make_shared<ReducedModel>();
+    auto controller = std::make_shared<systems::LLMC3Controller>(
+        *model->plant, model->context, *model->autodiff,
+        model->ad_context.get(), model->pairs, s.controller, 3);
+    controller->set_c3_inspection(inspect);
+    auto context = controller->CreateDefaultContext();
+    VectorXd target = s.final;
+    target.head(9) << .04, .081, .05, .09, -.07, .05, -.09, -.07, .05;
+    target.segment<4>(9) = Eigen::Vector4d(.9553, 0, 0, -.2955).normalized();
+    target.segment<3>(13) = Vector3d(0, -.01, .052);
+    lcmt_radio_out radio{};
+    radio.channel[12] = 1;
+    controller->get_input_port_radio().FixValue(context.get(), radio);
+    controller->get_input_port_sample().FixValue(context.get(), target.head(9).eval());
+    controller->get_input_port_target().FixValue(context.get(), target);
+    controller->get_input_port_final_target().FixValue(context.get(), s.final);
+    controller->get_input_port_reposition_ready().FixValue(context.get(), VectorXd::Ones(1));
+    context->SetTime(1.);
+    systems::TimestampedVector<double> measured(x);
+    measured.set_timestamp(1.);
+    controller->get_input_port_lcs_state().FixValue(context.get(), measured);
+    auto discrete = controller->AllocateDiscreteVariables();
+    controller->CalcForcedDiscreteVariableUpdate(*context, discrete.get());
+    context->get_mutable_discrete_state().SetFrom(*discrete);
+    const auto inspection = controller->get_output_port_c3_inspection()
+                                .Eval<lcmt_c3_inspection>(*context);
+    const auto plan = controller->current_plan()->GetFullSolution();
+    // Where the model context was left (the rollout and the inspection port
+    // move it and must put it back).
+    const VectorXd q = model->plant->GetPositions(*model->context);
+    return std::make_tuple(inspection, plan, s.controller.sampling_c3_options,
+                           q);
+  };
+
+  const auto [off, plan_off, options, q_off] = solve(false, true);
+  EXPECT_EQ(off.num_layers, 0);
+  EXPECT_TRUE(off.layers.empty());
+
+  const int admm = options.admm_iter;
+  const int N = options.N;
+  const auto [plain, plain_plan, _1, q_plain] = solve(true, false);
+  EXPECT_FALSE(plain.final_rollout);
+  ASSERT_EQ(plain.num_layers, admm + 2);  // ADMM QPs + final QP + C3 solution
+  for (int i = 0; i <= admm; ++i) {
+    EXPECT_EQ(plain.layers[i].kind, 0);
+    EXPECT_EQ(plain.layers[i].admm_iteration, i);
+  }
+  EXPECT_EQ(plain.layers.back().kind, 1);
+  // Without the rollout, the C3 solution layer is the executed plan.
+  for (int k = 0; k < N; ++k)
+    for (int j = 0; j < 31; ++j)
+      EXPECT_NEAR(plain.layers.back().x[k][j], plain_plan[k][j], 1e-5);
+
+  const auto [full, full_plan, _2, q_full] = solve(true, true);
+  // Same context with or without the rollout and the inspection.
+  EXPECT_TRUE(q_off.isApprox(q_plain, 1e-12));
+  EXPECT_TRUE(q_full.isApprox(q_plain, 1e-12));
+  EXPECT_TRUE(full.final_rollout);
+  ASSERT_EQ(full.num_layers, admm + 4);
+  EXPECT_EQ(full.layers[admm + 2].kind, 2);
+  EXPECT_EQ(full.layers[admm + 3].kind, 3);
+  const auto& mode_fixed = full.layers[admm + 3];
+  // The executed plan is the mode-fixed QP's (or the rollout if it failed).
+  for (int k = 0; k < N; ++k)
+    for (int j = 0; j < 31; ++j)
+      EXPECT_NEAR(mode_fixed.x[k][j], full_plan[k][j], 1e-5);
+  // The rollout starts at the measured state; every layer is complete and
+  // finite, with one anchor and force per resolved contact and step.
+  for (int j = 0; j < 31; ++j)
+    EXPECT_NEAR(full.layers[admm + 2].x[0][j], x[j], 1e-5);
+  double total_force = 0;
+  for (const auto& layer : full.layers) {
+    ASSERT_EQ(layer.num_states, N + 1);
+    ASSERT_EQ(layer.num_steps, N);
+    ASSERT_GT(layer.num_contacts, 0);
+    for (int k = 0; k < N; ++k)
+      for (int c = 0; c < layer.num_contacts; ++c)
+        for (int a = 0; a < 3; ++a) {
+          ASSERT_TRUE(std::isfinite(layer.contact_point[k][c][a]));
+          ASSERT_TRUE(std::isfinite(layer.contact_force[k][c][a]));
+          EXPECT_LT(std::abs(layer.contact_point[k][c][a]), .5);
+          total_force += std::abs(layer.contact_force[k][c][a]);
+        }
+  }
+  EXPECT_GT(total_force, 0);  // the fingers push the cube
+}
+
 TEST(Trifinger, OscOptionalThreeFingerForceTasks) {
   Settings s;
   s.execution.force_tracking = true;

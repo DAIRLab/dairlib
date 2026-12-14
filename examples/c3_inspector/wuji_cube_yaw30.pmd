@@ -1,0 +1,76 @@
+# C3 inspector test: 30 degree in-hand cube yaw with the Wuji hand (cube/palm_up). See examples/c3_inspector/README.md.
+group "simulations" {
+    cmd "wuji_sim" {
+        exec = "bazel-bin/examples/wuji/wuji_sim --glove_covers --task=cube/palm_up --hand=right --yaw_mpc --object=cube --publish_rate=1000 --cube_drop_height=0.002 --cube_yaw_degrees=0 --realtime_rate=1";
+        host = "localhost";
+    }
+}
+
+group "operator" {
+    cmd "visualizer" {
+        exec = "bazel-bin/examples/wuji/wuji_visualizer --glove_covers --task=cube/palm_up --hand=right --meshcat_port=0 --show_tip_boxes=none --c3_inspection_channel=C3_INSPECTION --c3_inspection_freeze=wuji/wuji_sim,wuji/wuji_osc_controller,wuji/wuji_LLM_c3_controller,drivers/wuji_cube_yaw_driver.py";
+        host = "localhost";
+    }
+    cmd "driver" {
+        exec = "python3 examples/c3_inspector/drivers/wuji_cube_yaw_driver.py --task=cube/palm_up --yaw_deg=30";
+        host = "localhost";
+    }
+}
+
+group "controllers" {
+    cmd "wuji_osc" {
+        exec = "bazel-bin/examples/wuji/wuji_osc_controller --glove_covers --task=cube/palm_up --hand=right --yaw_grasp --force_tracking=false --torque_feedforward --controller_reposition --controller_frequency=1000";
+        host = "localhost";
+    }
+    cmd "c3_rollout" {
+        exec = "bazel-bin/examples/wuji/wuji_LLM_c3_controller --glove_covers --task=cube/palm_up --hand=right --yaw_grasp --osqp_settings_file=examples/wuji/cube/palm_up/parameters/osqp_options_joint_c3.yaml --controller_reposition --goal_seed=0 --c3_inspection_channel=C3_INSPECTION --do_final_rollout=true --rollout_slack_cost=1e4";
+        host = "localhost";
+    }
+    cmd "c3_no_rollout" {
+        exec = "bazel-bin/examples/wuji/wuji_LLM_c3_controller --glove_covers --task=cube/palm_up --hand=right --yaw_grasp --osqp_settings_file=examples/wuji/cube/palm_up/parameters/osqp_options_joint_c3.yaml --controller_reposition --goal_seed=0 --c3_inspection_channel=C3_INSPECTION --do_final_rollout=false";
+        host = "localhost";
+    }
+}
+
+group "debug" {
+    cmd "lcm-spy" {
+        exec = "bazel-bin/lcmtypes/dair-lcm-spy";
+        host = "localhost";
+    }
+}
+
+script "start_test_rollout" {
+    stop cmd "driver";
+    stop cmd "c3_rollout";
+    stop cmd "c3_no_rollout";
+    stop cmd "wuji_osc";
+    stop cmd "wuji_sim";
+    wait ms 1000;
+    start cmd "wuji_osc";
+    start cmd "wuji_sim";
+    wait ms 5000;
+    start cmd "c3_rollout";
+    start cmd "driver";
+}
+
+script "start_test_no_rollout" {
+    stop cmd "driver";
+    stop cmd "c3_rollout";
+    stop cmd "c3_no_rollout";
+    stop cmd "wuji_osc";
+    stop cmd "wuji_sim";
+    wait ms 1000;
+    start cmd "wuji_osc";
+    start cmd "wuji_sim";
+    wait ms 5000;
+    start cmd "c3_no_rollout";
+    start cmd "driver";
+}
+
+script "end_test" {
+    stop cmd "driver";
+    stop cmd "c3_rollout";
+    stop cmd "c3_no_rollout";
+    stop cmd "wuji_osc";
+    stop cmd "wuji_sim";
+}

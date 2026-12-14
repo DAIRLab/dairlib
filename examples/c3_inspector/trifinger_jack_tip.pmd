@@ -1,0 +1,78 @@
+# C3 inspector test: single jack tip (topple over arm 1) with the TriFinger. See examples/c3_inspector/README.md.
+group "simulations" {
+    cmd "trifinger_sim" {
+        exec = "bazel-bin/examples/trifinger_LLM/trifinger_sim --task=jack";
+        host = "localhost";
+    }
+}
+
+group "operator" {
+    cmd "visualizer" {
+        exec = "bazel-bin/examples/trifinger_LLM/trifinger_visualizer --task=jack --c3_inspection_channel=C3_INSPECTION --c3_inspection_freeze=trifinger_LLM/trifinger_sim,trifinger_LLM/trifinger_osc_controller,trifinger_LLM/trifinger_LLM_c3_controller,drivers/trifinger_jack_tip_driver.py";
+        host = "localhost";
+    }
+    cmd "driver" {
+        exec = "python3 examples/c3_inspector/drivers/trifinger_jack_tip_driver.py --arm=1";
+        host = "localhost";
+    }
+}
+
+group "controllers" {
+    cmd "trifinger_osc" {
+        exec = "bazel-bin/examples/trifinger_LLM/trifinger_osc_controller --task=jack";
+        host = "localhost";
+    }
+    cmd "c3_rollout" {
+        exec = "bazel-bin/examples/trifinger_LLM/trifinger_LLM_c3_controller --task=jack --manual --topple_arm=1 --goal_seed=0 --c3_inspection_channel=C3_INSPECTION --do_final_rollout=true --rollout_slack_cost=1e4";
+        host = "localhost";
+    }
+    cmd "c3_no_rollout" {
+        exec = "bazel-bin/examples/trifinger_LLM/trifinger_LLM_c3_controller --task=jack --manual --topple_arm=1 --goal_seed=0 --c3_inspection_channel=C3_INSPECTION --do_final_rollout=false";
+        host = "localhost";
+    }
+}
+
+group "debug" {
+    cmd "lcm-spy" {
+        exec = "bazel-bin/lcmtypes/dair-lcm-spy";
+        host = "localhost";
+    }
+}
+
+script "start_test_rollout" {
+    stop cmd "driver";
+    stop cmd "c3_rollout";
+    stop cmd "c3_no_rollout";
+    stop cmd "trifinger_osc";
+    stop cmd "trifinger_sim";
+    wait ms 1000;
+    start cmd "trifinger_sim";
+    wait ms 1000;
+    start cmd "trifinger_osc";
+    wait ms 50;
+    start cmd "c3_rollout";
+    start cmd "driver";
+}
+
+script "start_test_no_rollout" {
+    stop cmd "driver";
+    stop cmd "c3_rollout";
+    stop cmd "c3_no_rollout";
+    stop cmd "trifinger_osc";
+    stop cmd "trifinger_sim";
+    wait ms 1000;
+    start cmd "trifinger_sim";
+    wait ms 1000;
+    start cmd "trifinger_osc";
+    wait ms 50;
+    start cmd "c3_no_rollout";
+    start cmd "driver";
+}
+
+script "end_test" {
+    stop cmd "driver";
+    stop cmd "c3_rollout";
+    stop cmd "c3_no_rollout";
+    stop cmd "trifinger_osc";
+    stop cmd "trifinger_sim";
+}

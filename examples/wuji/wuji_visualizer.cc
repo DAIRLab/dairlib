@@ -1,4 +1,5 @@
 #include <gflags/gflags.h>
+#include <map>
 
 #include <chrono>
 #include <filesystem>
@@ -14,6 +15,7 @@
 #include "systems/primitives/subvector_pass_through.h"
 #include "systems/robot_lcm_systems.h"
 #include "systems/primitives/object_pose_noise.h"
+#include "systems/visualization/c3_inspector.h"
 #include "systems/visualization/meshcat_figure_controls.h"
 #include "systems/visualization/meshcat_hide.h"
 #include "systems/visualization/noisy_object_state_visualizer.h"
@@ -40,6 +42,9 @@ DEFINE_bool(reduced_model, false,
             "Use the reduced MPC initial configuration with URDF visuals");
 DEFINE_bool(show_planning_contacts, false,
             "Overlay fitted controller spheres as illustrations, never collisions");
+DEFINE_bool(glove_covers, false,
+            "Draw the gloved hand (urdf/<hand>_glove.urdf, as wuji_sim "
+            "--glove_covers) instead of vis_params' ee_vis_model");
 DEFINE_string(lcm_url, "udpm://239.255.76.67:7667?ttl=0", "LCM URL");
 DEFINE_double(duration, std::numeric_limits<double>::infinity(),
               "Visualization wall-clock duration");
@@ -130,6 +135,8 @@ int DoMain(int argc, char** argv) {
   std::string hand_path = vis.ee_vis_model;
   const auto token = hand_path.find("{hand}");
   if (token != std::string::npos) hand_path.replace(token, 6, settings.hand);
+  SetGloveCovers(FLAGS_glove_covers);
+  if (FLAGS_glove_covers) hand_path = HandModelPath(settings.hand);
 
   drake::lcm::DrakeLcm bus(FLAGS_lcm_url);
   drake::systems::DiagramBuilder<double> builder;
@@ -708,7 +715,45 @@ int DoMain(int argc, char** argv) {
     }
     HideByScale(meshcat.get(), goal_path);
   };
+  // C3 inspector (--c3_inspection_channel): every C3 solve's ADMM QPs, C3
+  // solution, LCS rollout and mode-fixed QP. The hand at each knot is drawn
+  // as a skeleton: its bodies' origins, joined along each joint.
+  systems::C3Inspector::Config inspector_config;
+  inspector_config.lcm_url = FLAGS_lcm_url;
+  inspector_config.object_model_files = {object_model};
+  inspector_config.actor_radius = .003;
+  inspector_config.line_radius = .001;
+  inspector_config.force_scale = .05;
+  inspector_config.force_radius = .001;
+  {
+    const auto bodies = plant.GetBodyIndices(hand);
+    std::map<drake::multibody::BodyIndex, int> point_of;
+    for (size_t i = 0; i < bodies.size(); ++i) point_of[bodies[i]] = i;
+    for (const auto j : plant.GetJointIndices(hand)) {
+      const auto& joint = plant.get_joint(j);
+      const auto a = point_of.find(joint.parent_body().index());
+      const auto b = point_of.find(joint.child_body().index());
+      if (a != point_of.end() && b != point_of.end())
+        inspector_config.actor_segments.emplace_back(a->second, b->second);
+    }
+    auto fk_context = std::shared_ptr<drake::systems::Context<double>>(
+        plant.CreateDefaultContext());
+    inspector_config.actor_points = [&plant, hand, bodies,
+                                     fk_context](const VectorXd& q) {
+      std::vector<Vector3d> points;
+      if (q.size() != plant.num_positions(hand)) return points;
+      plant.SetPositions(fk_context.get(), hand, q);
+      for (const auto b : bodies)
+        points.push_back(
+            plant.EvalBodyPoseInWorld(*fk_context, plant.get_body(b))
+                .translation());
+      return points;
+    };
+  }
+  const auto inspector =
+      systems::MakeC3InspectorFromFlags(meshcat, inspector_config);
   simulator.set_monitor([&](const drake::systems::Context<double>&) {
+    if (inspector) inspector->Poll();
     if (figure) figure->Poll();
     if (yaw_edit) poll_yaw_edit();
     if (tip_boxes_enabled) poll_tip_boxes();

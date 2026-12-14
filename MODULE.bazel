@@ -91,12 +91,19 @@ bazel_dep(name = "c3")
 git_override(
     module_name = "c3",
     remote = "https://github.com/DAIRLab/c3.git",
-    commit = "5c08cb2e14b1ab10e024cb46e8504970cffcd5ea",
+    commit = "60c8517afb5363c098664f7d4e5133b8cd478b2a",
     patches = [
+        # 60c8517 is on eric/c3_with_rollout (final rollout + mode-fixed QP),
+        # which forked from main before the commits dairlib uses (traj_eval,
+        # lcmt_generators/c3_output/contact_evaluator, the LCSFactoryOptions
+        # rework, Drake 1.51 MobyLcpSolver). This merges main @ 5c08cb2 (the
+        # previous pin) into it; the patches below are rebased onto the merge.
+        "//tools/workspace/c3:main_into_c3_with_rollout.patch",
         "//tools/workspace/c3:stage_constraints.patch",
         # Test penalize_input_change's value, not whether it is set.
         "//tools/workspace/c3:penalize_input_change.patch",
-        # C3::AddAccelerationCost (from eric/stuff_for_ic3_tracking).
+        # C3::AddAccelerationCost: allow a leading sub-block of the velocities
+        # (n_q + n_v <= n_x; dairlib passes acceleration_cost_num_v).
         "//tools/workspace/c3:acceleration_cost.patch",
         # GeomGeomCollider: normalize contact normals; fall back to world +z
         # when Drake returns a NaN/zero normal at degenerate configurations.
@@ -107,8 +114,14 @@ git_override(
         # C3::last_solve_failed(): true when the last Solve used the fallback
         # (a QP failed); LLMC3Controller then ends the C3 stage.
         "//tools/workspace/c3:solve_failure_flag.patch",
+        # C3::SetRecordIterates: keep every ADMM QP solution and the solution
+        # before the final rollout replaces it (C3 inspector visualization).
+        "//tools/workspace/c3:record_iterates.patch",
     ],
     patch_strip = 1,
+    # GNU patch: the merge patch touches files that end without a newline at
+    # 60c8517, and Bazel's built-in patcher rejects "\ No newline" markers.
+    patch_tool = "patch",
 )
 
 

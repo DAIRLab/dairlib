@@ -18,6 +18,7 @@
 #include "c3/systems/framework/c3_output.h"
 #include "common/find_resource.h"
 #include "common/update_context.h"
+#include "dairlib/lcmt_c3_inspection.hpp"
 #include "dairlib/lcmt_sampling_c3_debug.hpp"
 #include "dairlib/lcmt_saved_traj.hpp"
 #include "dairlib/lcmt_timestamped_saved_traj.hpp"
@@ -245,6 +246,14 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
     extra_state_constraints_ = std::move(constraints);
   }
 
+  // C3 inspector (systems/visualization/c3_inspector.h): record every ADMM
+  // QP solution, the C3 solution before the final rollout, the rollout and
+  // the mode-fixed QP of each solve for get_output_port_c3_inspection. Costs
+  // a copy per QP in the solve and forward kinematics per knot when the port
+  // is evaluated. Off: the port outputs no layers.
+  void set_c3_inspection(bool on) { c3_inspection_ = on; }
+  bool c3_inspection() const { return c3_inspection_; }
+
   // Wall-clock milliseconds: preparation, LCS, QP setup, solve, outputs, total.
   const std::array<double, 6>& last_plan_timing() const { return plan_timing_; }
 
@@ -333,6 +342,12 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
   }
   const drake::systems::OutputPort<double>& get_output_port_debug() const {
     return this->get_output_port(debug_lcmt_port_);
+  }
+  // lcmt_c3_inspection of the latest solve (no layers unless
+  // set_c3_inspection(true)).
+  const drake::systems::OutputPort<double>& get_output_port_c3_inspection()
+      const {
+    return this->get_output_port(c3_inspection_port_);
   }
 
  private:
@@ -438,6 +453,8 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
                       dairlib::lcmt_timestamped_saved_traj* is_c3_mode) const;
   void OutputDebug(const drake::systems::Context<double>& context,
                    dairlib::lcmt_sampling_c3_debug* debug_msg) const;
+  void OutputC3Inspection(const drake::systems::Context<double>& context,
+                          dairlib::lcmt_c3_inspection* inspection) const;
 
   drake::systems::InputPortIndex radio_port_;
   drake::systems::InputPortIndex final_target_input_port_;
@@ -462,6 +479,7 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
   drake::systems::OutputPortIndex dynamically_feasible_curr_plan_object_port_;
   // Debug output port index
   drake::systems::OutputPortIndex debug_lcmt_port_;
+  drake::systems::OutputPortIndex c3_inspection_port_;
 
   // This plant_ has been made 'not const' so that the context can be updated.
   drake::multibody::MultibodyPlant<double>& plant_;
@@ -550,6 +568,18 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
 
   // Dynamically feasible trajectory.
   mutable std::vector<Eigen::VectorXd> dynamically_feasible_curr_plan_;
+
+  // The current plan's LCS factory. C3's final rollout (do_final_rollout)
+  // relinearizes with it, so it lives as long as c3_curr_plan_.
+  mutable std::shared_ptr<c3::multibody::LCSFactory> lcs_factory_curr_plan_;
+  // C3 inspector (set_c3_inspection): what the latest solve used.
+  bool c3_inspection_ = false;
+  mutable int inspection_solve_count_ = 0;
+  mutable double inspection_time_ = 0;
+  mutable bool inspection_is_c3_mode_ = false;
+  mutable Eigen::VectorXd inspection_plan_init_state_;
+  mutable std::vector<SortedPair<GeometryId>> inspection_contact_pairs_;
+  mutable LCSFactoryOptions inspection_lcs_factory_options_;
 
   // LCS trajectories for C3 or repositioning modes.
   mutable LcmTrajectory c3_execution_lcm_traj_;

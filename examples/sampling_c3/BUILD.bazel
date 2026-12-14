@@ -150,6 +150,8 @@ cc_binary(
         "@drake_models//:franka_description",
     ],
     deps = [
+        "//systems/visualization:c3_inspector",
+        "//systems/visualization:meshcat_hide",
         "//systems/visualization:meshcat_figure_controls",
         "//systems/visualization:goal_object_ghost",
         "//systems/primitives:object_pose_noise",
@@ -276,6 +278,7 @@ cc_binary(
         "//examples/sampling_c3:shared_params_yamls",
     ],
     deps = [
+        "//systems/controllers:c3_inspection_publisher",
         "//systems/primitives:object_pose_noise",
         "//examples/sampling_c3:sampling_c3_utils",
         "//examples/sampling_c3:goal_generator",

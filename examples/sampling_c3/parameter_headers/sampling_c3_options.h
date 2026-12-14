@@ -327,6 +327,26 @@ struct SamplingC3Options : C3Options, LCSFactoryOptions {
     return c3_options_position;
   }
 
+  // Command-line override of the final rollout + mode-fixed QP
+  // (c3/core/c3_with_rollout.h) in both tracking modes: do_final_rollout
+  // "true" or "false" ("" keeps the YAML's), and slack_cost > 0 sets
+  // rollout_slack_costs to that one value (the controller applies it to
+  // every contact variable).
+  void OverrideFinalRollout(const std::string& do_final_rollout,
+                            double slack_cost) {
+    if (!do_final_rollout.empty() && do_final_rollout != "true" &&
+        do_final_rollout != "false")
+      throw std::runtime_error(
+          "--do_final_rollout must be true, false or empty, not " +
+          do_final_rollout);
+    for (C3Options* options : {&c3_options_pose, &c3_options_position}) {
+      if (!do_final_rollout.empty())
+        options->do_final_rollout = do_final_rollout == "true";
+      if (slack_cost > 0)
+        options->rollout_slack_costs = std::vector<double>{slack_cost};
+    }
+  }
+
   LCSFactoryOptions GetLCSFactoryOptions(const bool& is_pose_tracking) const {
     if (is_pose_tracking) {
       return lcs_factory_options_pose;
@@ -431,6 +451,19 @@ struct SamplingC3Options : C3Options, LCSFactoryOptions {
         final_augmented_cost_contact_scaling;
     c3_options->final_augmented_cost_contact_indices =
         final_augmented_cost_contact_indices;
+    c3_options->lambda_threshold = lambda_threshold;
+    c3_options->eta_threshold = eta_threshold;
+    // Final rollout + mode-fixed QP (c3/core/c3_with_rollout.h). The
+    // controller expands a single rollout_slack_costs entry to every contact
+    // variable (LLMC3Controller).
+    c3_options->do_final_rollout = do_final_rollout;
+    c3_options->rollout_slack_costs = rollout_slack_costs;
+    c3_options->rollout_active_lambda_tolerance =
+        rollout_active_lambda_tolerance;
+    c3_options->rollout_quaternion_indices = rollout_quaternion_indices;
+    c3_options->rollout_quaternion_weight = rollout_quaternion_weight;
+    c3_options->rollout_quaternion_regularizer_fraction =
+        rollout_quaternion_regularizer_fraction;
 
     lcs_factory_options->contact_model = contact_model;
     lcs_factory_options->num_contacts = num_contacts;

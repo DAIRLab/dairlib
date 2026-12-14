@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <bitset>
 #include <map>
 #include <random>
 #include <set>
@@ -37,6 +38,9 @@ constexpr double kMaxSolve = .3;
 // m: numerical tolerance on "no deeper into the cube" (IK and distance
 // queries); the planner and its path check use the same value.
 constexpr double kContactSlack = 1e-4;
+// rad: the largest joint change between collision checks along a planned edge
+// (CheckPath's default resolution).
+constexpr double kEdgeResolution = .01;
 // A constraint that never hands IPOPT a non-finite value or gradient. Drake's
 // distance constraints can return NaN (e.g. jack capsules against the finger
 // meshes); IPOPT then steps to a NaN posture, the next evaluation's
@@ -141,7 +145,22 @@ JointRepositionPlanner::JointRepositionPlanner(const Settings& settings) {
   plant_ = &plant;
   scene_graph_ = &scene_graph;
   // The simulator's geometry: URDF link meshes and the cube.
-  const auto hand = AddHand(plant_, scene_graph_, settings.hand);
+  const auto hand = AddHand(plant_, scene_graph_, settings.hand, HandModelPath(settings.hand));
+  // With the glove (SetGloveCovers), its skin pieces (make_glove_urdf.py,
+  // compliant.json) are the covered links' surfaces against the object, as
+  // in wuji_sim; they never touch the hand, so they leave the fingers' range
+  // of motion alone.
+  drake::geometry::GeometrySet skin;
+  if (GloveCovers()) {
+    const auto contact = Load<GloveContactPieces>("examples/wuji/urdf/wuji/meshes/" + settings.hand +
+                                                  "/cover/compliant/compliant.json");
+    for (const auto& [name, list] : contact.bodies)
+      for (size_t k = 0; k < list.size(); ++k)
+        skin.Add(plant_->RegisterCollisionGeometry(
+            plant_->GetBodyByName(name, hand), drake::math::RigidTransformd(),
+            drake::geometry::Convex(list[k].mesh), name + "_glove_" + std::to_string(k),
+            drake::multibody::CoulombFriction<double>(1, 1)));
+  }
   const auto cube = drake::multibody::Parser(plant_)
                         .AddModels(settings.sim.object_models.at(0))
                         .at(0);
@@ -172,8 +191,8 @@ JointRepositionPlanner::JointRepositionPlanner(const Settings& settings) {
   for (const auto b : plant_->GetBodyIndices(hand)) {
     const auto& body = plant_->get_body(b);
     const auto& name = body.name();
-    if (name.find("wrist") != std::string::npos ||
-        name.find("mount") != std::string::npos)
+    // The palm: the wrist (with its glove skin) and mount.
+    if (FingerOfLink(name, settings.hand) < 0)
       palm.Add(plant_->GetCollisionGeometriesForBody(body));
     else
       for (const auto g : plant_->GetCollisionGeometriesForBody(body))
@@ -182,7 +201,7 @@ JointRepositionPlanner::JointRepositionPlanner(const Settings& settings) {
       return name.size() >= suffix.size() &&
              name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
     };
-    const bool first_link = name.find("thumb") == std::string::npos &&
+    const bool first_link = FingerOfLink(name, settings.hand) > 0 &&
                             (ends_with("_proximal") || ends_with("_proximal_abd"));
     if (first_link)
       for (const auto g : plant_->GetCollisionGeometriesForBody(body)) support_links_.push_back(g);
@@ -195,6 +214,13 @@ JointRepositionPlanner::JointRepositionPlanner(const Settings& settings) {
     }
   scene_graph_->collision_filter_manager().Apply(
       drake::geometry::CollisionFilterDeclaration().ExcludeBetween(palm, cube_set));
+  if (GloveCovers()) {
+    drake::geometry::GeometrySet hand_geometry;
+    for (const auto b : plant_->GetBodyIndices(hand))
+      hand_geometry.Add(plant_->GetCollisionGeometriesForBody(plant_->get_body(b)));
+    scene_graph_->collision_filter_manager().Apply(
+        drake::geometry::CollisionFilterDeclaration().ExcludeBetween(skin, hand_geometry));
+  }
   if (table)  // The cube rests on the table: ignore that pair.
     scene_graph_->collision_filter_manager().Apply(
         drake::geometry::CollisionFilterDeclaration().ExcludeBetween(
@@ -269,8 +295,12 @@ double JointRepositionPlanner::MinDistance(const VectorXd& q) {
 }
 
 bool JointRepositionPlanner::Clear(const VectorXd& q, double bound) {
-  if (MinDistance(q) < bound - 1e-4) return false;
+  // Only pairs within `bound` matter: a query bounded there lets the broad
+  // phase skip the rest (several times faster than MinDistance's 5 cm).
+  SetHand(q);
   const auto& query = Query();
+  for (const auto& d : query.ComputeSignedDistancePairwiseClosestPoints(std::max(0., bound)))
+    if (d.distance < bound - 1e-4) return false;
   for (const auto& floor : floors_)
     if (query.ComputeSignedDistancePairClosestPoints(floor.a, floor.b).distance <
         floor.floor)
@@ -353,20 +383,20 @@ bool JointRepositionPlanner::SegmentClear(const VectorXd& a, const VectorXd& b,
   return true;
 }
 
-bool JointRepositionPlanner::Connect(const VectorXd& a, const VectorXd& b,
-                                     double bound, int depth,
-                                     std::vector<VectorXd>* knots) {
-  if (SegmentClear(a, b, bound)) {
-    knots->push_back(b);
-    return true;
-  }
-  if (depth >= 4) return false;
-  const VectorXd mid = (a + b) / 2;
-  VectorXd middle;
-  if (!Project(mid, mid, bound, &middle) && !Project(mid, a, bound, &middle))
-    return false;
-  return Connect(a, middle, bound, depth + 1, knots) &&
-         Connect(middle, b, bound, depth + 1, knots);
+bool JointRepositionPlanner::EdgeClear(const VectorXd& a, const VectorXd& b,
+                                       double bound) {
+  const int n =
+      std::max(1, static_cast<int>(std::ceil((b - a).cwiseAbs().maxCoeff() / kEdgeResolution)));
+  // b first (an extension is most often blocked at its end), then the
+  // interior in bisection order (coarse to fine) for an early exit.
+  if (!Clear(b, bound)) return false;
+  // Each interior k in 1..n-1 once, grouped by its lowest set bit h.
+  int top = 1;
+  while (top * 2 < n) top *= 2;
+  for (int h = top; h >= 1; h /= 2)
+    for (int k = h; k < n; k += 2 * h)
+      if (!Clear(a + (b - a) * (static_cast<double>(k) / n), bound)) return false;
+  return true;
 }
 
 VectorXd JointRepositionPlanner::Retract(const VectorXd& from, double margin,
@@ -575,21 +605,9 @@ JointRepositionPlanner::Path JointRepositionPlanner::Plan(
   StartBudget(params.budget);
   SetCube(cube_pose);
   const VectorXd q0 = start.cwiseMax(lower_).cwiseMin(upper_);
-  // The target: the closest posture to the request with `clearance` from
-  // everything, support contacts included (the LLM may ask for a first link
-  // inside the cube).
-  VectorXd goal;
-  const VectorXd clamped = request.cwiseMax(lower_).cwiseMin(upper_);
-  if (Clear(clamped, params.clearance)) {
-    goal = clamped;
-  } else if (!Project(clamped, clamped, params.clearance, &goal) &&
-             !Project(clamped, q0, params.clearance, &goal)) {
-    path.error = "no collision-free posture near the requested joints";
-    return path;
-  }
   // Support contacts (first links on the cube): out of the distance query for
-  // this plan, each kept from getting more than 1 mm deeper than at the
-  // start or than `clearance`.
+  // this plan, each kept from getting deeper than at the start
+  // (0.1 mm slack) or than `clearance`, the target included.
   floors_.clear();
   SetHand(q0);
   {
@@ -606,9 +624,45 @@ JointRepositionPlanner::Path JointRepositionPlanner::Plan(
     drake::geometry::FilterId id;
     ~Restore() { self->Release(id); self->floors_.clear(); }
   } restore{this, support_id};
+  // The target: the closest posture to the request with `clearance` from
+  // everything; support contacts (first links holding the object up) may
+  // stay as deep as they are now, no deeper (the LLM may ask for a first
+  // link inside the cube; one under a resting object can not move away).
+  VectorXd goal;
+  const VectorXd clamped = request.cwiseMax(lower_).cwiseMin(upper_);
+  if (Clear(clamped, params.clearance)) {
+    goal = clamped;
+  } else if (!Project(clamped, clamped, params.clearance, &goal) &&
+             !Project(clamped, q0, params.clearance, &goal)) {
+    // As a finger blocked on the way: the fewest fingers kept at their
+    // measured joints that leave the rest of the request clear.
+    for (int keep = 1; keep < 31 && goal.size() == 0; ++keep) {
+      if (std::bitset<5>(keep).count() > 2) continue;  // One or two fingers.
+      VectorXd q = clamped;
+      for (int f = 0; f < 5; ++f)
+        if (keep & (1 << f)) q.segment<4>(4 * f) = q0.segment<4>(4 * f);
+      if (Clear(q, params.clearance)) {
+        goal = q;
+        std::printf("Reposition: request not clearable; fingers %s stay at their measured joints\n",
+                    std::bitset<5>(keep).to_string().c_str());
+      }
+    }
+  }
+  if (goal.size() == 0) {
+    path.error = "no collision-free posture near the requested joints";
+    if (std::getenv("WUJI_REPOSITION_DEBUG"))
+      for (const auto& pair : Near(clamped, params.clearance))
+        std::printf("  request: %s - %s at %.2f mm\n",
+                    plant_->GetBodyFromFrameId(scene_graph_->model_inspector().GetFrameId(pair.a))->name().c_str(),
+                    plant_->GetBodyFromFrameId(scene_graph_->model_inspector().GetFrameId(pair.b))->name().c_str(),
+                    1e3 * pair.floor);
+    return path;
+  }
   std::string error;
-  std::mt19937 random(0);  // detours: deterministic per request
-  std::uniform_real_distribution<double> unit(-1, 1);
+  // The best partial plan (most fingers reaching the target; the others stay
+  // at their retracted start), used if no full plan is found.
+  std::vector<VectorXd> partial_knots;
+  int partial_moved = 0;
   for (const double margin : {params.margin, params.margin / 2}) {
     // 1. retract (best effort: a start that cannot get `margin` clear moves
     // on from where it is; the margin is not a start requirement).
@@ -653,22 +707,28 @@ JointRepositionPlanner::Path JointRepositionPlanner::Plan(
       untighten.id = Exclude(tight);
       floors_.insert(floors_.end(), tight.begin(), tight.end());
     }
-    // 2. transfer with margin: the straight line (repaired); at the smaller
-    // margin, else through a detour posture (random about the midpoint,
-    // projected to margin) until the budget runs out.
+    // 2. transfer keeping margin: RRT-Connect (with shortcutting); the full
+    // margin gets half the remaining budget, margin / 2 the rest.
     std::vector<VectorXd> transfer{out};
-    bool found = Line(out, in, margin, params.step, &transfer, &error);
     const bool last = margin < params.margin;
-    while (!found && last && Remaining() > 0) {
-      VectorXd guess = (out + in) / 2;
-      for (int i = 0; i < 20; ++i) guess[i] += .5 * unit(random);
-      guess = guess.cwiseMax(lower_).cwiseMin(upper_);
-      VectorXd via;
-      if (!Project(guess, guess, margin, &via)) continue;
-      transfer = {out};
-      std::string detour_error;
-      found = Line(out, via, margin, params.step, &transfer, &detour_error) &&
-              Line(via, in, margin, params.step, &transfer, &detour_error);
+    const double reserve = last ? 0. : Remaining() / 2;
+    std::vector<VectorXd> partial{out};
+    int moved = 0;
+    const bool straight = Remaining() > 0 && EdgeClear(out, in, margin);  // All fingers together.
+    if (straight) transfer.push_back(in);
+    const bool found =
+        straight ||
+        FingerByFinger(out, in, margin, params.step, Remaining() - .6 * (Remaining() - reserve),
+                       &transfer, &partial, &moved) ||
+        Rrt(out, in, margin, params.step, reserve, &transfer, &error);
+    if (!found && std::bitset<5>(moved).count() > std::bitset<5>(partial_moved).count()) {
+      partial_moved = moved;
+      VectorXd end = out;
+      for (int f = 0; f < 5; ++f)
+        if (moved & (1 << f)) end.segment<4>(4 * f) = goal.segment<4>(4 * f);
+      partial_knots = retract;
+      partial_knots.insert(partial_knots.end(), partial.begin() + 1, partial.end());
+      partial_knots.push_back(end);  // Straight into the moved fingers' targets.
     }
     if (!found) {
       if (Remaining() < 0) break;
@@ -694,6 +754,30 @@ JointRepositionPlanner::Path JointRepositionPlanner::Plan(
     }
     return path;  // Verified by the caller (CheckPath) once filters are off.
   }
+  if (!partial_knots.empty()) {
+    // As fingers blocked on the way: the fingers with a path move, the others
+    // stay (retracted) where they are.
+    int stuck = 0;
+    for (int f = 0; f < 5; ++f)
+      if (!(partial_moved & (1 << f)) &&
+          (goal.segment<4>(4 * f) - q0.segment<4>(4 * f)).cwiseAbs().maxCoeff() > 1e-9)
+        stuck |= 1 << f;
+    std::printf("Reposition: no full path (%s); moving the other fingers, fingers %s stay\n",
+                error.c_str(), std::bitset<5>(stuck).to_string().c_str());
+    std::vector<double> times;
+    std::vector<VectorXd> q, v;
+    TimePath(partial_knots, params, &times, &q, &v);
+    if (times.size() >= 2) {
+      path.times = Eigen::Map<VectorXd>(times.data(), times.size());
+      path.q.resize(20, q.size());
+      path.v.resize(20, v.size());
+      for (size_t k = 0; k < q.size(); ++k) {
+        path.q.col(k) = q[k];
+        path.v.col(k) = v[k];
+      }
+      return path;
+    }
+  }
   path.error = Remaining() < 0 && error.find("budget") == std::string::npos
                    ? "planning exceeded its time budget (" + error + ")"
                    : error;
@@ -702,7 +786,10 @@ JointRepositionPlanner::Path JointRepositionPlanner::Plan(
 
 std::string JointRepositionPlanner::CheckPath(const Path& path,
                                               const VectorXd& cube_pose,
-                                              double resolution) {
+                                              double resolution, std::string* warning) {
+  // Only the final posture can reject: a finger link may not end inside the
+  // cube (deeper than it started, if it started in contact). Dips along the
+  // way (the planner's floors, the time sampling) are reported, not rejected.
   SetCube(cube_pose);
   SetHand(path.q.col(0));
   std::vector<std::pair<Id, Id>> pairs;
@@ -718,6 +805,24 @@ std::string JointRepositionPlanner::CheckPath(const Path& path,
       }
   }
   const auto& inspector = Query().inspector();
+  const auto name = [&](size_t p) {
+    return plant_->GetBodyFromFrameId(inspector.GetFrameId(pairs[p].first))->name();
+  };
+  // The final posture.
+  SetHand(path.q.col(path.q.cols() - 1));
+  {
+    const auto& query = Query();
+    for (size_t p = 0; p < pairs.size(); ++p) {
+      const double d =
+          query.ComputeSignedDistancePairClosestPoints(pairs[p].first, pairs[p].second).distance;
+      if (d < bound[p])
+        return "the final posture penetrates the cube: " + name(p) + Mm(" %.2f mm deep", -d) +
+               Mm(" (allowed %.2f mm)", -bound[p]);
+    }
+  }
+  if (warning == nullptr) return "";
+  // The deepest dip along the path, beyond what each pair started with.
+  double worst = 0;
   for (int k = 0; k + 1 < path.q.cols(); ++k) {
     const VectorXd a = path.q.col(k), b = path.q.col(k + 1);
     const int n = std::max(
@@ -729,13 +834,13 @@ std::string JointRepositionPlanner::CheckPath(const Path& path,
         const double d =
             query.ComputeSignedDistancePairClosestPoints(pairs[p].first, pairs[p].second)
                 .distance;
-        if (d < bound[p]) {
-          return "the path intersects the cube: " +
-                 plant_->GetBodyFromFrameId(inspector.GetFrameId(pairs[p].first))->name() +
-                 Mm(" %.2f mm deep", -d) + " at " +
-                 std::to_string(static_cast<int>(100 * path.times[k] /
-                                                 path.times[path.times.size() - 1])) +
-                 "% of the path";
+        if (bound[p] - d > worst) {
+          worst = bound[p] - d;
+          *warning = "the path dips " + Mm("%.2f mm", -d) + " into the cube (" + name(p) +
+                     Mm(", allowed %.2f mm)", -bound[p]) + " at " +
+                     std::to_string(static_cast<int>(100 * path.times[k] /
+                                                     path.times[path.times.size() - 1])) +
+                     "% of the path";
         }
       }
     }
@@ -743,30 +848,219 @@ std::string JointRepositionPlanner::CheckPath(const Path& path,
   return "";
 }
 
-bool JointRepositionPlanner::Line(const VectorXd& a, const VectorXd& b, double margin,
-                                  double step, std::vector<VectorXd>* knots,
-                                  std::string* error) {
-  const int n =
-      std::max(1, static_cast<int>(std::ceil((b - a).cwiseAbs().maxCoeff() / step)));
-  for (int k = 1; k <= n; ++k) {
-    if (Remaining() < 0) {
-      *error = "planning exceeded its time budget";
-      return false;
-    }
-    const VectorXd line = a + (b - a) * k / static_cast<double>(n);
-    VectorXd next = line;
-    if (k == n) next = b;
-    else if (!Clear(line, margin) && !Project(line, knots->back(), margin, &next)) {
-      *error = Mm("no posture with %.1f mm clearance along the path", margin) +
-               " at knot " + std::to_string(k) + "/" + std::to_string(n);
-      return false;
-    }
-    if (!Connect(knots->back(), next, margin, 0, knots)) {
-      *error = "path segment " + std::to_string(k) + "/" + std::to_string(n) +
-               Mm(" collides at %.1f mm clearance", margin);
-      return false;
-    }
+bool JointRepositionPlanner::Rrt(const VectorXd& a, const VectorXd& b, double margin,
+                                 double step, double reserve,
+                                 std::vector<VectorXd>* knots, std::string* error,
+                                 int fingers) {
+  const bool debug = std::getenv("WUJI_REPOSITION_DEBUG") != nullptr;
+  const double tic = Clock();
+  if (Remaining() < reserve) {
+    *error = "planning exceeded its time budget";
+    return false;
   }
+  if (!Clear(a, margin) || !Clear(b, margin)) {
+    *error = Mm(Clear(a, margin) ? "the retracted target is not %.1f mm clear"
+                                 : "the retracted start is not %.1f mm clear",
+                margin);
+    return false;
+  }
+  std::vector<VectorXd> path;
+  if (EdgeClear(a, b, margin)) {
+    path = {a, b};
+  } else {
+    // RRT-Connect (Kuffner & LaValle 2000) in joint space: two trees, from a
+    // and from b; each round one grows a step toward a random posture (the
+    // other's root 10% of the time) and the other greedily connects to the
+    // new node. Distances are the largest joint change.
+    struct Tree {
+      std::vector<VectorXd> q;
+      std::vector<int> parent;
+    };
+    Tree from_a{{a}, {-1}}, from_b{{b}, {-1}};
+    std::mt19937 random(0);  // deterministic per request
+    std::uniform_real_distribution<double> unit(0, 1);
+    const auto nearest = [](const Tree& tree, const VectorXd& q) {
+      int best = 0;
+      double best_distance = std::numeric_limits<double>::infinity();
+      for (size_t i = 0; i < tree.q.size(); ++i) {
+        const double d = (tree.q[i] - q).cwiseAbs().maxCoeff();
+        if (d < best_distance) best_distance = d, best = i;
+      }
+      return best;
+    };
+    // One step from node n toward q (at most `step` per joint): the new
+    // node's index, or -1 when the edge is blocked.
+    const auto advance = [&](Tree* tree, int n, const VectorXd& q, bool* reached) {
+      const VectorXd from = tree->q[n];
+      const double d = (q - from).cwiseAbs().maxCoeff();
+      *reached = d <= step;
+      const VectorXd to = *reached ? q : VectorXd(from + (q - from) * (step / d));
+      if (!EdgeClear(from, to, margin)) return -1;
+      tree->q.push_back(to);
+      tree->parent.push_back(n);
+      return static_cast<int>(tree->q.size()) - 1;
+    };
+    Tree* grow = &from_a;
+    Tree* other = &from_b;
+    int rounds = 0;
+    while (path.empty()) {
+      if (Remaining() < reserve) {
+        *error = Mm("no path keeping %.1f mm clearance found within the time budget", margin) +
+                 " (" + std::to_string(rounds) + " RRT rounds, " +
+                 std::to_string(from_a.q.size() + from_b.q.size()) + " nodes)";
+        return false;
+      }
+      ++rounds;
+      VectorXd sample = other->q[0];
+      if (unit(random) > .1)  // One finger's plan samples only its joints.
+        for (int i = 0; i < 20; ++i)
+          if (fingers & (1 << (i / 4)))
+            sample[i] = lower_[i] + (upper_[i] - lower_[i]) * unit(random);
+      bool reached = false;
+      const int added = advance(grow, nearest(*grow, sample), sample, &reached);
+      if (added >= 0) {
+        const VectorXd target = grow->q[added];
+        int n = nearest(*other, target);
+        for (;;) {
+          const int next = advance(other, n, target, &reached);
+          if (next < 0) break;
+          n = next;
+          if (!reached) continue;
+          // Joined: a's root ... meeting posture ... b's root.
+          const auto trace = [](const Tree& tree, int i) {
+            std::vector<VectorXd> out;
+            for (; i >= 0; i = tree.parent[i]) out.push_back(tree.q[i]);
+            return out;
+          };
+          const bool grow_is_a = grow == &from_a;
+          auto half_a = trace(from_a, grow_is_a ? added : n);
+          const auto half_b = trace(from_b, grow_is_a ? n : added);
+          std::reverse(half_a.begin(), half_a.end());
+          path = half_a;
+          path.insert(path.end(), half_b.begin() + 1, half_b.end());
+          break;
+        }
+      }
+      std::swap(grow, other);
+    }
+    const size_t raw = path.size();
+    if (fingers == 31) Shortcut(margin, &path);  // FingerByFinger shortcuts its whole path.
+    if (debug)
+      std::printf("  RRT (%.1f mm): %d rounds, %zu nodes, %zu knots -> %zu shortcut, %.0f ms\n",
+                  1e3 * margin, rounds, from_a.q.size() + from_b.q.size(), raw, path.size(),
+                  1e3 * (Clock() - tic));
+  }
+  knots->insert(knots->end(), path.begin() + 1, path.end());
+  return true;
+}
+
+void JointRepositionPlanner::Shortcut(double margin, std::vector<VectorXd>* path) {
+  // Replace the stretch between two random knots by the straight edge when it
+  // keeps the margin.
+  std::mt19937 random(0);
+  for (int i = 0; i < 200 && path->size() > 2 && Remaining() > 0; ++i) {
+    const int first = std::uniform_int_distribution<int>(0, path->size() - 3)(random);
+    const int last = std::uniform_int_distribution<int>(first + 2, path->size() - 1)(random);
+    if (EdgeClear((*path)[first], (*path)[last], margin))
+      path->erase(path->begin() + first + 1, path->begin() + last);
+  }
+}
+
+bool JointRepositionPlanner::FingerByFinger(const VectorXd& a, const VectorXd& b,
+                                            double margin, double step, double reserve,
+                                            std::vector<VectorXd>* knots,
+                                            std::vector<VectorXd>* partial, int* partial_set) {
+  // The fingers are nearly independent: move them a few at a time (a 4-joint
+  // RRT-Connect per finger, the others held). Breadth-first search over
+  // which fingers have reached the target (each composite posture: moved
+  // fingers at b, the rest at a); every move is tried once. Single fingers
+  // first; if they can not finish, two adjacent fingers moving together
+  // (8 joints) as well. Much faster than the 20-joint search when a finger
+  // is boxed in by the object.
+  int moving = 0;
+  for (int f = 0; f < 5; ++f)
+    if ((b.segment<4>(4 * f) - a.segment<4>(4 * f)).cwiseAbs().maxCoeff() > 1e-9)
+      moving |= 1 << f;
+  if (moving == 0) return true;
+  const bool debug = std::getenv("WUJI_REPOSITION_DEBUG") != nullptr;
+  const auto composite = [&](int moved) {
+    VectorXd q = a;
+    for (int f = 0; f < 5; ++f)
+      if (moved & (1 << f)) q.segment<4>(4 * f) = b.segment<4>(4 * f);
+    return q;
+  };
+  std::vector<int> units;  // Finger bit sets moved in one plan.
+  for (int f = 0; f < 5; ++f)
+    if (moving & (1 << f)) units.push_back(1 << f);
+  const size_t singles = units.size();
+  for (int f = 0; f + 1 < 5; ++f)
+    if ((moving & (3 << f)) == (3 << f)) units.push_back(3 << f);
+  std::map<int, int> parent;                     // moved set -> previous set
+  std::map<int, std::vector<VectorXd>> segment;  // moved set -> knots into it
+  std::set<std::pair<int, int>> tried;           // (moved set, unit)
+  bool out_of_time = false;
+  for (const size_t limit : {singles, units.size()}) {
+    if (limit == singles && parent.empty()) parent[0] = -1;
+    std::vector<int> frontier;
+    for (const auto& [set, _] : parent) frontier.push_back(set);
+    while (!frontier.empty() && !parent.count(moving) && !out_of_time) {
+      std::vector<int> next;
+      for (const int set : frontier) {
+        if (out_of_time) break;
+        const VectorXd from = composite(set);
+        for (size_t u = 0; u < limit && !parent.count(moving); ++u) {
+          const int unit = units[u];
+          if ((set & unit) || parent.count(set | unit) || !tried.insert({set, unit}).second)
+            continue;
+          if (Remaining() < reserve) {
+            out_of_time = true;
+            break;
+          }
+          const VectorXd to = composite(set | unit);
+          if (!Clear(to, margin)) continue;
+          std::vector<VectorXd> path{from};
+          std::string error;
+          // At most 0.5 s per finger moved.
+          const double cap = std::max(reserve, Remaining() - .5 * std::bitset<5>(unit).count());
+          if (!Rrt(from, to, margin, step, cap, &path, &error, unit)) {
+            if (debug)
+              std::printf("  fingers %s after %s: %s\n", std::bitset<5>(unit).to_string().c_str(),
+                          std::bitset<5>(set).to_string().c_str(), error.c_str());
+            continue;
+          }
+          parent[set | unit] = set;
+          segment[set | unit] = std::vector<VectorXd>(path.begin() + 1, path.end());
+          next.push_back(set | unit);
+        }
+      }
+      frontier = next;
+    }
+    if (parent.count(moving) || out_of_time) break;
+  }
+  const auto trace = [&](int last) {
+    std::vector<int> chain;
+    for (int set = last; set != 0; set = parent[set]) chain.push_back(set);
+    std::vector<VectorXd> path{a};
+    for (auto it = chain.rbegin(); it != chain.rend(); ++it)
+      path.insert(path.end(), segment[*it].begin(), segment[*it].end());
+    return std::make_pair(path, chain.size());
+  };
+  if (!parent.count(moving)) {
+    int best = 0;  // The reached set with the most fingers.
+    for (const auto& [set, _] : parent)
+      if (std::bitset<5>(set).count() > std::bitset<5>(best).count()) best = set;
+    if (partial != nullptr && best != 0) {
+      auto [path, moves] = trace(best);
+      Shortcut(margin, &path);
+      *partial = path;
+      *partial_set = best;
+    }
+    return false;
+  }
+  auto [path, moves] = trace(moving);
+  Shortcut(margin, &path);
+  if (debug) std::printf("  finger by finger: %zu moves, %zu knots\n", moves, path.size());
+  knots->insert(knots->end(), path.begin() + 1, path.end());
   return true;
 }
 
@@ -800,7 +1094,10 @@ lcmt_timestamped_saved_traj JointPathMessage(const VectorXd& times,
 
 JointRepositioner::JointRepositioner(const Settings& settings,
                                      const RepositionParams& params)
-    : planner_(settings), params_(params) {}
+    : planner_(settings), params_(params) {
+  if (settings.object == "rod")
+    rod_support_height_ = settings.table ? 0. : settings.geometry.palm_top;
+}
 
 void JointRepositioner::Hold(const VectorXd& q, double time) {
   moving_ = ready_ = false;
@@ -908,27 +1205,34 @@ void JointRepositioner::Update(const VectorXd& target, const VectorXd& state,
     }
   }
   if (!pending_ && !planning_ && !moving_) return;
-  if (ready_ && !pending_) return;  // Done: hold the path's end until C3 starts.
-  // 3. Watch the cube from the pose it had when this request arrived.
-  if (pending_ && !planning_) {
-    initial_cube_position_ = cube.tail<3>();
-    initial_cube_orientation_ = Eigen::Quaterniond(cube[0], cube[1], cube[2], cube[3]);
+  // 3. A rod can slide along its axis or roll and still be supported. Only
+  // treat it as fallen once the entire rod is below the palm or table top.
+  const Eigen::Quaterniond orientation(cube[0], cube[1], cube[2], cube[3]);
+  if (rod_support_height_) {
+    const double rod_top = cube[6] +
+        SupportDepth("rod", orientation.normalized().toRotationMatrix());
+    if (rod_top < *rod_support_height_ - .001) {
+      Reject("Reposition aborted: rod fell below its support", q, time);
+      return;
+    }
+  } else if (!ready_ || pending_) {
+    if (pending_ && !planning_) {
+      initial_cube_position_ = cube.tail<3>();
+      initial_cube_orientation_ = orientation;
+    }
+    const double cube_shift = (cube.tail<3>() - initial_cube_position_).norm();
+    const double cube_turn = initial_cube_orientation_.angularDistance(orientation);
+    if (cube_shift > params_.cube_position_limit ||
+        cube_turn > params_.cube_angle_limit) {
+      char reason[160];
+      std::snprintf(reason, sizeof(reason),
+                    "Reposition aborted: cube moved %.1f mm and turned %.1f deg",
+                    1000 * cube_shift, 180 * cube_turn / M_PI);
+      Reject(reason, q, time);
+      return;
+    }
   }
-  const double cube_shift = (cube.tail<3>() - initial_cube_position_).norm();
-  const double cube_turn = initial_cube_orientation_.angularDistance(
-      Eigen::Quaterniond(cube[0], cube[1], cube[2], cube[3]));
-  const bool lost = cube_shift > params_.cube_position_limit ||
-                    cube_turn > params_.cube_angle_limit;
-  // Only a lost cube aborts: a temporary displacement (the cube pushed and
-  // settling back) never does.
-  if (lost) {
-    char reason[160];
-    std::snprintf(reason, sizeof(reason),
-                  "Reposition aborted: cube moved %.1f mm and turned %.1f deg",
-                  1000 * cube_shift, 180 * cube_turn / M_PI);
-    Reject(reason, q, time);
-    return;
-  }
+  if (ready_ && !pending_) return;  // Hold the path's end until C3 starts.
   // 4. Plan the whole reposition once, off the control loop, holding still.
   if (pending_ && !planning_) {
     pending_ = false;
@@ -939,7 +1243,12 @@ void JointRepositioner::Update(const VectorXd& target, const VectorXd& state,
     plan_cube_ = cube;
     plan_ = std::async(std::launch::async, [this, q, request = target_, cube] {
       auto path = planner_.Plan(q, request, cube, params_);
-      if (path.error.empty()) path.error = planner_.CheckPath(path, cube);
+      if (path.error.empty()) {
+        std::string dip;
+        path.error = planner_.CheckPath(path, cube, .01, &dip);
+        if (path.error.empty() && !dip.empty())
+          std::printf("Reposition: %s (not rejected: the final posture is clear)\n", dip.c_str());
+      }
       return path;
     });
     return;

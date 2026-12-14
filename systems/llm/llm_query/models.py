@@ -240,6 +240,30 @@ def normalize_anthropic_model(model_str):
     )
 
 
+GOOGLE_DEFAULT_MODEL = "gemini-4-hydrogen"
+# Antigravity (agy) serves each Gemini model as per-effort variants,
+# e.g. gemini-4-hydrogen-medium (list them with `agy models`).
+GOOGLE_EFFORT_SUFFIXES = ("low", "medium", "high", "xhigh")
+_GOOGLE_EFFORT_MAP = {"none": "low", "low": "low", "medium": "medium",
+                      "high": "high", "xhigh": "xhigh", "max": "xhigh"}
+
+
+def normalize_google_model(model_str, reasoning_effort=None):
+    """Maps a Gemini model name to the Antigravity CLI variant for an effort.
+
+    'gemini-4-hydrogen' (or 'gemini', 'hydrogen') + effort 'high' ->
+    'gemini-4-hydrogen-high'. A name that already ends in an effort suffix is
+    kept as is. Efforts map none -> low and max -> xhigh; None -> medium.
+    """
+    cleaned = re.sub(r"[\s_.]+", "-", (model_str or "").strip().lower())
+    if cleaned in ("", "gemini", "hydrogen", "gemini-4", "gemini-hydrogen"):
+        cleaned = GOOGLE_DEFAULT_MODEL
+    if cleaned.rsplit("-", 1)[-1] in GOOGLE_EFFORT_SUFFIXES:
+        return cleaned
+    effort = _GOOGLE_EFFORT_MAP.get(str(reasoning_effort or "medium").lower(), "medium")
+    return f"{cleaned}-{effort}"
+
+
 def resolve_anthropic_api_key(api_key=None):
     """Resolves the Anthropic API key from the argument, the environment, or .env files.
 

@@ -310,7 +310,7 @@ double FingerCubeClearance::Distance(int f, const VectorXd& q,
 
 FingertipKinematics::FingertipKinematics(
     const Settings& settings, const std::array<FingertipSphere, 5>& spheres) {
-  const auto hand = AddHand(&plant, nullptr, settings.hand);
+  const auto hand = AddHand(&plant, nullptr, settings.hand, HandModelPath(settings.hand));
   plant.Finalize();
   context = plant.CreateDefaultContext();
   DRAKE_THROW_UNLESS(plant.num_positions() == 20 &&

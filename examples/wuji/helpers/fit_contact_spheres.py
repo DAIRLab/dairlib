@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Maximize planner-only sphere radii inside the URDF CAD triangle meshes."""
+"""Maximize planner-only sphere radii inside the URDF CAD triangle meshes.
+
+--glove: the gloved hand's spheres instead (fit_glove), for C3 with
+--glove_covers.
+"""
 import hashlib
 import json
 from pathlib import Path
@@ -196,7 +200,77 @@ def fit_grasp(side, fitted, seed=None):
     return refined.x.tolist()
 
 
+def fit_glove(side, bare):
+    """The gloved hand's planner spheres (calibration/<side>_glove_contact_spheres.json).
+
+    A finger link with glove covers is the union of its compliant pieces
+    (make_glove_urdf.py, meshes/<side>/cover/compliant/compliant.json): the
+    surface wuji_sim --glove_covers puts against the object. Each station's
+    ball is inscribed in one piece (its center's depth inside that piece, the
+    distance to its nearest face plane, bounds the radius), so it lies inside
+    the union. Uncovered links keep their CAD-inscribed balls (`bare`).
+    """
+    import trimesh
+    glove = json.loads((ROOT / "urdf/wuji/meshes" / side / "cover/compliant/compliant.json")
+                       .read_text())["bodies"]
+    inset = bare["inset_m"]
+    spheres = []
+    for f, finger in enumerate(FINGERS):
+        for segment in ("proximal_abd", "proximal", "middle", "distal"):
+            body = f"{side[0]}_{finger}_{segment}"
+            if body not in glove:
+                spheres.extend(s for s in bare["spheres"] if s["body"] == body)
+                continue
+            pieces = [trimesh.load(ROOT.parents[1] / piece["mesh"], force="mesh") for piece in glove[body]]
+            planes = [ConvexHull(np.asarray(piece.vertices)).equations for piece in pieces]
+            vertices = np.vstack([piece.vertices for piece in pieces])
+
+            def depth(points):
+                points = np.atleast_2d(points)
+                return np.max([np.min(-(points @ E[:, :3].T + E[:, 3]), axis=1) for E in planes], axis=0)
+
+            lower, upper = vertices.min(axis=0), vertices.max(axis=0)
+            stations = np.arange(lower[2] + .001, upper[2] - .0005, .003)
+            xy = np.array(np.meshgrid(np.linspace(lower[0], upper[0], 25),
+                                      np.linspace(lower[1], upper[1], 25))).reshape(2, -1).T
+            station_fits = []
+            for z in stations:
+                points = np.c_[xy, np.full(len(xy), z)]
+                d = depth(points)
+                seeds = np.flatnonzero(d > inset + .0002)
+                if not len(seeds):
+                    continue
+                best = None
+                for seed in seeds[np.argsort(d[seeds])[-4:]]:
+                    result = minimize(lambda c: -depth(np.r_[c, z])[0], xy[seed], method="Nelder-Mead",
+                                      options={"xatol": 1e-6, "fatol": 1e-8, "maxiter": 200})
+                    radius = depth(np.r_[result.x, z])[0] - inset
+                    if radius > .0002 and (best is None or radius > best[0]):
+                        best = (radius, np.r_[result.x, z])
+                if best is not None:
+                    station_fits.append({"finger": f, "body": body, "center": best[1].tolist(),
+                                         "radius": float(best[0]), "fingertip": False})
+            assert station_fits, body
+            spheres.extend(station_fits)
+            print(side, body, len(station_fits), "glove balls", flush=True)
+    assert sum(s["fingertip"] for s in spheres) == 5
+    return {"description": "Planner-only spheres inside the glove's compliant pieces "
+                           "(covered links) or the CAD triangle meshes (uncovered links)",
+            "inset_m": inset, "containment": "inscribed_in_a_convex_piece_or_cad",
+            "meshes": bare["meshes"], "spheres": spheres,
+            "joint_positions": bare["joint_positions"]}
+
+
 if __name__ == "__main__":
+    import sys
+    if "--glove" in sys.argv:
+        for side in ("right", "left"):
+            bare = json.loads((ROOT / "calibration" / f"{side}_contact_spheres.json").read_text())
+            fitted = fit_glove(side, bare)
+            target = ROOT / "calibration" / f"{side}_glove_contact_spheres.json"
+            target.write_text(json.dumps(fitted, indent=2) + "\n")
+            print(side, len(fitted["spheres"]), "glove planner spheres ->", target.name, flush=True)
+        sys.exit()
     for side in ("right", "left"):
         target = ROOT / "calibration" / f"{side}_contact_spheres.json"
         original = json.loads(target.read_text())

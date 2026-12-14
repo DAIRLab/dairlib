@@ -1,11 +1,19 @@
 diff --git a/core/c3.cc b/core/c3.cc
+index 6e0e4b5..d9b5b8a 100644
 --- a/core/c3.cc
 +++ b/core/c3.cc
-@@ -299,7 +299,7 @@
-     }
+@@ -417,13 +417,13 @@ void C3::Solve(const VectorXd& x0) {
+ 
+   // Input target used in the QP costs (also needed by the final rollout QP)
+   vector<VectorXd> u_target(N_, VectorXd::Zero(n_u_));
+-  if (options_.penalize_input_change.value_or(false)) {
++  if (options_.penalize_input_change.value_or(true)) {
+     u_target = *u_sol_;
+   } else if (static_cast<int>(u_desired_.size()) == N_) {
+     u_target = u_desired_;
    }
  
--  if (options_.penalize_input_change) {
+-  if (options_.penalize_input_change.value_or(false)) {
 +  if (options_.penalize_input_change.value_or(true)) {
      for (int i = 0; i < N_; ++i) {
        // Penalize deviation from previous input solution:  input cost is

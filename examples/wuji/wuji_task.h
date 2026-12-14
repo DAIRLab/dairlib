@@ -23,10 +23,14 @@ struct TaskParams {
   std::string lcs_palm, lcs_object_palm;
   bool lcs_cube_edge_spheres{false};
   double cube_max_dx{-1}, palm_contact_spread_distance{-1};
-  // Rod: the goal is the start pose moved by this along world x (m).
+  // Rod: world XY displacement from the start pose (m).
   double rod_goal_dx{0};
+  std::optional<double> rod_goal_dy;
   // Jack: the goal center's world XY (m); absent, the start center's XY.
   std::optional<Eigen::Vector2d> goal_xy;
+  // Cube: the goal is the start turned by this about world z (degrees), at
+  // the start center; absent, a random axis-aligned orientation.
+  std::optional<double> cube_goal_yaw_deg;
   // Palm up, LCS only (Settings::palm_skirt_*): the palm tiles within this
   // inset (m) of the palm's +-x edges are replaced by slabs sloping down and
   // outward at palm_skirt_angle_deg; absent or negative: off.
@@ -43,7 +47,9 @@ struct TaskParams {
     a->Visit(DRAKE_NVP(cube_max_dx));
     a->Visit(DRAKE_NVP(palm_contact_spread_distance));
     a->Visit(DRAKE_NVP(rod_goal_dx));
+    a->Visit(DRAKE_NVP(rod_goal_dy));
     a->Visit(DRAKE_NVP(goal_xy));
+    a->Visit(DRAKE_NVP(cube_goal_yaw_deg));
     a->Visit(DRAKE_NVP(palm_skirt_inset));
     a->Visit(DRAKE_NVP(palm_skirt_angle_deg));
   }
@@ -63,12 +69,13 @@ TaskParams LoadTaskParams(const std::string& task);
 void UseTask(const std::string& task, Settings* settings);
 // The task's final goal, into goal_params.fixed_target_{orientations,
 // positions}[0] (printed). seed < 0: a random seed.
-// - cube: a random axis-aligned orientation (every cube axis parallel to a
-//   world axis: one of the 24) other than the start's, at the start center.
+// - cube: the start turned by task_params' cube_goal_yaw_deg about world z;
+//   absent, a random axis-aligned orientation (every cube axis parallel to
+//   a world axis: one of the 24) other than the start's. At the start center.
 // - jack: trifinger_LLM/jack's draw (sampling_c3 kNominalOrientationsJack):
 //   one of the eight stable orientations, excluding the start's support,
 //   with a random world yaw, at task_params' goal_xy (else the start
 //   center's XY; no random offset), at the start height.
-// - rod: the start pose moved by task_params' rod_goal_dx along world x.
+// - rod: the start pose moved by task_params' rod_goal_dx and rod_goal_dy.
 void SetTaskFinalGoal(Settings* settings, int seed);
 }  // namespace dairlib::wuji

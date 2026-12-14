@@ -123,7 +123,8 @@ class WujiPDQueryController(WujiJointQueryMixin, pd.LLMPDQueryController):
     reasoning_trace_filename = "test/results/query_LLM_pd_reasoning_trace.txt"
 
     def __init__(self, args):
-        self.hand_model = HandModel(args.hand, with_cube=True, world_pose=table_scene(args))
+        self.hand_model = HandModel(args.hand, with_cube=True, world_pose=table_scene(args),
+                                    glove_covers=args.glove_covers)
         super().__init__(args)
         self.configure_joint_query()
         self.response_format = JOINT_SPLINE_FORMAT if self.spline else JOINT_TRAJECTORY_FORMAT

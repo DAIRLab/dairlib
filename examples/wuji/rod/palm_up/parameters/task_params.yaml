@@ -9,7 +9,7 @@
 # cube_max_dx: C3 keeps the object center within this of world x = 0 (negative: off).
 # palm_contact_spread_distance: >= 0, the environment group's contacts are spread out
 #   when more spheres than it resolves lie within this signed distance (m).
-# rod_goal_dx: rod, the goal is the start moved by this along world x (m).
+# rod_goal_dx / rod_goal_dy: rod, goal displacement along world x and y (m).
 # start_fitted: helpers/fit_task_start.py wrote the start (sim_params q_init_*) and
 #   hand pose; make_task_folders.py then keeps them.
 # Python-only (query_wuji.py validate_task_subgoal): subgoal_height_tolerance (m)
@@ -23,7 +23,8 @@ lcs_object_palm: spheres
 lcs_cube_edge_spheres: false
 cube_max_dx: -1
 palm_contact_spread_distance: 0.001
-rod_goal_dx: -0.05
+rod_goal_dx: -0.032531  # 4 cm along the rod (long axis 35.6 deg) toward its wrist-side end
+rod_goal_dy: -0.023275
 start_fitted: true
 subgoal_height_tolerance: 0.005
 subgoal_tilt_tolerance_degrees: 20

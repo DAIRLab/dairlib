@@ -1,13 +1,13 @@
 group "simulations" {
     cmd "wuji_sim" {
-        exec = "bazel-bin/examples/wuji/wuji_sim --hand=right --yaw_mpc --grasp=shelf --cube_drop_height=0.002 --publish_rate=1000 --realtime_rate=1 --meshcat --meshcat_port=7000";
+        exec = "bazel-bin/examples/wuji/wuji_sim --glove_covers --hand=right --yaw_mpc --grasp=shelf --cube_drop_height=0.002 --publish_rate=1000 --realtime_rate=1 --meshcat --meshcat_port=7000";
         host = "localhost";
     }
 }
 
 group "controllers" {
     cmd "wuji_osc" {
-        exec = "bazel-bin/examples/wuji/wuji_osc_controller --hand=right --yaw_mpc --grasp=shelf --force_tracking=false --torque_feedforward --controller_frequency=1000 --joint_acceleration=200";
+        exec = "bazel-bin/examples/wuji/wuji_osc_controller --glove_covers --hand=right --yaw_mpc --grasp=shelf --force_tracking=false --torque_feedforward --controller_frequency=1000 --joint_acceleration=200";
         host = "localhost";
     }
     cmd "wuji_shelf_c3" {

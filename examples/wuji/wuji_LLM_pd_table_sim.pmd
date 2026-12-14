@@ -1,36 +1,36 @@
 group "simulations" {
     cmd "wuji_sim" {
-        exec = "bazel-bin/examples/wuji/wuji_sim --hold_during_llm_query --hand=right --yaw_mpc --object=cube --publish_rate=1000 --grasp=table --cube_drop_height=0.002 --cube_yaw_degrees=0 --realtime_rate=1";
+        exec = "bazel-bin/examples/wuji/wuji_sim --glove_covers --hand=right --yaw_mpc --object=cube --publish_rate=1000 --grasp=table --cube_drop_height=0.002 --cube_yaw_degrees=0 --realtime_rate=1";
         host = "localhost";
     }
 }
 
 group "operator" {
     cmd "visualizer" {
-        exec = "bazel-bin/examples/wuji/wuji_visualizer --hand=right --grasp=table --meshcat_port=0 --show_tip_boxes=none";
+        exec = "bazel-bin/examples/wuji/wuji_visualizer --glove_covers --hand=right --grasp=table --meshcat_port=0 --show_tip_boxes=none";
         host = "localhost";
     }
     cmd "query_wuji_pd" {
-        exec = "bazel-bin/examples/wuji/query_wuji_pd --hand=right --grasp=table";
+        exec = "bazel-bin/examples/wuji/query_wuji_pd --glove-covers --hand=right --grasp=table";
         host = "localhost";
     }
     cmd "query_wuji_pd_spline" {
-        exec = "bazel-bin/examples/wuji/query_wuji_pd --hand=right --grasp=table --spline";
+        exec = "bazel-bin/examples/wuji/query_wuji_pd --glove-covers --hand=right --grasp=table --spline";
         host = "localhost";
     }
 }
 
 group "controllers" {
     cmd "wuji_osc" {
-        exec = "bazel-bin/examples/wuji/wuji_osc_controller --hand=right --yaw_grasp --force_tracking=false --grasp=table --torque_feedforward --joint_pd --controller_reposition --controller_frequency=1000";
+        exec = "bazel-bin/examples/wuji/wuji_osc_controller --glove_covers --hand=right --yaw_grasp --force_tracking=false --grasp=table --torque_feedforward --joint_pd --controller_reposition --controller_frequency=1000";
         host = "localhost";
     }
     cmd "wuji_LLM_pd" {
-        exec = "bazel-bin/examples/wuji/wuji_LLM_pd_controller --hand=right --grasp=table --controller_reposition";
+        exec = "bazel-bin/examples/wuji/wuji_LLM_pd_controller --glove_covers --hand=right --grasp=table --controller_reposition";
         host = "localhost";
     }
     cmd "wuji_LLM_pd_spline" {
-        exec = "bazel-bin/examples/wuji/wuji_LLM_pd_controller --hand=right --grasp=table --controller_reposition --spline";
+        exec = "bazel-bin/examples/wuji/wuji_LLM_pd_controller --glove_covers --hand=right --grasp=table --controller_reposition --spline";
         host = "localhost";
     }
 }

@@ -8,6 +8,7 @@
 
 #include <optional>
 
+#include "dairlib/lcmt_c3_inspection.hpp"
 #include "dairlib/lcmt_c3_state.hpp"
 #include "dairlib/lcmt_osc_output.hpp"
 #include "dairlib/lcmt_robot_input.hpp"
@@ -37,6 +38,20 @@ inline constexpr int kFingers = 5, kJoints = 20;
 inline constexpr double kCubeSize = 0.04, kTipRadius = 0.008;
 inline const std::array<std::string, 5> kFingerNames{
     "thumb", "index_finger", "middle_finger", "ring_finger", "pinky"};
+// The finger (0..4, kFingerNames order) a hand link belongs to, or -1 for
+// the palm (mount, wrist and the glove's palm pads). Links are named
+// <s>_<finger>_*; the glove URDF's knuckle covers on the index/middle/ring
+// proximal links are <s>_<index|middle|ring>_palm_cover.
+inline int FingerOfLink(const std::string& name, const std::string& side) {
+  const std::string s = side.substr(0, 1) + "_";
+  for (int f = 0; f < 5; ++f) {
+    const std::string finger = s + kFingerNames[f] + "_";
+    const std::string knuckle =
+        s + kFingerNames[f].substr(0, kFingerNames[f].find('_')) + "_palm_cover";
+    if (name.rfind(finger, 0) == 0 || (f > 0 && f < 4 && name == knuckle)) return f;
+  }
+  return -1;
+}
 using Eigen::MatrixXd;
 using Eigen::Vector3d;
 using Eigen::VectorXd;
@@ -259,10 +274,10 @@ struct Settings {
 };
 // Jack (urdf/jack/make_jack.py): capsule radius and the distance from the
 // center to each capsule end's sphere center (body x, y and z arms).
-inline constexpr double kJackRadius = .00625, kJackHalfLength = .015625;
+inline constexpr double kJackRadius = .009775, kJackHalfLength = .0244375;
 // Rod (urdf/rod/make_rod.py): half extents (long axis = body x), fillet
 // radius, and the palm-up LCS section length (ObjectContactSpheres).
-inline const Vector3d kRodHalf(.075, .01, .01);
+inline const Vector3d kRodHalf(.105, .01, .01);
 inline constexpr double kRodFilletRadius = .003, kRodSectionLength = .03;
 // The object's model path per kind (sim and LCS use the same model).
 std::string ObjectModelPath(const std::string& object);
@@ -273,7 +288,7 @@ double ObjectSignedDistance(const std::string& object, const Vector3d& p_object)
 // The LCS environment (palm / table) contact spheres in the object's body
 // frame, (center, radius): jack, its six capsule-end spheres; rod palm down
 // (palm_up false), its eight corner (fillet) spheres; rod palm up, the
-// corners of its 3 cm sections (6 cross sections x 4 = 24 spheres). Empty for
+// corners of its 3 cm sections (10 cross sections x 4 = 40 spheres). Empty for
 // the cube (AddLcsPalmContacts' own corner/edge spheres).
 std::vector<std::pair<Vector3d, double>> ObjectContactSpheres(
     const std::string& object, bool palm_up);
@@ -316,6 +331,45 @@ std::vector<FingerContactSphere> FittedFingerContacts(const std::string& side);
 // CAD-inscribed spheres. Visuals, inertia, joints, and the palm are retained.
 Index AddHand(Plant* plant, SceneGraph* scene_graph, const std::string& hand,
               const std::string& model_path = "", bool model_contact_patches = false);
+// The gloved hand (urdf/<hand>_glove.urdf, helpers/make_glove_urdf.py:
+// Wuji's Hand 2.1 glove cover pieces welded to their links). Set once per
+// process (each binary's --glove_covers); HandModelPath(hand) is then the
+// glove URDF for the models that must match the simulated hand (the sim, the
+// OSC's dynamics, the joint repositioner's geometry, the visualizer), else ""
+// (AddHand's bare default). The C3 planning model keeps its own contacts.
+void SetGloveCovers(bool glove);
+// The glove's compliant contact pieces per body (make_glove_urdf.py,
+// meshes/<hand>/cover/compliant/compliant.json): mesh paths in the body frame
+// and each piece's depth.
+struct GloveContactPiece {
+  std::string mesh;
+  double depth{};
+  template <class A>
+  void Serialize(A* a) {
+    a->Visit(DRAKE_NVP(mesh));
+    a->Visit(DRAKE_NVP(depth));
+  }
+};
+struct GloveContactPieces {
+  int palm_hulls{};
+  int cover_hulls{};
+  std::vector<std::string> covers;
+  std::map<std::string, std::vector<GloveContactPiece>> bodies;
+  template <class A>
+  void Serialize(A* a) {
+    a->Visit(DRAKE_NVP(palm_hulls));
+    a->Visit(DRAKE_NVP(cover_hulls));
+    a->Visit(DRAKE_NVP(covers));
+    a->Visit(DRAKE_NVP(bodies));
+  }
+};
+bool GloveCovers();
+std::string HandModelPath(const std::string& hand);
+// A glove cover link (<link>_cover): it has no finger of its own when it is a
+// palm pad (FingerOfLink < 0).
+inline bool IsCoverLink(const std::string& name) {
+  return name.size() > 6 && name.compare(name.size() - 6, 6, "_cover") == 0;
+}
 std::vector<drake::geometry::GeometryId> AddFixedUrdfPalm(
     Plant* plant, const Settings& settings);
 using ContactPairs =
@@ -428,6 +482,8 @@ class HandModel {
                         const drake::multibody::RigidBody<double>*>>
       non_tip_;
   std::vector<drake::geometry::GeometryId> palm_geometries_;
+  // Finger links whose object surface is the glove's pieces (SetGloveCovers).
+  std::set<std::string> glove_pieces_;
   std::array<drake::geometry::GeometryId, 5> tip_geometries_;
   Eigen::Matrix<double, 5, 1> tip_radii_;
   // The object's collision geometries (one for the cube/rod, three capsules
@@ -862,15 +918,26 @@ class WujiC3System final : public drake::systems::LeafSystem<double> {
   const auto& get_output_port_final() const {
     return get_output_port(kNumTrajectories + 3);
   }
+  // lcmt_c3_inspection of the latest full-model solve (EnableC3Inspection).
+  const auto& get_output_port_c3_inspection() const {
+    return get_output_port(kNumTrajectories + 4);
+  }
+  // C3 inspector: record every solve's ADMM QPs, rollout and mode-fixed QP
+  // (LLMC3Controller::set_c3_inspection). Full model only.
+  void EnableC3Inspection(bool on);
   // LLM mode (not continuous, full model): plan collision-free joint paths to
   // each LLM sample here and publish them on the tracking trajectory (the
   // joint-PD executor, wuji_osc_controller --controller_reposition, tracks
   // it), instead of reading the executor's reposition_ready channel.
   void EnableReposition(const RepositionParams& params);
+  // Test only: once a C3 stage starts, never end it (the radio's force-C3
+  // switch), so C3 keeps running on the subgoal after reaching it.
+  void KeepC3AfterEntry(bool keep) { keep_c3_ = keep; }
 
  private:
   struct Output {
     std::array<lcmt_timestamped_saved_traj, kNumTrajectories> trajectories{};
+    bool c3_entered{false};
     // The sample the last C3 stage started from (ignored until a new one).
     VectorXd consumed;
     bool aborted{false};
@@ -884,11 +951,14 @@ class WujiC3System final : public drake::systems::LeafSystem<double> {
     double stage_success_threshold{0};
     bool llm_active{false};
     double edit_count{0};
+    lcmt_c3_inspection inspection{};
   };
   drake::systems::EventStatus Update(const Context&,
                                      drake::systems::State<double>*) const;
   Settings settings_;
   bool continuous_c3_;
+  bool keep_c3_{false};
+  bool c3_inspection_{false};
   double goal_yaw_;
   drake::systems::AbstractStateIndex output_state_;
   mutable std::unique_ptr<WujiC3Controller> planner_;

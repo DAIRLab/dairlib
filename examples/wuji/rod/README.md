@@ -1,26 +1,25 @@
 # Wuji rod: sliding along its axis
 
-A 15 x 2 x 2 cm rod with 3 mm fillets (`urdf/rod/rod.sdf`, made by
-`make_rod.py`). The long axis is body x, lying side to side across the hand
-(world x). The model is a single link named `cube`. **Goal**: the start pose
-moved by `rod_goal_dx` along world x (`task_params.yaml`), with the same
-attitude.
+A 21 x 2 x 2 cm rod with 3 mm fillets (`urdf/rod/rod.sdf`, made by
+`make_rod.py`). The long axis is body x and the model is a single link named
+`cube`. The goal translates the start pose along the rod's length while keeping its
+starting attitude. The world-frame displacement comes from `rod_goal_dx`
+and optional `rod_goal_dy` in `task_params.yaml`.
 
 | | `palm_up` | `palm_down` |
 | --- | --- | --- |
-| Start | x = +2.5 cm, on the palm and the non-thumb first links at y = 105 mm (`fit_task_start.py --finger_support --y=0.105`), settled in the sim (it rolls 15 deg into the palm/first-link crease) | flat on the table at x = +4 cm; hand lowered 3 cm from the cube table pose |
-| Goal | `rod_goal_dx: -0.05` (x = -2.5 cm) | `rod_goal_dx: -0.08` (x = -4 cm) |
-| C3 contacts | 2 links per finger against the rod mesh; 4 of 24 palm spheres (corners of five 3 cm sections) against the palm tiles, spread out (`[[2, 2, 2, 2, 2, 4]]`, 14) | 1 link per finger; 4 of the 8 corner spheres against the table (`[[1, 1, 1, 1, 1, 4]]`, 9) |
+| Start | Flat on the palm at (9.6, 85.6) mm, long axis 35.6° from world +X toward +Y (sim-settled); the thumb reaches its wrist-side face opposite the index | flat on the table along world X at x = +4 cm; hand lowered 3 cm from the cube table pose |
+| Goal | 4 cm along its length toward its wrist-side end (`rod_goal_dx/dy`); squeeze its long side faces (thumb vs index) and carry it | `rod_goal_dx: -0.08` (x = -4 cm) |
+| C3 contacts | 2 links per finger against the rod mesh; 4 of 32 palm spheres at the boundaries of seven 3 cm sections against the palm tiles, spread out (`[[2, 2, 2, 2, 2, 4]]`, 14) | 1 link per finger; 4 of the 8 corner spheres against the table (`[[1, 1, 1, 1, 1, 4]]`, 9) |
 
 Palm-up spread rule (`palm_contact_spread_distance: 0.001`): when more than
 four spheres lie within 1 mm of the palm, C3 resolves four of those touching
 spheres chosen as far apart as possible (greedy farthest-point,
 `SpreadContactPairsOnePerObjectGeometry` in
 `systems/controllers/contact_pair_selection.h`). Otherwise it resolves the
-closest four, one per sphere. The palm-up start keeps the rod's center over
-the palm (x within the palm's ±3.8 cm). At x = +4 cm the rod tipped off the
-palm, and on the palm alone it slid toward the wrist. That is why it rests
-partly on the first links, as the cube grasp does.
+closest four, one per sphere. The palm-up slide keeps the rod's center over
+the palm (x within the palm's ±3.8 cm). (Friction is equal everywhere, so pressing the rod into the palm cannot drag
+it: the slide needs a pinch of its side faces.)
 
 Stable subgoals rest on a long side: the body y or z axis within 20 deg (palm up)
 or 5 deg (palm down) of vertical. Subgoal steps are up to 4 cm in x and y.

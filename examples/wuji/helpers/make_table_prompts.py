@@ -83,7 +83,18 @@ PALM_DOWN = [
     ("If every feasible change would cost the cube its support, prioritize retention.",
      "If every feasible change would push the cube out of reach, prioritize retention."),
     ("Keep effective supporting fingers where they are.", "Keep effective guarding fingers where they are."),
-    ("preserve support if it is the only feasible option", "preserve the current guards if that is the only feasible option"),
+    ("preserve support if it is the only feasible option", "choose the most guarded feasible posture if that is the only option"),
+    ("Make the target posture self-sufficient: it must itself put palm/first-link support under the tilted cube "
+     "and guard the nearest exposed boundary. If the target leaves the escape side open or provides no support of "
+     "its own,",
+     "Make the target posture self-sufficient: it must itself guard the nearest boundary of the fingers' reach "
+     "around the cube on the table. If the target leaves the escape side open,"),
+    ("does the target itself supply support and an escape guard,", "does the target itself supply an escape guard,"),
+    ("(push, support, guard or clearance)", "(push, guard or clearance)"),
+    (", which guard intercepts the likely escape, and which links carry the cube.",
+     ", and which guard intercepts the likely escape."),
+    ("Give every load-bearing finger an explicit support placement.",
+     "Give every guarding finger an explicit placement."),
 ]
 REPLACE = {
     "base": [

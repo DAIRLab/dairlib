@@ -84,7 +84,8 @@ WujiControl::WujiControl(const Settings& settings, bool force_tracking)
       v_ref_(VectorXd::Zero(20)),
       last_torque_(VectorXd::Zero(20)),
       force_tracking_(force_tracking) {
-  AddHand(&osc_plant_, nullptr, settings.hand);
+  // The glove's cover pieces add mass to the finger links (HandModelPath).
+  AddHand(&osc_plant_, nullptr, settings.hand, HandModelPath(settings.hand));
   osc_plant_.Finalize();
   plant_context_ = osc_plant_.CreateDefaultContext();
   osc_ = std::make_unique<systems::controllers::OperationalSpaceControl>(
@@ -811,6 +812,10 @@ DEFINE_string(hand, "right", "left or right hand");
 DEFINE_string(lcm_url, "udpm://239.255.76.67:7667?ttl=0", "LCM URL");
 DEFINE_bool(force_tracking, false,
             "Override YAML Cartesian force tracking from the C3 joint torque plan");
+DEFINE_bool(glove_covers, false,
+            "The hardware's glove (urdf/<hand>_glove.urdf, as wuji_sim "
+            "--glove_covers): "
+            "the OSC's dynamics include its cover pieces' mass and inertia");
 DEFINE_bool(controller_reposition, false,
             "Track the controller's trajectory channel in every mode: the LLM "
             "controllers (--controller_reposition) plan and publish the "
@@ -885,6 +890,7 @@ DEFINE_string(task, "",
 namespace dairlib::wuji {
 int DoMain(int argc, char** argv) {
   gflags::ParseCommandLineFlags(&argc, &argv, true);
+  SetGloveCovers(FLAGS_glove_covers);
   Settings settings =
       FLAGS_reduced_model ? ReducedSettings(FLAGS_hand)
       : FLAGS_roll_mpc ? RollGraspSettings(FLAGS_hand)
@@ -911,7 +917,7 @@ int DoMain(int argc, char** argv) {
           ? settings.osc.force_tracking
           : FLAGS_force_tracking;
   Plant hand_plant(0), object_plant(0);
-  AddHand(&hand_plant, nullptr, settings.hand);
+  AddHand(&hand_plant, nullptr, settings.hand, HandModelPath(settings.hand));
   hand_plant.Finalize();
   drake::multibody::Parser(&object_plant)
       .AddModels(settings.sim.object_models.at(0));

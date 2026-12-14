@@ -5,7 +5,6 @@ import copy
 import json
 import re
 import sys
-import threading
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "systems" / "llm"))
@@ -13,7 +12,7 @@ import query_LLM as base
 from model import (ROOT, CUBE_SIZE, HandModel, object_description, support_depth,
                    table_world_pose)
 from parameters import current_task, load_parameters, task_params, use_task
-from hand_context import hand_sdf_context, object_files_context
+from hand_context import hand_sdf_context, object_files_context, thumb_reach_context
 
 # The trifinger_LLM output contract with a joint sample in place of the
 # fingertip sample locations: one sample line, then each object's goal lines.
@@ -23,7 +22,6 @@ JOINT_OUTPUT_LINES = ("joint sample: [q1, q2, ..., q20]\n"
 JOINT_SAMPLE_FORMAT = ("Return exactly 3 lines:\n" + JOINT_OUTPUT_LINES +
                        "\nThe joint sample is twenty joint angles in radians in the supplied joint_names order.")
 RESPONSE_KEYS = ("joint sample", "object 0 goal orientation", "object 0 goal position")
-INFERENCE_CHANNEL = "WUJI_LLM_INFERENCE"
 
 
 def joint_vector(values, label="Joint sample"):
@@ -315,9 +313,10 @@ def validate_joint_path(model, start, goal, check_cube=False, knots=31, self_all
 
 
 def osc_tracking_details(model, actual):
-    """Fixed joint OSC tracking gains and effective inertia at the measured posture."""
+    """Fixed joint OSC tracking gains and effective inertia at the nominal
+    (initial) posture: never the measured one, which the LLM does not see."""
     osc = load_parameters("osc_params_file")
-    q = actual.get("joint_positions") or model.config["initial_q"]
+    q = model.config["initial_q"]
     model.set_state(np.asarray(q, dtype=float))
     mass = model.plant.CalcMassMatrix(model.pc)
     hand = [model.plant.get_joint(i) for i in model.plant.GetJointIndices(model.hand_index)
@@ -331,7 +330,7 @@ def osc_tracking_details(model, actual):
         "joint_acceleration_kd_per_s": round3(osc["JointSpaceKd"]),
         "joint_limit_horizon_s": osc["joint_limit_horizon"],
         "joint_velocity_cap_rad_per_s": round3(np.minimum(model.velocity_limits, osc["joint_velocity"])),
-        "effective_joint_inertia_kg_m2": round3(inertia),
+        "effective_joint_inertia_kg_m2_at_nominal_posture": round3(inertia),
     }
 
 
@@ -368,9 +367,14 @@ def table_scene(args):
 def grasp_fallback_goals(hand_model, grasp):
     """Final goal when the controller's final-target channel is silent: the
     start grasp's cube center (calibration/<hand>_<grasp>.json, as the
-    controllers' --grasp), turned 180 degrees in yaw. A task folder: its goal
-    params' fixed target (the start pose; the controller draws the real goal)."""
+    controllers' --grasp), turned 180 degrees in yaw. A task folder uses its
+    fixed target, or the configured translation from the start for a rod."""
     if current_task():
+        task = task_params()
+        if task["object"] == "rod":
+            *orientation, x, y, z = load_parameters("sim_params_file")["q_init_objects"][0]
+            return {"positions": [[x + task["rod_goal_dx"], y + task.get("rod_goal_dy", 0), z]],
+                    "orientations": [orientation]}
         goal = load_parameters("goal_params_file")
         return {"positions": [list(goal["fixed_target_positions"][0])],
                 "orientations": [list(goal["fixed_target_orientations"][0])]}
@@ -383,31 +387,6 @@ def grasp_fallback_goals(hand_model, grasp):
 
 
 class WujiJointQueryMixin:
-    def handle_repositioning_event(self):
-        if self.experiment_stop_reason is not None:
-            return super().handle_repositioning_event()
-
-        finished = threading.Event()
-
-        def publish(active):
-            message = joint_state_message([float(active)])
-            message.state_names = ["inference_active"]
-            self.lc.publish(INFERENCE_CHANNEL, message.encode())
-
-        def renew_hold():
-            while not finished.wait(0.25) and self._running:
-                publish(True)
-
-        publish(True)
-        heartbeat = threading.Thread(target=renew_hold, daemon=True)
-        heartbeat.start()
-        try:
-            return super().handle_repositioning_event()
-        finally:
-            finished.set()
-            heartbeat.join()
-            publish(False)
-
     def configure_joint_query(self):
         self.workspace_limits = self.robot_radius_limits = None
         # Geometric validation is performed in joint space by the Wuji parser.
@@ -441,12 +420,12 @@ class WujiJointQueryMixin:
     def record_execution(self, parsed_llm):
         actual = getattr(self, "_prompt_actual_state", None) or {}
         state = actual.get("joint_state_vector")
+        # Cube only: the LLM never sees finger configurations (measured or
+        # proposed); it designs every posture from scratch.
         record = {
             "observed_before_request": None if state is None else {
-                "joint_positions": [round(v, 4) for v in state[:20]],
                 "cube_quaternion_wxyz": [round(v, 4) for v in state[20:24]],
                 "cube_position_xyz": [round(v, 4) for v in state[24:27]]},
-            "published_joint_sample": [round(v, 4) for v in parsed_llm["joint_sample"]],
             "predicted_cube_quaternion_wxyz": parsed_llm["objects_quat"][0],
             "predicted_cube_position_xyz": parsed_llm["objects_pos"][0],
             "status": "published proposal; execution and success are not confirmed",
@@ -485,14 +464,14 @@ class WujiJointQueryMixin:
             "hand": model.hand, "joint_names": model.joint_names,
             "units": "radians, radians/second; angles relative to SDF joint zero frames",
             "joint_lower": model.lower.tolist(), "joint_upper": model.upper.tolist(),
+            "thumb_reach": thumb_reach_context(model),
             "joint_velocity_limits": np.minimum(model.velocity_limits,
                 load_parameters("osc_params_file")["joint_velocity"]).tolist(),
             **(object_description(model.object_kind) if current_task() else {"cube_size_m": CUBE_SIZE}),
-            "measured_joint_positions": actual.get("joint_positions"),
-            "measured_joint_velocities": actual.get("joint_velocities"),
+            # No measured joint positions/velocities and no previous sample:
+            # the LLM designs every posture from scratch.
             "cube_angular_velocity_xyz": state[47:50] if len(state) == 53 else None,
             "cube_linear_velocity_xyz": state[50:53] if len(state) == 53 else None,
-            "previous_joint_sample": getattr(self, "previous_sample", None),
             "palm_top": model.config["palm_top"],
             "palm_support_polygon": model.config["palm_support_polygon"],
             "mount_rpy": model.config["mount_rpy"],
@@ -542,7 +521,8 @@ class WujiQueryController(WujiJointQueryMixin, base.LLMQueryController):
                 field = f"prompt_{kind}_file"
                 if getattr(args, field) == str(ROOT/f"model_prompt_{kind}.txt"):
                     setattr(args, field, str(ROOT/f"model_prompt_reduced_{kind}.txt"))
-        self.hand_model = HandModel(args.hand, with_cube=True, world_pose=table_scene(args))
+        self.hand_model = HandModel(args.hand, with_cube=True, world_pose=table_scene(args),
+                                    glove_covers=args.glove_covers)
         super().__init__(args)
         self.configure_joint_query()
         self.fallback_goals = grasp_fallback_goals(self.hand_model, getattr(args, "grasp", ""))
@@ -565,6 +545,8 @@ class WujiQueryController(WujiJointQueryMixin, base.LLMQueryController):
 
 def configure_parser(parser):
     parser.add_argument("--hand", choices=("left", "right"), default="right")
+    parser.add_argument("--glove-covers", "--glove_covers", action="store_true",
+                        help="Use the padded hand URDF, matching wuji_sim --glove_covers")
     parser.add_argument("--task", default="",
                         help="Object/scene task folder (examples/wuji/<object>/<scene>, e.g. jack/palm_up; "
                              "as the controllers' --task): its parameters, object, scene and prompts")

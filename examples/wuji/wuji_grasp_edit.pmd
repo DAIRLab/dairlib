@@ -50,7 +50,7 @@ group "1_edit" {
 }
 group "2_view" {
     cmd "vis" {
-        exec = "bazel-bin/examples/wuji/wuji_visualizer --hand=right --meshcat_port=7002 --show_tip_boxes=none";
+        exec = "bazel-bin/examples/wuji/wuji_visualizer --glove_covers --hand=right --meshcat_port=7002 --show_tip_boxes=none";
         host = "localhost";
     }
 }

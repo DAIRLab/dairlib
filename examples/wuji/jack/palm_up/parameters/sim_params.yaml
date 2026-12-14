@@ -1,4 +1,4 @@
-# Full-hand simulation and joint-space C3 use the same cube model.
+# Full-hand simulation and joint-space C3 use the same jack model.
 object_models: [examples/wuji/urdf/jack/jack.sdf]
 wuji_publish_rate: 1000
 object_publish_rate: 1000
@@ -19,7 +19,7 @@ q_init_wuji_left: [-0.33970956883628, 0.041392550747478, 0.27842969068473, 0.180
                    -0.20874445808246, 0.14410562059376, 1.1954893077162, 0.54640131523484]
 # Center on the palm support face, 50 micrometers above support.
 # Quaternion WXYZ, then world XYZ. The left-hand loader mirrors world X.
-q_init_objects: [[0.66916, 0.46487, -0.09879, 0.57127, -0.003, 0.1, 0.03845]]
+q_init_objects: [[0.526467, 0.4355805, 0.0944986, 0.7239973, -0.0086349, 0.1010326, 0.0560512]]
 
 ### Wuji command-loss behavior ###
 # Hold the measured posture when commands stop; never drive back to q_init.

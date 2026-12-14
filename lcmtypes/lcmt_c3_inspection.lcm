@@ -1,0 +1,40 @@
+package dairlib;
+
+/* Every solution one C3 solve computed, for the C3 inspector
+   (systems/visualization/c3_inspector.h). Published by controllers built on
+   LLMC3Controller with set_c3_inspection(true), on <prefix>C3_INSPECTION.
+
+   Layers, in order:
+     kind 0: the QP of each ADMM iteration, then the final QP
+             (admm_iteration = admm_iter), as C3 solved them
+     kind 1: the C3 solution as C3 would return it without the final rollout
+             (with end_on_qp_step false, the projection's half step)
+     kind 2: the LCS rollout (C3's inputs, relinearized every step)
+     kind 3: the mode-fixed QP (what C3 returns with do_final_rollout)
+   Kinds 2 and 3 are present only with do_final_rollout. */
+struct lcmt_c3_inspection
+{
+  int64_t utime;          // controller time of the solve (microseconds)
+  int32_t solve_count;    // increments with every published solve
+
+  boolean is_c3_mode;     // false: planned from the reposition sample
+  boolean final_rollout;  // C3Options::do_final_rollout was on
+
+  int32_t n_x;
+  int32_t n_lambda;
+  int32_t n_u;
+  int32_t N;
+  int32_t admm_iter;
+
+  // Actor coordinates come first in x: num_end_effectors XYZ blocks
+  // (Cartesian actor) or n_actor joint positions (joint_space).
+  boolean joint_space;
+  int32_t n_actor;
+  int32_t num_objects;
+  int32_t object_pose_start[num_objects];  // index of each object's qw in x
+
+  float solve_time;       // C3::Solve wall time (s)
+
+  int32_t num_layers;
+  lcmt_c3_inspection_layer layers[num_layers];
+}

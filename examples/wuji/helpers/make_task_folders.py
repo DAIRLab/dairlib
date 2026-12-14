@@ -38,7 +38,7 @@ TABLE = json.loads((WUJI / "calibration/right_table_grasp.json").read_text())
 SHELF = json.loads((WUJI / "calibration/right_shelf_grasp_user_yaw0.json").read_text())
 # sampling_c3 kQuatAllUp: the jack on three capsule ends.
 JACK_ALL_UP = [0.88047623921714, 0.279848142333121, -0.36470519963100, -0.115916895959295]
-JACK_REST = 0.015625 / 3**.5 + 0.00625  # center height on a flat support
+JACK_REST = 0.0244375 / 3**.5 + 0.009775  # center height on a flat support
 TASKS = {
     "cube/palm_up": dict(
         resolve=[1, 2, 2, 2, 2, 4], lcs_palm="tiles", lcs_object_palm="mesh",
@@ -59,8 +59,11 @@ TASKS = {
         start=dict(q=TABLE["joint_positions"], object=[*JACK_ALL_UP, 0, 0, JACK_REST])),
     "rod/palm_up": dict(
         resolve=[2, 2, 2, 2, 2, 4], lcs_palm="tiles", lcs_object_palm="spheres", cube_max_dx=-1,
-        palm_contact_spread_distance=0.001, rod_goal_dx=-0.05,
-        start=dict(q=SHELF["joint_positions"], object=[1, 0, 0, 0, 0.025, 0.065, 0.04])),
+        palm_contact_spread_distance=0.001,
+        # Along-length slide: 21 cm rod, long axis 35.6 deg, 4 cm toward its wrist-side end (2026-12-10).
+        rod_goal_dx=-0.032531, rod_goal_dy=-0.023275,
+        start=dict(q=[0.196532795, -0.362431174, 1.259012225, 1.562398808, -0.366828701, -0.208418472, 1.717339684, 1.286428868, -0.186131373, -0.188315762, 1.29845313, 1.208228509, -0.280726968, -0.404650284, 0.741315558, 0.84032253, -0.256446897, -0.498545879, 0.718767556, 1.370300245],
+                   object=[0.951759221, -0.025893449, -0.021094663, 0.305022834, 0.0096, 0.0856, 0.035])),
     "rod/palm_down": dict(
         resolve=[1, 1, 1, 1, 1, 4], lcs_palm="table", lcs_object_palm="spheres", cube_max_dx=-1,
         rod_goal_dx=-0.08,
@@ -145,7 +148,12 @@ def make(task):
         elif name == "goal_params.yaml":
             text = set_key(text, "fixed_target_positions", f"[{flow(start['object'][4:])}]")
             text = set_key(text, "fixed_target_orientations", f"[{flow(start['object'][:4])}]")
+            if task == "rod/palm_up":
+                text = text.replace("# Fixed goal: a supported 180 degree world-yaw rotation of the cube.",
+                                    "# Rod reference pose; the controller applies the task's XY displacement.")
+                text = set_key(text, "resting_object_heights", flow([start["object"][6]]))
             if kind == "jack":
+                text = set_key(text, "resting_object_heights", flow([start["object"][6]]))
                 text = set_key(text, "random_goal_x_limits", flow([0.0, 0.0]) +
                                "  # unused by the jack task: goal XY is task_params' goal_xy (wuji_task.cc)")
                 text = set_key(text, "random_goal_y_limits", flow([0.0, 0.0]))
@@ -167,6 +175,10 @@ def make(task):
     }
     if "goal_xy" in spec:
         params["goal_xy"] = spec["goal_xy"]
+    if "rod_goal_dy" in spec:
+        params["rod_goal_dy"] = spec["rod_goal_dy"]
+    if kind == "cube":
+        params["cube_goal_yaw_deg"] = spec.get("cube_goal_yaw_deg", 180.0)
     header = f"""# {task}: the Wuji task's scene (wuji_task.h TaskParams; Python: parameters.task_params).
 # object: cube, jack or rod; scene: palm_up (the object on the palm) or palm_down (the
 #   hand palm down above a table whose top is world z = 0).
@@ -178,8 +190,10 @@ def make(task):
 # cube_max_dx: C3 keeps the object center within this of world x = 0 (negative: off).
 # palm_contact_spread_distance: >= 0, the environment group's contacts are spread out
 #   when more spheres than it resolves lie within this signed distance (m).
-# rod_goal_dx: rod, the goal is the start moved by this along world x (m).
+# rod_goal_dx / rod_goal_dy: rod, goal displacement along world x and y (m).
 # goal_xy: jack, the goal center's world XY (m); absent, the start center's XY.
+# cube_goal_yaw_deg: cube, the goal is the start turned by this about world z (deg);
+#   absent, a random axis-aligned orientation.
 # start_fitted: helpers/fit_task_start.py wrote the start (sim_params q_init_*) and
 #   hand pose; make_task_folders.py then keeps them.
 # Python-only (query_wuji.py validate_task_subgoal): subgoal_height_tolerance (m)

@@ -10,6 +10,8 @@
 # palm_contact_spread_distance: >= 0, the environment group's contacts are spread out
 #   when more spheres than it resolves lie within this signed distance (m).
 # rod_goal_dx: rod, the goal is the start moved by this along world x (m).
+# cube_goal_yaw_deg: cube, the goal is the start turned by this about world z (deg);
+#   absent, a random axis-aligned orientation.
 # start_fitted: helpers/fit_task_start.py wrote the start (sim_params q_init_*) and
 #   hand pose; make_task_folders.py then keeps them.
 # Python-only (query_wuji.py validate_task_subgoal): subgoal_height_tolerance (m)
@@ -24,6 +26,7 @@ lcs_cube_edge_spheres: true
 cube_max_dx: 0.02
 palm_contact_spread_distance: -1
 rod_goal_dx: 0.0
-start_fitted: true  # 2026-12-08: 4 cm cube; fit_task_start --finger_support from the HEAD 4 cm user grasp
+cube_goal_yaw_deg: 180.0
+start_fitted: true  # Fitted against the gloved fingers and palm.
 subgoal_height_tolerance: 0.005
 subgoal_tilt_tolerance_degrees: 20

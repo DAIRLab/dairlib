@@ -1,4 +1,5 @@
 #include <chrono>
+#include <filesystem>
 #include <csignal>
 #include <cstdio>
 #include <set>
@@ -30,7 +31,9 @@
 namespace dairlib::wuji {
 Actuation::Actuation(const Settings& s)
     : settings_(s), standby_q_(s.initial_q) {
-  const auto hand = AddHand(&plant_, nullptr, s.hand);
+  // The simulated hand's model (with the glove's mass under --glove_covers)
+  // for the standby hold's gravity compensation.
+  const auto hand = AddHand(&plant_, nullptr, s.hand, HandModelPath(s.hand));
   plant_.Finalize();
   plant_context_ = plant_.CreateDefaultContext();
   efforts_.resize(20);
@@ -197,12 +200,8 @@ class CubeContactWrench final : public drake::systems::LeafSystem<double> {
         body_of_[id] = body.index();
     }
     for (const auto& index : plant.GetBodyIndices(hand)) {
-      const std::string name = plant.get_body(index).name();
-      int group = 5;  // palm: the wrist and mount
-      for (int f = 0; f < 5; ++f)
-        if (name.rfind(side.substr(0, 1) + "_" + kFingerNames[f] + "_", 0) == 0)
-          group = f;
-      group_[index] = group;
+      const int finger = FingerOfLink(plant.get_body(index).name(), side);
+      group_[index] = finger < 0 ? 5 : finger;  // 5: the palm
     }
     DeclareAbstractInputPort(
         "contact_results",
@@ -272,8 +271,6 @@ DEFINE_double(duration, std::numeric_limits<double>::infinity(),
               "Simulation duration");
 DEFINE_double(realtime_rate, -1, "Override realtime rate; negative uses YAML");
 DEFINE_bool(meshcat, false, "Show Meshcat visualization");
-DEFINE_bool(hold_during_llm_query, false,
-            "Pause simulated physics while a Wuji LLM query is in progress");
 DEFINE_int32(meshcat_port, 0,
              "Meshcat port; 0 selects a free port, -1 uses the YAML port");
 DEFINE_bool(optuna_scenario, false,
@@ -292,9 +289,49 @@ DEFINE_bool(true_palm, true,
             "Cube/palm contact against the true (non-convex) wrist mesh: "
             "rigid hydroelastic palm, compliant hydroelastic cube. Point "
             "contact would use the mesh's convex hull, which fills the cup");
-DEFINE_double(friction, 0.4,
+DEFINE_double(friction, 0.5,
               "Coulomb friction (static = dynamic) of every hand and object "
-              "collision geometry, so of every contact");
+              "collision geometry (0.5: the hardware's high-friction glove)");
+DEFINE_double(table_friction, 0.3,
+              "Coulomb friction (static = dynamic) of the table surface");
+DEFINE_bool(compliant_contact, false,
+            "--glove_covers: compliant glove contact (hydroelastic glove "
+            "pieces, --glove_pressure_gradient, and the fingers' point-contact "
+            "--glove_stiffness). false: rigid, like C3's model: the same glove "
+            "pieces and object hull meet in Drake's stiff point contact");
+DEFINE_bool(glove, true,
+            "Model the hardware's compliant glove on the finger links (and "
+            "the mount): their point contacts get --glove_stiffness and "
+            "--glove_hunt_crossley_dissipation instead of Drake's near-rigid "
+            "default. Hydroelastic finger links (contact patches) were tried "
+            "and cost too much for real time at 1 kHz. The wrist stays a "
+            "rigid hydroelastic mesh against the compliant object (its "
+            "modulus is the palm's glove)");
+DEFINE_bool(glove_covers, false,
+            "Use the glove URDF (urdf/<hand>_glove.urdf, helpers/"
+            "make_glove_urdf.py): Wuji's Hand 2.1 glove cover pieces over the "
+            "palm, knuckles, MCP housings and middle phalanges. Contact: a "
+            "rigid hydroelastic object against a compliant glove (the palm "
+            "and each covered link as convex pieces, compliant.json; "
+            "--glove_pressure_gradient); uncovered links keep point contact");
+DEFINE_bool(coarse_object, true,
+            "Object contact on its coarse hull (<mesh>_sim.obj next to the "
+            "object's convex mesh, helpers/make_sim_object_meshes.py), for "
+            "real time; the jack's capsules get a coarser mesh");
+DEFINE_double(glove_pressure_gradient, 5e7,
+              "--glove_covers: the compliant glove pieces' hydroelastic "
+              "pressure gradient (Pa/m; each piece's modulus is this times its "
+              "depth). 5e7 matches the old compliant cube's (1e6 Pa, 20 mm)");
+DEFINE_double(glove_stiffness, 2000.,
+              "Glove point-contact stiffness per finger-link contact (N/m): "
+              "~1 mm of penetration at 2 N");
+DEFINE_double(glove_hunt_crossley_dissipation, 10.,
+              "Glove Hunt-Crossley dissipation (s/m)");
+DEFINE_double(contact_report_period, 0.,
+              "Diagnostics: print every this many simulated seconds each "
+              "finger's and the palm's contact force on the object and the "
+              "deepest finger/object penetration (convex hulls), plus the "
+              "realtime factor (0: off)");
 DEFINE_double(cube_hydroelastic_modulus, 1e6, "Cube hydroelastic modulus (Pa)");
 DEFINE_double(cube_yaw_degrees, 0.,
               "Turn the cube's initial pose by this about the world z axis");
@@ -311,6 +348,10 @@ DEFINE_string(task, "",
 DEFINE_string(initial_q, "",
               "Initial hand posture: 20 comma-separated joint angles (empty: "
               "the standoff/grasp posture)");
+DEFINE_string(object_start, "",
+              "Override the object's start pose: 7 comma-separated values, "
+              "quaternion WXYZ then world XYZ (before --cube_start_dy, "
+              "--cube_yaw_degrees and --cube_drop_height)");
 DEFINE_double(cube_drop_height, .01,
               "The cube starts this far (m) above settings.initial_cube and "
               "falls onto the palm");
@@ -385,6 +426,14 @@ int DoMain(int argc, char** argv) {
     DRAKE_THROW_UNLESS(values.size() == 20);
     settings.initial_q = Eigen::Map<const VectorXd>(values.data(), 20);
   }
+  if (!FLAGS_object_start.empty()) {
+    std::vector<double> values;
+    std::stringstream stream(FLAGS_object_start);
+    for (std::string item; std::getline(stream, item, ',');)
+      values.push_back(std::stod(item));
+    DRAKE_THROW_UNLESS(values.size() == 7);
+    settings.initial_cube = Eigen::Map<const VectorXd>(values.data(), 7);
+  }
   settings.initial_cube[5] += FLAGS_cube_start_dy;
   if (FLAGS_cube_yaw_degrees != 0) {
     // The cube turned about the world z axis through its center.
@@ -402,27 +451,40 @@ int DoMain(int argc, char** argv) {
       drake::multibody::AddMultibodyPlantSceneGraph(&builder, settings.sim.dt);
   // Physics always uses the collision geometry declared in the URDF.
   // Inscribed contact spheres belong exclusively to the planning plant.
-  const auto hand = AddHand(&plant, &scene_graph, settings.hand, "", false);
+  SetGloveCovers(FLAGS_glove_covers);
+  const auto hand =
+      AddHand(&plant, &scene_graph, settings.hand, HandModelPath(settings.hand), false);
+  // The palm: the wrist and, with the glove covers, its pads (cover links
+  // of no finger).
+  std::set<drake::multibody::BodyIndex> palm_bodies;
+  for (const auto body : plant.GetBodyIndices(hand)) {
+    const std::string& name = plant.get_body(body).name();
+    if (name == settings.hand.substr(0, 1) + "_wrist" ||
+        (FingerOfLink(name, settings.hand) < 0 && IsCoverLink(name)))
+      palm_bodies.insert(body);
+  }
   const auto cube = drake::multibody::Parser(&plant)
                         .AddModels(settings.sim.object_models.at(0))
                         .at(0);
-  // The table scene: the table top (world z = 0), rigid hydroelastic like
-  // the palm, with the same friction.
+  // The table top (world z = 0) is rigid hydroelastic like the palm.
+  std::optional<drake::geometry::GeometryId> table_geometry;
   if (settings.table) {
     const drake::math::RigidTransformd X_table(Vector3d(0, 0, -kTableSize.z() / 2));
     drake::geometry::ProximityProperties props;
     drake::geometry::AddContactMaterial(
-        {}, {}, drake::multibody::CoulombFriction<double>(FLAGS_friction, FLAGS_friction),
+        {}, {},
+        drake::multibody::CoulombFriction<double>(FLAGS_table_friction, FLAGS_table_friction),
         &props);
     if (FLAGS_true_palm) drake::geometry::AddRigidHydroelasticProperties(&props);
-    plant.RegisterCollisionGeometry(plant.world_body(), X_table,
-                                    drake::geometry::Box(kTableSize), "table", props);
+    table_geometry = plant.RegisterCollisionGeometry(
+        plant.world_body(), X_table, drake::geometry::Box(kTableSize), "table", props);
     plant.RegisterVisualGeometry(plant.world_body(), X_table,
                                  drake::geometry::Box(kTableSize), "table_visual",
                                  Eigen::Vector4d(.55, .45, .35, 1));
+    std::printf("Table surface friction %g\n", FLAGS_table_friction);
   }
-  // One Coulomb friction on every hand and object geometry, so every sim
-  // contact pair has it (Drake combines a pair's values harmonically).
+  // One Coulomb friction on every hand and object geometry. Drake combines
+  // this with the table's coefficient for contact pairs involving the table.
   {
     const auto& inspector = scene_graph.model_inspector();
     int count = 0;
@@ -446,6 +508,18 @@ int DoMain(int argc, char** argv) {
     // Hydroelastic only for the cube/palm pair; finger links have no
     // hydroelastic properties, so their cube contacts stay point contacts.
     const auto& inspector = scene_graph.model_inspector();
+    // The object's coarse hull (<mesh>_sim.obj), when it exists.
+    const auto coarsen = [&](drake::geometry::GeometryId id) {
+      const auto* convex =
+          dynamic_cast<const drake::geometry::Convex*>(&inspector.GetShape(id));
+      if (!convex || !FLAGS_coarse_object) return;
+      const std::string path = convex->source().path().string();
+      if (path.size() <= 4 || path.compare(path.size() - 4, 4, ".obj") != 0) return;
+      const std::string coarse = path.substr(0, path.size() - 4) + "_sim.obj";
+      if (!std::filesystem::exists(coarse)) return;
+      scene_graph.ChangeShape(*plant.get_source_id(), id, drake::geometry::Convex(coarse));
+      std::printf("Object contact on %s\n", coarse.c_str());
+    };
     const auto assign = [&](drake::geometry::GeometryId id, bool rigid) {
       auto props = *inspector.GetProximityProperties(id);
       if (rigid) {
@@ -460,9 +534,10 @@ int DoMain(int argc, char** argv) {
         const auto* capsule = dynamic_cast<const drake::geometry::Capsule*>(&shape);
         DRAKE_THROW_UNLESS(convex != nullptr || box != nullptr || ball != nullptr ||
                            capsule != nullptr);
+        coarsen(id);
         drake::geometry::AddCompliantHydroelasticProperties(
             ball      ? ball->radius() / 4
-            : capsule ? capsule->radius() / 2
+            : capsule ? capsule->radius() * (FLAGS_coarse_object ? 1. : .5)
             // The 2 cm rod: a finer mesh than the 5 cm cube's.
             : settings.object == "rod" ? .004
                                        : kCubeSize / 8,
@@ -477,15 +552,122 @@ int DoMain(int argc, char** argv) {
       scene_graph.AssignRole(*plant.get_source_id(), id, props,
                              drake::geometry::RoleAssign::kReplace);
     };
-    const auto& wrist = plant.GetBodyByName(
-        settings.hand.substr(0, 1) + "_wrist", hand);
-    for (const auto id : plant.GetCollisionGeometriesForBody(wrist))
-      assign(id, true);
-    for (const auto id : plant.GetCollisionGeometriesForBody(
-             plant.GetBodyByName("cube", cube)))
-      assign(id, false);
+    if (!FLAGS_glove_covers) {
+      // Bare hand: the rigid palm mesh against the compliant object.
+      for (const auto body : palm_bodies)
+        for (const auto id : plant.GetCollisionGeometriesForBody(plant.get_body(body)))
+          assign(id, true);
+      for (const auto id : plant.GetCollisionGeometriesForBody(
+               plant.GetBodyByName("cube", cube)))
+        assign(id, false);
+    } else {
+      // The glove: a rigid object against the compliant glove. The palm (the
+      // wrist and its pads) and every covered finger link are convex
+      // decompositions (compliant.json; their piece count is the contact
+      // resolution), each piece's modulus scaled by its depth so the glove
+      // has one pressure gradient. The bare and cover meshes of those bodies
+      // stay for hand self collision only; the pieces touch only the object
+      // and the scene. Uncovered links (the distal ones) keep point contact
+      // (--glove_stiffness).
+      const auto contact = Load<GloveContactPieces>("examples/wuji/urdf/wuji/meshes/" + settings.hand +
+                                              "/cover/compliant/compliant.json");
+      drake::geometry::GeometrySet object_set, originals, pieces, hand_geometry;
+      for (const auto id : plant.GetCollisionGeometriesForBody(plant.GetBodyByName("cube", cube))) {
+        coarsen(id);
+        auto props = *inspector.GetProximityProperties(id);
+        // Rigid primitives need a tessellation size: their radius (coarse,
+        // for real time). Convex meshes use their own triangles.
+        const auto& shape = inspector.GetShape(id);
+        if (const auto* capsule = dynamic_cast<const drake::geometry::Capsule*>(&shape))
+          drake::geometry::AddRigidHydroelasticProperties(capsule->radius(), &props);
+        else if (const auto* ball = dynamic_cast<const drake::geometry::Sphere*>(&shape))
+          drake::geometry::AddRigidHydroelasticProperties(ball->radius(), &props);
+        else
+          drake::geometry::AddRigidHydroelasticProperties(&props);
+        scene_graph.AssignRole(*plant.get_source_id(), id, props,
+                               drake::geometry::RoleAssign::kReplace);
+        object_set.Add(id);
+      }
+      for (const auto body : plant.GetBodyIndices(hand)) {
+        const std::string& name = plant.get_body(body).name();
+        const auto ids = plant.GetCollisionGeometriesForBody(plant.get_body(body));
+        hand_geometry.Add(ids);
+        if (contact.bodies.count(name) || IsCoverLink(name)) originals.Add(ids);
+      }
+      int count = 0;
+      for (const auto& [name, list] : contact.bodies) {
+        const auto& body = plant.GetBodyByName(name, hand);
+        for (size_t k = 0; k < list.size(); ++k) {
+          drake::geometry::ProximityProperties props;
+          drake::geometry::AddContactMaterial(
+              FLAGS_glove_hunt_crossley_dissipation, {},
+              drake::multibody::CoulombFriction<double>(FLAGS_friction, FLAGS_friction), &props);
+          // Rigid: no hydroelastic properties, so the convex piece meets the
+          // object in point contact.
+          if (FLAGS_compliant_contact)
+            drake::geometry::AddCompliantHydroelasticProperties(
+                list[k].depth, FLAGS_glove_pressure_gradient * list[k].depth, &props);
+          const auto id = plant.RegisterCollisionGeometry(
+              body, drake::math::RigidTransformd(), drake::geometry::Convex(list[k].mesh),
+              name + "_glove_" + std::to_string(k), props);
+          pieces.Add(id);
+          hand_geometry.Add(id);
+          ++count;
+        }
+      }
+      drake::geometry::GeometrySet scene = object_set;
+      if (table_geometry) scene.Add(*table_geometry);
+      auto filters = scene_graph.collision_filter_manager();
+      filters.Apply(drake::geometry::CollisionFilterDeclaration()
+                        .ExcludeBetween(originals, scene)
+                        .ExcludeBetween(pieces, hand_geometry));
+      if (FLAGS_compliant_contact)
+        std::printf("Glove: %d compliant pieces (palm %d, %d per covered link), %g Pa/m; "
+                    "rigid object\n", count, contact.palm_hulls, contact.cover_hulls,
+                    FLAGS_glove_pressure_gradient);
+      else
+        std::printf("Glove: %d rigid pieces (palm %d, %d per covered link); rigid point "
+                    "contact\n", count, contact.palm_hulls, contact.cover_hulls);
+    }
     plant.set_contact_model(
         drake::multibody::ContactModel::kHydroelasticWithFallback);
+  }
+  if (FLAGS_glove && (FLAGS_compliant_contact || !FLAGS_glove_covers)) {
+    // The glove: compliant point contact on every hand geometry but the
+    // palm's (finger links, their covers and the mount). A finger/object pair combines the
+    // two stiffnesses in series; the object's point stiffness is set stiff so
+    // the glove's dominates.
+    const auto& inspector = scene_graph.model_inspector();
+    const auto set = [&](drake::geometry::GeometryId id, double stiffness,
+                         double dissipation) {
+      auto props = *inspector.GetProximityProperties(id);
+      for (const auto& [name, value] :
+           {std::pair<const char*, double>{"point_contact_stiffness", stiffness},
+            {"hunt_crossley_dissipation", dissipation}}) {
+        if (props.HasProperty("material", name))
+          props.UpdateProperty("material", name, value);
+        else
+          props.AddProperty("material", name, value);
+      }
+      scene_graph.AssignRole(*plant.get_source_id(), id, props,
+                             drake::geometry::RoleAssign::kReplace);
+    };
+    int count = 0;
+    for (const auto body : plant.GetBodyIndices(hand)) {
+      if (palm_bodies.count(body)) continue;
+      for (const auto id : plant.GetCollisionGeometriesForBody(plant.get_body(body))) {
+        set(id, FLAGS_glove_stiffness, FLAGS_glove_hunt_crossley_dissipation);
+        ++count;
+      }
+    }
+    for (const auto body : plant.GetBodyIndices(cube))
+      for (const auto id : plant.GetCollisionGeometriesForBody(plant.get_body(body)))
+        set(id, 1e3 * FLAGS_glove_stiffness,
+            inspector.GetProximityProperties(id)->GetPropertyOrDefault(
+                "material", "hunt_crossley_dissipation",
+                FLAGS_cube_hunt_crossley_dissipation));
+    std::printf("Glove: point contact %g N/m, %g s/m on %d hand geometries\n",
+                FLAGS_glove_stiffness, FLAGS_glove_hunt_crossley_dissipation, count);
   }
   plant.Finalize();
 
@@ -814,36 +996,63 @@ int DoMain(int argc, char** argv) {
     std::printf("[wuji_sim] resumed%s\n", edited ? " from the edited state" : "");
     std::fflush(stdout);
   };
-  drake::lcm::Subscriber<lcmt_c3_state> inference(&bus, "WUJI_LLM_INFERENCE");
-  using Clock = std::chrono::steady_clock;
-  auto hold_until = Clock::time_point::min();
-  int64_t inference_count = 0, inference_stamp = 0;
-  const auto inference_active = [&] {
-    if (!FLAGS_hold_during_llm_query) return false;
-    if (inference.count() != inference_count) {
-      inference_count = inference.count();
-      const auto& message = inference.message();
-      if (message.utime > inference_stamp && message.state.size() == 1 &&
-          (message.state[0] == 0.f || message.state[0] == 1.f)) {
-        inference_stamp = message.utime;
-        // Expire the hold if the query process exits without releasing it.
-        hold_until = message.state[0] == 1.f
-                         ? Clock::now() + std::chrono::seconds(1)
-                         : Clock::time_point::min();
-      }
+  // Diagnostics (--contact_report_period): per-finger/palm force on the
+  // object and the deepest finger/object penetration of the convex hulls.
+  std::map<drake::geometry::GeometryId, int> finger_of;
+  for (const auto index : plant.GetBodyIndices(hand)) {
+    const int f = FingerOfLink(plant.get_body(index).name(), settings.hand);
+    if (f >= 0)
+      for (const auto id : plant.GetCollisionGeometriesForBody(plant.get_body(index)))
+        finger_of[id] = f;
+  }
+  double next_report = FLAGS_contact_report_period;
+  double report_sim = 0;
+  auto report_wall = std::chrono::steady_clock::now();
+  const auto report_contacts = [&] {
+    const auto& root = simulator.get_context();
+    const auto& wrench =
+        cube_wrench->get_output_port(0)
+            .Eval<systems::TimestampedVector<double>>(cube_wrench->GetMyContextFromRoot(root))
+            .get_data();
+    const auto& query =
+        plant.get_geometry_query_input_port()
+            .Eval<drake::geometry::QueryObject<double>>(plant.GetMyContextFromRoot(root));
+    std::array<double, 5> depth{};
+    for (const auto& pair : query.ComputePointPairPenetration()) {
+      const bool a = cube_geometry.count(pair.id_A), b = cube_geometry.count(pair.id_B);
+      if (a == b) continue;
+      const auto it = finger_of.find(a ? pair.id_B : pair.id_A);
+      if (it != finger_of.end()) depth[it->second] = std::max(depth[it->second], pair.depth);
     }
-    return Clock::now() < hold_until;
+    const auto now = std::chrono::steady_clock::now();
+    const double t = root.get_time();
+    const double rate = (t - report_sim) /
+                        std::max(1e-9, std::chrono::duration<double>(now - report_wall).count());
+    report_sim = t;
+    report_wall = now;
+    const Eigen::VectorXd object_q =
+        plant.GetPositions(plant.GetMyContextFromRoot(root), cube);
+    std::printf("[contact] t=%.2f rt=%.2f object xyz %.4f %.4f %.4f wxyz %.3f %.3f %.3f %.3f",
+                t, rate, object_q[4], object_q[5], object_q[6], object_q[0], object_q[1],
+                object_q[2], object_q[3]);
+    for (int g = 0; g < 6; ++g) {
+      std::printf(" | %s %.2fN", g < 5 ? kFingerNames[g].c_str() : "palm",
+                  wrench.segment<3>(6 * g).norm());
+      if (g < 5) std::printf(" %.0fum", 1e6 * depth[g]);
+    }
+    std::printf("\n");
+    std::fflush(stdout);
   };
   while (simulator.get_context().get_time() < end_time() - 1e-12) {
+    // The sim keeps running while an LLM query is in progress (the
+    // controller holds the hand still); only figure mode's freeze pauses it.
     if (g_paused) pause();
-    if (inference_active()) {
-      publish_state();
-      while (!g_paused && inference_active()) bus.HandleSubscriptions(20);
-      simulator.ResetStatistics();
-      continue;
-    }
     const double next = std::min(simulator.get_context().get_time() + period, end_time());
     simulator.AdvanceTo(next);
+    if (FLAGS_contact_report_period > 0 && next >= next_report - 1e-9) {
+      next_report += FLAGS_contact_report_period;
+      report_contacts();
+    }
     if (next - last_status >= .05 - 1e-9) {
       last_status = next;
       publish_status(false, 0);

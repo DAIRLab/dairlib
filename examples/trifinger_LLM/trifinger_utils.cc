@@ -671,9 +671,11 @@ Eigen::Matrix<double, 7, 1> ToppleJack(const Eigen::Matrix<double, 7, 1>& start,
       pivot + rotation * (start.tail<3>() - pivot);
   return result;
 }
-void ToppleFinalGoal(Settings* settings, unsigned seed) {
+void ToppleFinalGoal(Settings* settings, unsigned seed, int topple_arm) {
   std::mt19937 rng(seed);
-  const int arm = std::uniform_int_distribution<int>(0, 2)(rng);
+  const int drawn = std::uniform_int_distribution<int>(0, 2)(rng);
+  DRAKE_THROW_UNLESS(topple_arm <= 2);
+  const int arm = topple_arm >= 0 ? topple_arm : drawn;
   const Eigen::Matrix<double, 7, 1> goal =
       ToppleJack(settings->sim.q_init_objects.at(0), arm);
   settings->final.segment<7>(9) = goal;

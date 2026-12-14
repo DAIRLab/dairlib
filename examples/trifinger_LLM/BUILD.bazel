@@ -121,6 +121,8 @@ cc_binary(
     name = "trifinger_visualizer",
     srcs = ["trifinger_visualizer.cc"],
     deps = [
+        "//systems/visualization:c3_inspector",
+        "//systems/visualization:meshcat_hide",
         "//systems/visualization:goal_object_ghost",
         "//systems/visualization:meshcat_figure_controls",
         "//systems/primitives:object_pose_noise",

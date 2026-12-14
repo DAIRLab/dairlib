@@ -1,10 +1,42 @@
 """Describe the runtime URDF as SDF without changing the simulation assets."""
+import json
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
 
 from model import ROOT
+
+
+def thumb_reach_context(model):
+    """Full URDF limits and wristward thumb landmarks for the active hand."""
+    thumb = slice(0, 4)
+    wristward = np.array([0., -1., 0.])
+    if model.world_pose is not None:
+        wristward = model.world_pose.rotation() @ wristward
+    context = model.plant.CreateDefaultContext()
+    distal = model.plant.GetFrameByName(f"{model.hand[0]}_thumb_distal", model.hand_index)
+    q = np.asarray(model.config["initial_q"], dtype=float).copy()
+    examples = []
+    for block in ([0.1, -0.05, 1.45, 1.55], [-0.6, 0.55, 1.45, 1.45], [-0.9, 0.6, 1.5, 1.4]):
+        if np.any(block < model.lower[thumb]) or np.any(block > model.upper[thumb]):
+            continue
+        q[thumb] = block
+        model.plant.SetPositions(context, model.hand_index, q)
+        tip = model.frames[0].CalcPoseInWorld(context).translation()
+        ip = distal.CalcPoseInWorld(context).translation()
+        examples.append({
+            "thumb_angles_rad": block,
+            "urdf_tip_frame_world_xyz_m": tip.round(4).tolist(),
+            "ip_to_tip_world_xyz_m": (tip - ip).round(4).tolist(),
+        })
+    return {
+        "joint_order": model.joint_names[thumb],
+        "urdf_lower_rad": model.lower[thumb].tolist(),
+        "urdf_upper_rad": model.upper[thumb].tolist(),
+        "wristward_direction_world": wristward.round(4).tolist(),
+        "wristward_fk_examples": examples,
+    }
 
 
 def _rotation(rpy):
@@ -152,7 +184,7 @@ def collision_meshes(source, robot):
     return ("[Hand collision meshes, simplified] For each link, its URDF collision mesh in that link's own "
             "frame (the SDF link frame below), decimated to a few dozen triangles: vertices_mm lists "
             "vertex coordinates in millimeters (x,y,z), triangles lists 0-based vertex index triples. "
-            "Measured against the true collision mesh, the simplified surface deviates about 0.5 mm "
+            "On the bare hand, the simplified surface deviates about 0.5 mm from the true collision mesh "
             "(median) and 2 mm (95th percentile) on finger links, up to 6 mm at the worst spots, and "
             "about 3 mm (95th percentile, up to 9 mm) on the palm (wrist) and mount; keep at least 3 mm "
             "between simplified links when checking clearance. Place each link with the joint frames below "
@@ -166,8 +198,15 @@ def hand_sdf_context(model):
     expressed relative to its parent; joint axes are in the child/joint frame.
     The model pose supplies the same calibrated mount rotation as add_hand.
     """
-    source = ROOT / "urdf/wuji/urdf" / f"{model.hand}.urdf"
+    source = model.hand_model_path
     robot = ET.parse(source).getroot()
+    glove_pieces = {}
+    if source.name == f"{model.hand}_glove.urdf":
+        manifest = ROOT / "urdf/wuji/meshes" / model.hand / "cover/compliant/compliant.json"
+        glove_pieces = {
+            name: [ROOT.parents[1] / piece["mesh"] for piece in pieces]
+            for name, pieces in json.loads(manifest.read_text())["bodies"].items()
+        }
     sdf = ET.Element("sdf", version="1.9")
     hand = ET.SubElement(sdf, "model", name=robot.attrib["name"])
 
@@ -228,6 +267,10 @@ def hand_sdf_context(model):
                 color = shape.find("material/color")
                 if color is not None:
                     element(ET.SubElement(target, "material"), "diffuse", color.get("rgba"))
+        for i, path in enumerate(glove_pieces.get(name, [])):
+            target = ET.SubElement(node, "collision", name=f"glove_object_contact_{i}")
+            mesh = ET.SubElement(ET.SubElement(target, "geometry"), "mesh")
+            element(mesh, "uri", str(path))
     for joint in robot.findall("joint"):
         node = ET.SubElement(hand, "joint", name=joint.get("name"), type=joint.get("type"))
         element(node, "parent", joint.find("parent").get("link"))
@@ -250,9 +293,31 @@ def hand_sdf_context(model):
     element(mount, "parent", "world")
     element(mount, "child", f"{model.hand[0]}_mount")
     ET.indent(sdf, space="  ")
+    if glove_pieces:
+        contact_note = (
+            "The fixed _cover links carry the glove visuals and mass. The glove_object_contact "
+            "meshes are the simulator's palm and finger padding for contact with the object and "
+            "table. Use the padding meshes for these contacts on covered links. The original "
+            "collision meshes on those links are for hand self-collision. Uncovered links use "
+            "their URDF collision meshes. The glove contact pieces are filtered against the hand.\n"
+        )
+        padding_meshes = ["[Glove object-contact meshes, simplified] Coordinates are in each body frame."]
+        for name, paths in glove_pieces.items():
+            vertices, faces = [], []
+            for path in paths:
+                v, f = _obj_mesh(path)
+                faces.append(f + sum(len(part) for part in vertices))
+                vertices.append(v)
+            budget = PALM_FACES if name.endswith("_wrist") else FINGER_FACES
+            v, f = _decimate(np.vstack(vertices), np.vstack(faces), budget)
+            padding_meshes.append(f"{name}: {_mesh_text(v, f)}")
+        padding_context = "\n\n" + "\n".join(padding_meshes)
+    else:
+        contact_note = "Simulation uses the URDF collision meshes and declared housing filters.\n"
+        padding_context = ""
     return (f"[Wuji {model.hand} hand SDF, derived from runtime model {source.name}]\n"
             "Joint angles are radians relative to the joint zero frames below. "
             "Use the supplied ordered joint_names for all twenty-element arrays. "
-            "Simulation uses only the URDF collision meshes and declared housing filters. The reduced "
-            "C3 controller uses fitted link spheres, with local CAD-surface calibration.\n"
-            + ET.tostring(sdf, encoding="unicode") + "\n\n" + collision_meshes(source, robot))
+            "The reduced C3 controller uses fitted link spheres, with local CAD-surface calibration.\n"
+            + contact_note + ET.tostring(sdf, encoding="unicode") + "\n\n"
+            + collision_meshes(source, robot) + padding_context)

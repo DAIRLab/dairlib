@@ -72,8 +72,10 @@ Settings::Settings(const std::string& side, const std::string& root) : hand(side
       osc.W_reposition.allFinite() && (osc.W_reposition.array() >= 0).all());
 }
 std::vector<FingerContactSphere> FittedFingerContacts(const std::string& side) {
+  // With the glove (SetGloveCovers), the covered links' balls are inscribed
+  // in the simulator's compliant glove pieces (fit_contact_spheres.py --glove).
   return Load<FingerContactFits>("examples/wuji/calibration/" + side +
-                                 "_contact_spheres.json")
+                                 (GloveCovers() ? "_glove" : "") + "_contact_spheres.json")
       .spheres;
 }
 namespace {
@@ -84,6 +86,17 @@ RigidTransformd& MutableHandWorldPose() {
 }  // namespace
 void SetHandWorldPose(const RigidTransformd& X_WH) { MutableHandWorldPose() = X_WH; }
 const RigidTransformd& HandWorldPose() { return MutableHandWorldPose(); }
+namespace {
+bool& MutableGloveCovers() {
+  static bool glove = false;
+  return glove;
+}
+}  // namespace
+void SetGloveCovers(bool glove) { MutableGloveCovers() = glove; }
+bool GloveCovers() { return MutableGloveCovers(); }
+std::string HandModelPath(const std::string& hand) {
+  return GloveCovers() ? "examples/wuji/urdf/wuji/urdf/" + hand + "_glove.urdf" : "";
+}
 Index AddHand(Plant* plant, SceneGraph* sg, const std::string& hand,
               const std::string& model_path, bool model_contact_patches) {
   const std::string path =
@@ -278,15 +291,30 @@ ContactPairs AddLcsPalmContacts(Plant* plant, SceneGraph* scene_graph,
   if (settings.lcs_palm == "tiles") {
     // The true wrist top surface as a union of small convex pieces
     // (fit_palm_tiles.py): Drake's signed distance treats a Mesh as its
-    // convex hull, which would fill the palm's cup.
-    std::ifstream list("examples/wuji/calibration/" + settings.hand +
-                       "_palm_tiles.txt");
-    std::string path;
+    // convex hull, which would fill the palm's cup. With the glove
+    // (SetGloveCovers) the tiles are the simulator's compliant palm pieces
+    // (the wrist and its pads, make_glove_urdf.py), rigid here, at the welded
+    // wrist's world pose.
     std::vector<std::string> paths;
+    RigidTransformd X_WT;  // tile vertices -> world
+    if (GloveCovers()) {
+      const auto contact = Load<GloveContactPieces>(
+          "examples/wuji/urdf/wuji/meshes/" + settings.hand + "/cover/compliant/compliant.json");
+      const std::string wrist_name = settings.hand.substr(0, 1) + "_wrist";
+      DRAKE_THROW_UNLESS(contact.bodies.count(wrist_name) > 0);
+      for (const auto& piece : contact.bodies.at(wrist_name)) paths.push_back(piece.mesh);
+      HandModel source(settings, false);
+      X_WT = source.plant->EvalBodyPoseInWorld(
+          *source.pc, source.plant->GetBodyByName(wrist_name, source.hand_index));
+    } else {
+      std::ifstream list("examples/wuji/calibration/" + settings.hand + "_palm_tiles.txt");
+      for (std::string path; list >> path;) paths.push_back(path);
+    }
     std::vector<Eigen::Vector3d> centroid, top;  // per tile: centroid, max z
     double x_min = 1e9, x_max = -1e9, y_min = 1e9, y_max = -1e9;
-    while (list >> path) {
+    for (const auto& path : paths) {
       std::ifstream obj(path);
+      DRAKE_THROW_UNLESS(obj.good());
       std::string line;
       Eigen::Vector3d sum = Eigen::Vector3d::Zero(), hi = Eigen::Vector3d::Constant(-1e9);
       int n = 0;
@@ -295,6 +323,7 @@ ContactPairs AddLcsPalmContacts(Plant* plant, SceneGraph* scene_graph,
         std::istringstream in(line.substr(2));
         Eigen::Vector3d v;
         in >> v.x() >> v.y() >> v.z();
+        v = X_WT * v;
         sum += v;
         hi = hi.cwiseMax(v);
         x_min = std::min(x_min, v.x()), x_max = std::max(x_max, v.x());
@@ -302,7 +331,6 @@ ContactPairs AddLcsPalmContacts(Plant* plant, SceneGraph* scene_graph,
         ++n;
       }
       DRAKE_THROW_UNLESS(n > 0);
-      paths.push_back(path);
       centroid.push_back(sum / n);
       top.push_back(hi);
     }
@@ -322,7 +350,7 @@ ContactPairs AddLcsPalmContacts(Plant* plant, SceneGraph* scene_graph,
       if (skirt && x < x_left + .01) z_left = std::max(z_left, top[i].z());
       if (skirt && x > x_right - .01) z_right = std::max(z_right, top[i].z());
       palms.push_back(plant->RegisterCollisionGeometry(
-          plant->world_body(), RigidTransformd(Vector3d(0, 0, settings.lcs_palm_offset)),
+          plant->world_body(), RigidTransformd(Vector3d(0, 0, settings.lcs_palm_offset)) * X_WT,
           drake::geometry::Convex(paths[i]), "lcs_palm_tile_" + std::to_string(palms.size()),
           friction));
     }
@@ -579,7 +607,30 @@ HandModel::HandModel(const Settings& s, bool cube, const std::string& hand_path,
   auto pair = drake::multibody::AddMultibodyPlantSceneGraph(&builder, 0.0);
   plant = &pair.plant;
   scene_graph = &pair.scene_graph;
-  hand_index = AddHand(plant, scene_graph, s.hand, hand_path, true);
+  hand_index = AddHand(plant, scene_graph, s.hand,
+                       hand_path.empty() ? HandModelPath(s.hand) : hand_path, true);
+  if (GloveCovers() && hand_path.empty()) {
+    // The simulator's glove surfaces (compliant.json pieces) on the covered
+    // finger links, for the object clearance checks; they never touch the hand.
+    const auto contact = Load<GloveContactPieces>("examples/wuji/urdf/wuji/meshes/" + s.hand +
+                                                  "/cover/compliant/compliant.json");
+    drake::geometry::GeometrySet pieces, hand_geometry;
+    for (auto bi : plant->GetBodyIndices(hand_index))
+      hand_geometry.Add(plant->GetCollisionGeometriesForBody(plant->get_body(bi)));
+    for (const auto& [name, list] : contact.bodies) {
+      if (name.find("wrist") != std::string::npos) continue;
+      glove_pieces_.insert(name);
+      for (size_t k = 0; k < list.size(); ++k)
+        pieces.Add(plant->RegisterCollisionGeometry(
+            plant->GetBodyByName(name, hand_index), RigidTransformd(),
+            drake::geometry::Convex(list[k].mesh), name + "_glove_" + std::to_string(k),
+            drake::multibody::CoulombFriction<double>(.8, .7)));
+    }
+    scene_graph->collision_filter_manager().Apply(
+        drake::geometry::CollisionFilterDeclaration()
+            .ExcludeBetween(pieces, hand_geometry)
+            .ExcludeWithin(pieces));
+  }
   if (cube)
     cube_index = drake::multibody::Parser(plant)
                      .AddModels(cube_path.empty() ? s.sim.object_models.at(0)
@@ -610,13 +661,20 @@ HandModel::HandModel(const Settings& s, bool cube, const std::string& hand_path,
           tip_radii_[i] = dynamic_cast<const drake::geometry::Sphere&>(
               scene_graph->model_inspector().GetShape(id)).radius();
         }
+  // The links' surfaces against the object. With the glove (SetGloveCovers)
+  // the covered links are their compliant glove pieces (registered in the
+  // constructor, as in wuji_sim) and the cover meshes are skipped: Drake uses
+  // a mesh's convex hull here, which would fill the curved cover shells.
   for (auto bi : plant->GetBodyIndices(hand_index)) {
     const auto& body = plant->get_body(bi);
-    if (body.name().find("wrist") != std::string::npos) continue;
-    for (auto geom : plant->GetCollisionGeometriesForBody(body))
-      if (scene_graph->model_inspector().GetName(geom).find("_tip_patch") ==
-          std::string::npos)
-        non_tip_.emplace_back(geom, &body);
+    if (body.name().find("wrist") != std::string::npos || IsCoverLink(body.name())) continue;
+    const bool gloved = glove_pieces_.count(body.name()) > 0;
+    for (auto geom : plant->GetCollisionGeometriesForBody(body)) {
+      const std::string name = scene_graph->model_inspector().GetName(geom);
+      if (name.find("_tip_patch") != std::string::npos) continue;
+      if (gloved && name.find("_glove_") == std::string::npos) continue;
+      non_tip_.emplace_back(geom, &body);
+    }
   }
   if (cube) {
     cube_geometries_ = plant->GetCollisionGeometriesForBody(
@@ -868,11 +926,9 @@ VectorXd FingerContactForces(
     const auto& contact = results.point_pair_contact_info(k);
     for (int i = 0; i < 5; ++i) {
       std::vector<drake::geometry::GeometryId> geometries;
-      const std::string prefix =
-          side.substr(0, 1) + "_" + kFingerNames[i] + "_";
       for (const auto& index : plant.GetBodyIndices(hand)) {
         const auto& body = plant.get_body(index);
-        if (body.name().compare(0, prefix.size(), prefix) != 0) continue;
+        if (FingerOfLink(body.name(), side) != i) continue;
         const auto shapes = plant.GetCollisionGeometriesForBody(body);
         geometries.insert(geometries.end(), shapes.begin(), shapes.end());
       }
@@ -915,7 +971,14 @@ Settings OptunaSettings(const std::string& side, const OptunaScenario& scenario,
                      settings.initial_q.allFinite() &&
                      settings.initial_cube.allFinite());
   HandModel model(settings);
-  DRAKE_THROW_UNLESS(model.Safe(settings.initial_q));
+  // The scenario was calibrated on the bare hand; with the glove its cube can
+  // overlap the thicker covers (task folders replace this start: UseTask).
+  if (GloveCovers()) {
+    if (!model.Safe(settings.initial_q))
+      drake::log()->warn("OptunaSettings: the bare-hand scenario start is not clear of the glove");
+  } else {
+    DRAKE_THROW_UNLESS(model.Safe(settings.initial_q));
+  }
   const MatrixXd tips = model.Positions(settings.initial_q);
   for (int i = 0; i < 5; ++i)
     settings.geometry.initial_positions[i] = tips.row(i).transpose();

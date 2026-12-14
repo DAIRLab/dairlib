@@ -1,18 +1,18 @@
 group "simulations" {
     cmd "wuji_yaw_sim" {
-        exec = "bazel-bin/examples/wuji/wuji_sim --hand=right --yaw_mpc --tip_standoff=0.005 --grasp=shelf_baseward --object=cube --cube_drop_height=0.002 --publish_rate=1000 --realtime_rate=1 --meshcat";
+        exec = "bazel-bin/examples/wuji/wuji_sim --glove_covers --hand=right --yaw_mpc --tip_standoff=0.005 --grasp=shelf_baseward --object=cube --cube_drop_height=0.002 --publish_rate=1000 --realtime_rate=1 --meshcat";
         host = "localhost";
     }
 }
 group "operator" {
     cmd "visualizer" {
-        exec = "bazel-bin/examples/wuji/wuji_visualizer --hand=right --grasp=shelf_baseward --show_tip_boxes=none";
+        exec = "bazel-bin/examples/wuji/wuji_visualizer --glove_covers --hand=right --grasp=shelf_baseward --show_tip_boxes=none";
         host = "localhost";
     }
 }
 group "controllers" {
     cmd "wuji_yaw_osc" {
-        exec = "bazel-bin/examples/wuji/wuji_osc_controller --hand=right --yaw_mpc --grasp=shelf_baseward --force_tracking=false --torque_feedforward --controller_frequency=1000 --joint_acceleration=200";
+        exec = "bazel-bin/examples/wuji/wuji_osc_controller --glove_covers --hand=right --yaw_mpc --grasp=shelf_baseward --force_tracking=false --torque_feedforward --controller_frequency=1000 --joint_acceleration=200";
         host = "localhost";
     }
     cmd "wuji_yaw_c3" {

@@ -6,13 +6,13 @@ import os
 
 from .models import DEFAULT_OUTPUT_TOKENS
 from .project import DAIRLIB_DIR
-from .transport import CLAUDE_CLI_ENV, CODEX_CLI_ENV, LLM_BACKENDS
+from .transport import AGY_CLI_ENV, CLAUDE_CLI_ENV, CODEX_CLI_ENV, LLM_BACKENDS
 
 
 def run(controller_cls, configure_parser, *, default_provider, default_models,
         default_reasoning_effort=None, default_max_tokens=DEFAULT_OUTPUT_TOKENS):
     parser = argparse.ArgumentParser(
-        description="Query LLM (OpenAI, Anthropic, or Ollama) to guide LLM_c3_controller in repositioning mode."
+        description="Query LLM (OpenAI, Anthropic, Google, or Ollama) to guide LLM_c3_controller in repositioning mode."
     )
     parser.add_argument("--num-end-effectors", type=int, default=1,
                         help="Number of ordered Cartesian XYZ end-effectors (default: 1)")
@@ -21,7 +21,7 @@ def run(controller_cls, configure_parser, *, default_provider, default_models,
     parser.add_argument(
         "--provider",
         type=str,
-        choices=["openai", "anthropic", "ollama"],
+        choices=["openai", "anthropic", "google", "ollama"],
         default=default_provider,
         help=f"LLM provider (default: {default_provider})",
     )
@@ -32,8 +32,9 @@ def run(controller_cls, configure_parser, *, default_provider, default_models,
         default="auto",
         help="How to reach the model: 'auto' (default: OpenAI models via the Codex CLI, Anthropic "
              "models via the Claude CLI except Fable, which is not in the Claude CLI by default and "
-             "uses the Anthropic API), 'cli' (same, but error for Fable), or 'api' (HTTP APIs for all). "
-             f"Executables come from PATH or ${CODEX_CLI_ENV} / ${CLAUDE_CLI_ENV}.",
+             "uses the Anthropic API; Google models always via the Antigravity CLI, agy), 'cli' (same, but "
+             "error for Fable), or 'api' (HTTP APIs; not for Google). "
+             f"Executables come from PATH or ${CODEX_CLI_ENV} / ${CLAUDE_CLI_ENV} / ${AGY_CLI_ENV}.",
     )
     parser.add_argument(
         "--anthropic-api-key",
@@ -72,7 +73,9 @@ def run(controller_cls, configure_parser, *, default_provider, default_models,
         type=str,
         default=None,
         help="LLM model name (e.g. 'gpt-6.1-sol', 'gpt-6-sol', 'gpt-6-luna' for openai; 'claude-opus-5-5' (default), "
-             "'claude-fable-5-2', or aliases 'opus', 'fable', 'opus-5', 'fable-5.1' for anthropic; 'deepseek-r1:32b' for ollama)",
+             "'claude-fable-5-2', or aliases 'opus', 'fable', 'opus-5', 'fable-5.1' for anthropic; 'gemini-4-hydrogen' "
+             "(default; --reasoning-effort picks the -low/-medium/-high/-xhigh variant) or a full variant such as "
+             "'gemini-4-hydrogen-high' for google (see `agy models`); 'deepseek-r1:32b' for ollama)",
     )
     reasoning_efforts = ("none", "low", "medium", "high", "xhigh", "max")
     parser.add_argument(

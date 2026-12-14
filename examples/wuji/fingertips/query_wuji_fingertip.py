@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # examples/wuji: m
 import query_LLM as base
 from model import ROOT, CUBE_SIZE, HandModel
 from parameters import load_parameters, read_yaml
-from hand_context import hand_sdf_context, object_files_context
+from hand_context import hand_sdf_context, object_files_context, thumb_reach_context
 from query_wuji import configure_parser as configure_wuji_parser
 
 FINGERS = ("thumb", "index", "middle", "ring", "pinky")
@@ -183,8 +183,7 @@ class WujiFingertipQueryMixin:
         params = self.reposition
         straight = params["traj_type"] == 0 and params["use_straight_line_traj_under_spline"] >= .1
         return {
-            "path": ("the hand freezes and holds still while you plan (the measured fingertips are this "
-                     "held posture); once you answer, the fingers open (extended nearly flat, away from "
+            "path": ("the hand freezes and holds still while you plan; once you answer, the fingers open (extended nearly flat, away from "
                      "the cube, with the last finger joints slightly curled), then all twenty joints "
                      "move linearly in joint space from the open hand "
                      "to the posture placing each fingertip at your sample (per-finger inverse "
@@ -206,6 +205,7 @@ class WujiFingertipQueryMixin:
             "hand": model.hand, "joint_names": model.joint_names,
             "units": "radians; angles relative to the SDF joint zero frames",
             "joint_lower": model.lower.tolist(), "joint_upper": model.upper.tolist(),
+            "thumb_reach": thumb_reach_context(model),
             "palm_top": model.config["palm_top"],
             "palm_support_polygon": model.config["palm_support_polygon"],
             "mount_rpy": model.config["mount_rpy"],
@@ -225,11 +225,10 @@ class WujiFingertipQueryMixin:
             "tip_force_limit_per_axis": limits["force"],
             "c3_nominal_fingertip_positions": limits["nominal"],
             "repositioning_to_sample": self.repositioning(),
-            "measured_fingertip_positions": by_finger(actual.get("ee_positions")),
-            "measured_fingertip_velocities": by_finger(actual.get("ee_velocities")),
+            # No measured fingertips and no previous sample: the LLM designs
+            # every sample from scratch.
             "cube_angular_velocity_xyz": raw[37:40] if len(raw) == 43 else None,
             "cube_linear_velocity_xyz": raw[40:43] if len(raw) == 43 else None,
-            "previous_fingertip_sample": by_finger(getattr(self, "previous_sample", None)),
         }
         prompt = prompt.replace("{wuji hand limits and palm}", json.dumps(hand, indent=2))
         return prompt.replace("{wuji fingertip model and limits}", json.dumps(fingertips, indent=2))
@@ -254,7 +253,7 @@ class WujiFingertipQueryController(WujiFingertipQueryMixin, base.LLMQueryControl
     reasoning_trace_filename = "test/results/query_LLM_fingertip_reasoning_trace.txt"
 
     def __init__(self, args):
-        self.hand_model = HandModel(args.hand, with_cube=True)
+        self.hand_model = HandModel(args.hand, with_cube=True, glove_covers=args.glove_covers)
         super().__init__(args)
         self.configure_fingertip_query()
         self.response_format = FINGERTIP_SAMPLE_FORMAT

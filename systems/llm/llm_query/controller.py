@@ -35,6 +35,7 @@ from .models import (
     ANTHROPIC_MODEL_SPECS,
     DEFAULT_OUTPUT_TOKENS,
     normalize_anthropic_model,
+    normalize_google_model,
     normalize_model_name,
     resolve_anthropic_api_key,
     resolve_openai_api_key,
@@ -51,6 +52,7 @@ from .prompts import (
 )
 from .providers import (
     query_anthropic_with_reprompt,
+    query_google_with_reprompt,
     query_ollama_with_reprompt,
     query_openai_with_reprompt,
 )
@@ -62,6 +64,7 @@ from .responses import (
     parse_llm_response,
 )
 from .transport import (
+    AGY_CLI_ENV,
     CLAUDE_CLI_ENV,
     _cli_executable,
     CODEX_CLI_ENV,
@@ -344,6 +347,10 @@ class LLMQueryController:
                 )
             elif self.provider == "openai":
                 self.model = normalize_model_name(args.model if args.model else "gpt-6.2-sol")
+            elif self.provider == "google":
+                # The agy model id carries the effort (gemini-4-hydrogen-medium).
+                self.model = normalize_google_model(args.model, requested_effort or "medium")
+                self.reasoning_effort = self.model.rsplit("-", 1)[-1]
             else:
                 self.model = args.model if args.model else "deepseek-r1:32b"
             self.llm_backend = resolve_llm_backend(self.provider, self.model, requested_backend)
@@ -378,6 +385,12 @@ class LLMQueryController:
             else:
                 print("[WARNING] No ANTHROPIC_API_KEY found in the environment or .env; "
                       "relying on the SDK's credential chain (e.g. `ant auth login`).")
+        elif self.provider == "google":
+            self.api_key = None
+            self.api_base = None
+            print(f"[Config] LLM Provider: Google via Antigravity CLI (model: {self.model}, "
+                  f"reasoning_effort: {self.reasoning_effort}; no output-token limit flag, fast mode, "
+                  "or image input)")
         elif self.provider == "openai" and self.llm_backend == "cli":
             self.api_key = None
             self.api_base = None
@@ -403,8 +416,9 @@ class LLMQueryController:
             self.api_base = None
             print(f"[Config] LLM Provider: Ollama (model: {self.model}, URL: {args.ollama_url})")
         if self.llm_backend == "cli":
-            cli_name, cli_env = (("claude", CLAUDE_CLI_ENV) if self.provider == "anthropic"
-                                 else ("codex", CODEX_CLI_ENV))
+            cli_name, cli_env = {"anthropic": ("claude", CLAUDE_CLI_ENV),
+                                 "google": ("agy", AGY_CLI_ENV)}.get(
+                self.provider, ("codex", CODEX_CLI_ENV))
             try:
                 print(f"[Config] {cli_name} CLI: {_cli_executable(cli_env, cli_name)}")
             except LLMCLIError as e:
@@ -1112,9 +1126,11 @@ class LLMQueryController:
         self.min_sample_clearance = self.load_sample_clearance(prompt_text=selected_template)
         if self.prompt_type in ("anything", "T_in_hole"):
             self.z_height = self.load_sampling_z_height()
-        if self.provider == "anthropic":
-            parsed_llm = query_anthropic_with_reprompt(
-                client=self.anthropic_client,
+        if self.provider in ("anthropic", "google"):
+            query_fn = (query_google_with_reprompt if self.provider == "google"
+                        else query_anthropic_with_reprompt)
+            parsed_llm = query_fn(
+                client=getattr(self, "anthropic_client", None),
                 model=self.model,
                 system_context=context_str,
                 user_prompt=task_prompt,

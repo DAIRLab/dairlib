@@ -383,6 +383,10 @@ void TrifingerLlmController::PublishPlannerChannels(
   drake::lcm::Publish(bus, channels.c3_force_curr_channel,
                       c3_forces_.get_output_port_contact_force()
                           .Eval<c3::lcmt_contact_forces>(*c3_forces_context_));
+  if (!inspection_channel_.empty())
+    drake::lcm::Publish(bus, inspection_channel_,
+                        c3_->get_output_port_c3_inspection()
+                            .Eval<lcmt_c3_inspection>(*context_));
 }
 }  // namespace dairlib::trifinger_llm
 
@@ -450,13 +454,14 @@ VectorXd Decode(const lcmt_c3_state& m) {
 }  // namespace
 int RunController(const Settings& settings, const std::string& lcm_url,
                   int steps, bool pd, bool manual_start, bool spline,
-                  bool sampling) {
+                  bool sampling, const std::string& inspection_channel) {
   DRAKE_THROW_UNLESS(pd || !spline);
   DRAKE_THROW_UNLESS(!sampling || (!pd && !manual_start));
   TrifingerLlmController planner(settings, pd, spline);
   std::unique_ptr<TrifingerSamplingC3> sampler;
   if (sampling) sampler = std::make_unique<TrifingerSamplingC3>(settings);
   if (manual_start) planner.RequireStart();
+  if (!pd) planner.set_c3_inspection_channel(inspection_channel);
   RobotModel robot;
   systems::RobotOutputReceiver receiver(robot.plant);
   auto receiver_context = receiver.CreateDefaultContext();
@@ -618,6 +623,19 @@ DEFINE_int32(goal_seed, -1,
 DEFINE_bool(sampling, false,
             "Jack only: sampling C3 (TrifingerSamplingC3) chooses the 9D "
             "fingertip samples and lookahead subgoals instead of the LLM");
+DEFINE_string(do_final_rollout, "",
+              "Override C3Options::do_final_rollout (final LCS rollout + "
+              "mode-fixed QP): true or false; empty keeps the YAML's");
+DEFINE_double(rollout_slack_cost, 0,
+              "Override rollout_slack_costs with this one value for every "
+              "contact variable (<= 0 keeps the YAML's)");
+DEFINE_int32(topple_arm, -1,
+             "--manual: topple over this jack arm (0-2) instead of a random "
+             "one");
+DEFINE_string(c3_inspection_channel, "",
+              "Publish every C3 solve's ADMM QPs, LCS rollout and mode-fixed "
+              "QP (lcmt_c3_inspection) on this channel for the C3 inspector "
+              "(trifinger_visualizer --c3_inspection_channel); empty: off");
 DEFINE_bool(manual, false,
             "Jack only: the final goal is one random topple of the initial "
             "stance, and C3 starts on a radio channel 12 rising edge "
@@ -694,11 +712,13 @@ int ProfileC3(const dairlib::trifinger_llm::Settings& settings, int steps) {
 int main(int argc, char** argv) {
   gflags::ParseCommandLineFlags(&argc, &argv, true);
   dairlib::trifinger_llm::Settings settings(FLAGS_controller_parameters, FLAGS_task);
+  settings.controller.sampling_c3_options.OverrideFinalRollout(
+      FLAGS_do_final_rollout, FLAGS_rollout_slack_cost);
   const unsigned seed =
       FLAGS_goal_seed < 0 ? std::random_device{}() : FLAGS_goal_seed;
   if (FLAGS_manual) {
     DRAKE_THROW_UNLESS(FLAGS_task == "jack");
-    dairlib::trifinger_llm::ToppleFinalGoal(&settings, seed);
+    dairlib::trifinger_llm::ToppleFinalGoal(&settings, seed, FLAGS_topple_arm);
   } else {
     dairlib::trifinger_llm::RandomizeFinalGoal(&settings, seed);
   }
@@ -708,8 +728,8 @@ int main(int argc, char** argv) {
   if (FLAGS_profile_c3_steps > 0)
     return ProfileC3(settings, FLAGS_profile_c3_steps);
   DRAKE_THROW_UNLESS(!FLAGS_sampling || FLAGS_task == "jack");
-  return dairlib::trifinger_llm::RunController(settings, FLAGS_lcm_url,
-                                               FLAGS_steps, false, FLAGS_manual,
-                                               false, FLAGS_sampling);
+  return dairlib::trifinger_llm::RunController(
+      settings, FLAGS_lcm_url, FLAGS_steps, false, FLAGS_manual, false,
+      FLAGS_sampling, FLAGS_c3_inspection_channel);
 }
 #endif

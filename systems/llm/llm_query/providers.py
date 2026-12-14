@@ -24,11 +24,16 @@ from .models import (
     estimate_anthropic_cost,
     estimate_prompt_cost,
     normalize_anthropic_model,
+    normalize_google_model,
     normalize_model_name,
 )
 from .prompts import SPATIAL_PROMPT_TYPES, with_output_token_budget
 from .responses import format_limits_summary, parse_llm_response, validate_sample_limits
 from .transport import (
+    agy_cli_request,
+    agy_discard_snapshot,
+    agy_restore_conversation,
+    agy_snapshot_conversation,
     anthropic_model_in_claude_cli,
     _anthropic_request_messages,
     claude_cli_request,
@@ -522,7 +527,7 @@ def query_openai_with_reprompt(
     return None
 
 
-def query_anthropic_with_reprompt(
+def _query_messages_with_reprompt(
     client,
     model,
     system_context,
@@ -552,6 +557,7 @@ def query_anthropic_with_reprompt(
     backend="api",
     session_id=None,
     request_timeout=600,
+    agy_snapshot=None,
 ):
     """Queries the Anthropic Messages API (Opus / Fable), retaining multi-turn context and reprompting if needed.
 
@@ -560,29 +566,40 @@ def query_anthropic_with_reprompt(
     one), and the returned response_id is the new session id. Fast mode, task
     budgets, and refusal fallbacks are API-only.
 
+    backend="agy" runs Google Gemini models through the Antigravity CLI the
+    same way (use query_google_with_reprompt, which manages agy_snapshot).
+
     The API is stateless, so the whole history is resent each turn. Assistant
     turns are stored as full content blocks (thinking blocks included) so the
     model keeps its reasoning across turns, and automatic prompt caching makes
     the resent prefix (system context with mesh geometry + earlier turns) bill
     at cache-read rates.
     """
-    use_cli = backend == "cli"
+    use_agy = backend == "agy"
+    use_cli = backend in ("cli", "agy")
+    tag = "Google" if use_agy else "Anthropic"
+    via = "Antigravity CLI" if use_agy else "Claude CLI" if use_cli else "Anthropic"
     if anthropic is None and not use_cli:
         raise RuntimeError("The 'anthropic' package is required for --provider anthropic (pip install anthropic).")
     object_poses = copy.deepcopy(object_poses)
-    model = normalize_anthropic_model(model)
-    if use_cli and not anthropic_model_in_claude_cli(model):
-        raise ValueError(f"{model} is not available in the Claude CLI by default; use the API backend.")
     current_session = session_id
-    spec = ANTHROPIC_MODEL_SPECS[model]
-    thinking, effort = anthropic_reasoning_config(
-        model, reasoning_effort, summarize=reasoning_trace_logger is not None
-    )
+    if use_agy:
+        model = normalize_google_model(model, reasoning_effort)
+        spec = {"fast": False, "fallbacks": False}
+        thinking, effort = None, model.rsplit("-", 1)[-1]  # effort is part of the agy model id
+    else:
+        model = normalize_anthropic_model(model)
+        if use_cli and not anthropic_model_in_claude_cli(model):
+            raise ValueError(f"{model} is not available in the Claude CLI by default; use the API backend.")
+        spec = ANTHROPIC_MODEL_SPECS[model]
+        thinking, effort = anthropic_reasoning_config(
+            model, reasoning_effort, summarize=reasoning_trace_logger is not None
+        )
     effort_label = effort or "none"
 
     use_fast = bool(service_tier and str(service_tier).lower() == "fast")
     if use_fast and use_cli:
-        print("[Anthropic Warning] Fast mode is API-only; the Claude CLI uses standard speed.")
+        print(f"[{tag} Warning] Fast mode is API-only; the {via} uses standard speed.")
         use_fast = False
     if use_fast and not spec["fast"]:
         print(f"[Anthropic Warning] Fast mode is not available for {model}; using standard speed.")
@@ -657,12 +674,49 @@ def query_anthropic_with_reprompt(
         fb_info = ", fallbacks=default" if use_fallbacks else ""
         fast_info = ", speed=fast" if use_fast else ""
         tb_info = f", task_budget={task_budget}" if task_budget is not None else ""
-        via = "Claude CLI" if use_cli else "Anthropic"
         print(f"\n[{via}] Sending request to {model} (attempt {attempt + 1}/{max_reprompts + 1}, "
               f"effort={effort_label}{fast_info}{fb_info}{tb_info}, context={len(turn_messages)} msgs, "
               f"obj_geom={'yes' if include_obj else 'retained'}, max_tokens={max_tokens})...")
         t0 = time.time()
-        if use_cli:
+        if use_agy:
+            # agy continues its conversation in place; a state-private retry
+            # first rolls it back to the pre-query snapshot.
+            if attempt == 0 or is_state_private_retry:
+                if is_state_private_retry:
+                    agy_restore_conversation(agy_snapshot)
+                resume_id, cli_prompt = session_id, user_prompt
+            else:
+                resume_id, cli_prompt = current_session, last_reprompt_feedback
+            try:
+                resp_data = agy_cli_request(
+                    model, cli_prompt,
+                    system_context=turn_messages[0]["content"],
+                    resume_id=resume_id, timeout=request_timeout,
+                )
+            except TimeoutError as e:
+                print(f"[{tag} Error] Antigravity CLI: {e}")
+                return None
+            elapsed = time.time() - t0
+            current_session = resp_data.get("id") or current_session
+            if reasoning_trace_logger is not None:
+                reasoning_trace_logger.log_response(resp_data, "google", model, event_idx, attempt + 1)
+            content = extract_response_content(resp_data)
+            assistant_blocks = [{"type": "text", "text": content}]
+            usage = resp_data.get("usage") or {}
+            # agy: input_tokens exclude cache reads; output_tokens include thinking.
+            cache_read = usage.get("cache_read_tokens", 0) or 0
+            prompt_tokens = (usage.get("input_tokens", 0) or 0) + cache_read
+            cache_write = 0
+            completion_tokens = usage.get("output_tokens", 0) or 0
+            reasoning_tokens = usage.get("thinking_tokens", 0) or 0
+            total_tokens = prompt_tokens + completion_tokens
+            fast_billed = False
+            cost_usd = 0.0  # no per-token pricing for the Antigravity subscription
+            call_total_tokens += total_tokens
+            call_prompt_tokens += prompt_tokens
+            call_completion_tokens += completion_tokens
+            stop_reason = resp_data.get("stop_reason")
+        elif use_cli:
             # Each request forks a session (claude_cli_request), so the
             # pre-call session stays clean for a state-private retry.
             if attempt == 0 or is_state_private_retry:
@@ -677,7 +731,7 @@ def query_anthropic_with_reprompt(
                     max_tokens=max_tokens, timeout=request_timeout,
                 )
             except TimeoutError as e:
-                print(f"[Anthropic Error] Claude CLI: {e}")
+                print(f"[{tag} Error] Claude CLI: {e}")
                 return None
             elapsed = time.time() - t0
             current_session = resp_data.get("id") or current_session
@@ -774,7 +828,7 @@ def query_anthropic_with_reprompt(
             except ValueError as error:
                 format_violation = str(error)
         if parsed is None and not refused and "null" in content.lower():
-            print(f"[Anthropic Warning] Attempt {attempt + 1}: LLM output contains null. Finite numeric coordinates are required.")
+            print(f"[{tag} Warning] Attempt {attempt + 1}: LLM output contains null. Finite numeric coordinates are required.")
             format_violation = (
                 "Do NOT return null. You are provided with the complete geometry and bounds to select a valid, "
                 "collision-free candidate. Return finite numeric coordinates [x, y, z] for all fields."
@@ -785,7 +839,7 @@ def query_anthropic_with_reprompt(
             if prompt_type in SPATIAL_PROMPT_TYPES:
                 if sample_z is None:
                     print(
-                        f"[Anthropic Warning] Attempt {attempt + 1}: "
+                        f"[{tag} Warning] Attempt {attempt + 1}: "
                         f"{prompt_type} sample requires 3D coordinates "
                         "[x, y, z], but only 2D was returned."
                     )
@@ -805,7 +859,7 @@ def query_anthropic_with_reprompt(
                     robot_radius_limits=robot_radius_limits,
                 )
                 if not is_valid_limits:
-                    print(f"[Anthropic Warning] Attempt {attempt + 1}: Sample {sample_disp} violates workspace limits: {limit_violation}")
+                    print(f"[{tag} Warning] Attempt {attempt + 1}: Sample {sample_disp} violates workspace limits: {limit_violation}")
                     parsed = None
                 elif object_meshes or env_meshes:
                     is_valid_clearance, clearance_violation, min_d = validate_sample_clearance(
@@ -816,7 +870,7 @@ def query_anthropic_with_reprompt(
                         min_clearance=min_sample_clearance,
                     )
                     if not is_valid_clearance:
-                        print(f"[Anthropic Warning] Attempt {attempt + 1}: Sample {sample_disp} violates clearance: {clearance_violation}")
+                        print(f"[{tag} Warning] Attempt {attempt + 1}: Sample {sample_disp} violates clearance: {clearance_violation}")
                         parsed = None
                     else:
                         print(f"[Clearance] Sample {sample_disp} satisfies clearance (closest surface: {min_d:.4f}m >= {min_sample_clearance:.4f}m)")
@@ -827,7 +881,7 @@ def query_anthropic_with_reprompt(
             token_logger.log_attempt(
                 event_idx=event_idx,
                 attempt=attempt + 1,
-                provider="anthropic",
+                provider="google" if use_agy else "anthropic",
                 model=model,
                 reasoning_effort=effort_label,
                 prompt_tokens=prompt_tokens,
@@ -849,7 +903,7 @@ def query_anthropic_with_reprompt(
             print(f"  - Total Tokens:        {total_tokens:,} | Cost: ${cost_usd:.5f}")
 
         print("--------------------------------------------------")
-        print("[Anthropic] Response Content:")
+        print(f"[{tag}] Response Content:")
         print("--------------------------------------------------")
         print(content)
         print("--------------------------------------------------")
@@ -857,14 +911,14 @@ def query_anthropic_with_reprompt(
         if refused:
             details = getattr(message, "stop_details", None)
             category = getattr(details, "category", None) if details else None
-            print(f"[Anthropic Error] Request declined by safety classifiers (stop_reason=refusal, category={category}). "
+            print(f"[{tag} Error] Request declined by safety classifiers (stop_reason=refusal, category={category}). "
                   "Not reprompting; the same request would be declined again.")
             return None
 
         if parsed is not None:
             t_total_prompt = time.time() - t_query_total
             print(f"[Timing] Total prompt time: {t_total_prompt:.2f}s (verified valid output on attempt {attempt + 1})")
-            print("[Anthropic] Successfully verified output format, workspace limits, and object clearance!")
+            print(f"[{tag}] Successfully verified output format, workspace limits, and object clearance!")
             turn_messages.append({"role": "assistant", "content": assistant_blocks})
             parsed["updated_history"] = turn_messages
             # Stateless API: context lives in updated_history. CLI: the session holds it.
@@ -889,13 +943,13 @@ def query_anthropic_with_reprompt(
             return parsed
 
         if truncated:
-            print(f"[Anthropic Error] Response hit max_tokens={max_tokens} before a parseable answer "
+            print(f"[{tag} Error] Response hit max_tokens={max_tokens} before a parseable answer "
                   "(thinking counts toward max_tokens). Raise --max-tokens or lower --reasoning-effort.")
             return None
 
         if attempt < max_reprompts:
             if clearance_violation and state_from_images_only:
-                print("[Anthropic] Rejecting sample locally and resampling without state-derived feedback.")
+                print(f"[{tag}] Rejecting sample locally and resampling without state-derived feedback.")
                 retry_without_state_feedback = True
                 continue
             sample_fmt = "[x, y, z]" if prompt_type in SPATIAL_PROMPT_TYPES else "[x, y]"
@@ -919,7 +973,7 @@ def query_anthropic_with_reprompt(
                 num_lines_str = "requested sample, subgoals, and trajectory JSON"
 
             if clearance_violation:
-                print(f"[Anthropic] Rejecting attempt {attempt + 1} due to surface clearance violation. Reprompting with constraint reminder...")
+                print(f"[{tag}] Rejecting attempt {attempt + 1} due to surface clearance violation. Reprompting with constraint reminder...")
                 last_reprompt_feedback = (
                     f"[IMPORTANT CORRECTION]: Previous proposed sample location {disp} was REJECTED because it is too close to a surface:\n"
                     f"  - {clearance_violation}\n"
@@ -928,7 +982,7 @@ def query_anthropic_with_reprompt(
                     f"Please choose a different sample location {sample_fmt} that maintains at least {min_sample_clearance:.3g}m clearance from every surface."
                 )
             elif limit_violation:
-                print(f"[Anthropic] Rejecting attempt {attempt + 1} due to workspace limit violation. Reprompting with constraint reminder...")
+                print(f"[{tag}] Rejecting attempt {attempt + 1} due to workspace limit violation. Reprompting with constraint reminder...")
                 last_reprompt_feedback = (
                     f"[IMPORTANT CORRECTION]: Previous proposed sample location {disp} was REJECTED because it violated workspace limits:\n"
                     f"  - {limit_violation}\n"
@@ -936,7 +990,7 @@ def query_anthropic_with_reprompt(
                     f"{format_limits_summary(workspace_limits, robot_radius_limits)}"
                 )
             elif format_violation:
-                print(f"[Anthropic] Rejecting attempt {attempt + 1} due to format error: {format_violation}. Retrying with format correction...")
+                print(f"[{tag}] Rejecting attempt {attempt + 1} due to format error: {format_violation}. Retrying with format correction...")
                 last_reprompt_feedback = (
                     f"[IMPORTANT FORMAT REMINDER]: {format_violation}\n"
                     f"Output ONLY the {num_lines_str} in the exact format required:\n"
@@ -944,7 +998,7 @@ def query_anthropic_with_reprompt(
                     f"with no markdown, explanations, or commentary."
                 )
             else:
-                print("[Anthropic] Output did not match required format. Retrying with format correction...")
+                print(f"[{tag}] Output did not match required format. Retrying with format correction...")
                 last_reprompt_feedback = (
                     f"[IMPORTANT FORMAT REMINDER]: Previous attempt failed to parse.\n"
                     f"Output ONLY the {num_lines_str} in the exact format required:\n"
@@ -953,16 +1007,45 @@ def query_anthropic_with_reprompt(
                 )
         else:
             if clearance_violation:
-                print(f"[Anthropic Error] Exceeded max reprompts ({max_reprompts}). Last attempt rejected due to object clearance: {clearance_violation}")
+                print(f"[{tag} Error] Exceeded max reprompts ({max_reprompts}). Last attempt rejected due to object clearance: {clearance_violation}")
             elif limit_violation:
-                print(f"[Anthropic Error] Exceeded max reprompts ({max_reprompts}). Last attempt rejected due to workspace limits: {limit_violation}")
+                print(f"[{tag} Error] Exceeded max reprompts ({max_reprompts}). Last attempt rejected due to workspace limits: {limit_violation}")
             elif format_violation:
-                print(f"[Anthropic Error] Exceeded max reprompts ({max_reprompts}). Last attempt rejected due to format error: {format_violation}")
+                print(f"[{tag} Error] Exceeded max reprompts ({max_reprompts}). Last attempt rejected due to format error: {format_violation}")
             else:
-                print(f"[Anthropic Error] Exceeded max reprompts ({max_reprompts}). Output did not match required format.")
+                print(f"[{tag} Error] Exceeded max reprompts ({max_reprompts}). Output did not match required format.")
             return None
 
     return None
+
+
+def query_anthropic_with_reprompt(*args, **kwargs):
+    """Anthropic (API or Claude CLI); see _query_messages_with_reprompt."""
+    return _query_messages_with_reprompt(*args, **kwargs)
+
+
+def query_google_with_reprompt(*, session_id=None, **kwargs):
+    """Google Gemini through the Antigravity CLI (agy); see _query_messages_with_reprompt.
+
+    Takes the same keyword arguments as query_anthropic_with_reprompt (no
+    client). agy continues a conversation in place, so the conversation is
+    snapshotted first and rolled back if the query fails: like the Claude CLI
+    path, a failed query leaves session_id's context unchanged. Rejected
+    attempts that are followed by a valid one stay in the context, as in the
+    Claude CLI path.
+    """
+    for api_only in ("client", "fallbacks", "backend"):
+        kwargs.pop(api_only, None)
+    snapshot = agy_snapshot_conversation(session_id)
+    result = None
+    try:
+        result = _query_messages_with_reprompt(
+            None, session_id=session_id, backend="agy", agy_snapshot=snapshot, **kwargs)
+        return result
+    finally:
+        if result is None:
+            agy_restore_conversation(snapshot)
+        agy_discard_snapshot(snapshot)
 
 
 def query_ollama_with_reprompt(

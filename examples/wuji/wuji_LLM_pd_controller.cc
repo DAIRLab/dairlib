@@ -229,6 +229,10 @@ DEFINE_string(task, "",
               "parameters, object, start and scene replace the other settings");
 DEFINE_int32(goal_seed, -1,
              "--task: seed of the task's random final goal (negative: random)");
+DEFINE_bool(glove_covers, false,
+            "The hardware's glove (urdf/<hand>_glove.urdf, as wuji_sim "
+            "--glove_covers): "
+            "the joint repositioner plans around its cover pieces");
 DEFINE_bool(controller_reposition, false,
             "Plan collision-free joint paths to each trajectory's first knot "
             "here and publish them for the joint-PD executor (wuji_osc_controller "
@@ -249,6 +253,7 @@ DEFINE_bool(spline, false,
 namespace dairlib::wuji {
 int DoMain(int argc, char** argv) {
   gflags::ParseCommandLineFlags(&argc, &argv, true);
+  SetGloveCovers(FLAGS_glove_covers);
   Settings settings(FLAGS_hand);
   if (!FLAGS_grasp.empty()) {
     UseGrasp(FLAGS_grasp, &settings);

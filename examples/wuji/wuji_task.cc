@@ -89,7 +89,11 @@ void SetTaskFinalGoal(Settings* settings, int seed) {
       Eigen::Quaterniond(start[0], start[1], start[2], start[3]).normalized();
   Eigen::Quaterniond goal = initial;
   Vector3d center = start.tail<3>();
-  if (params.object == "cube") {
+  if (params.object == "cube" && params.cube_goal_yaw_deg) {
+    goal = Eigen::Quaterniond(Eigen::AngleAxisd(*params.cube_goal_yaw_deg * M_PI / 180,
+                                                Vector3d::UnitZ())) *
+           initial;
+  } else if (params.object == "cube") {
     std::vector<Eigen::Quaterniond> candidates;
     for (const auto& q : AxisAlignedOrientations())
       if (QuaternionError(Wxyz(q), Wxyz(initial)) > .1) candidates.push_back(q);
@@ -111,8 +115,9 @@ void SetTaskFinalGoal(Settings* settings, int seed) {
            nominal;
     if (params.goal_xy) center.head<2>() = *params.goal_xy;
   } else {
-    DRAKE_THROW_UNLESS(params.object == "rod" && params.rod_goal_dx != 0);
-    center.x() += params.rod_goal_dx;
+    const Eigen::Vector2d offset(params.rod_goal_dx, params.rod_goal_dy.value_or(0));
+    DRAKE_THROW_UNLESS(params.object == "rod" && offset.squaredNorm() > 0);
+    center.head<2>() += offset;
   }
   settings->controller.goal_params.fixed_target_orientations.at(0) = Wxyz(goal);
   settings->controller.goal_params.fixed_target_positions.at(0) = center;

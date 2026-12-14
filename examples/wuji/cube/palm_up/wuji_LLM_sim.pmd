@@ -2,29 +2,29 @@
 # --task selects this folder's parameters, prompts, object, start, scene and the random final goal (C3/PD controller --goal_seed=<n> repeats one).
 group "simulations" {
     cmd "wuji_sim" {
-        exec = "bazel-bin/examples/wuji/wuji_sim --task=cube/palm_up --hold_during_llm_query --hand=right --yaw_mpc --object=cube --publish_rate=1000 --cube_drop_height=0.002 --cube_yaw_degrees=0 --realtime_rate=1";
+        exec = "bazel-bin/examples/wuji/wuji_sim --glove_covers --task=cube/palm_up --hand=right --yaw_mpc --object=cube --publish_rate=1000 --cube_drop_height=0.002 --cube_yaw_degrees=0 --realtime_rate=1";
         host = "localhost";
     }
 }
 
 group "operator" {
     cmd "visualizer" {
-        exec = "bazel-bin/examples/wuji/wuji_visualizer --task=cube/palm_up --hand=right --meshcat_port=0 --show_tip_boxes=none";
+        exec = "bazel-bin/examples/wuji/wuji_visualizer --glove_covers --task=cube/palm_up --hand=right --meshcat_port=0 --show_tip_boxes=none";
         host = "localhost";
     }
     cmd "query_wuji" {
-        exec = "bazel-bin/examples/wuji/query_wuji --task=cube/palm_up --hand=right";
+        exec = "bazel-bin/examples/wuji/query_wuji --glove-covers --task=cube/palm_up --hand=right";
         host = "localhost";
     }
 }
 
 group "controllers" {
     cmd "wuji_osc" {
-        exec = "bazel-bin/examples/wuji/wuji_osc_controller --task=cube/palm_up --hand=right --yaw_grasp --force_tracking=false --torque_feedforward --controller_reposition --controller_frequency=1000";
+        exec = "bazel-bin/examples/wuji/wuji_osc_controller --glove_covers --task=cube/palm_up --hand=right --yaw_grasp --force_tracking=false --torque_feedforward --controller_reposition --controller_frequency=1000";
         host = "localhost";
     }
     cmd "wuji_LLM_c3" {
-        exec = "bazel-bin/examples/wuji/wuji_LLM_c3_controller --task=cube/palm_up --hand=right --yaw_grasp --osqp_settings_file=examples/wuji/cube/palm_up/parameters/osqp_options_joint_c3.yaml --controller_reposition";
+        exec = "bazel-bin/examples/wuji/wuji_LLM_c3_controller --glove_covers --task=cube/palm_up --hand=right --yaw_grasp --osqp_settings_file=examples/wuji/cube/palm_up/parameters/osqp_options_joint_c3.yaml --controller_reposition";
         host = "localhost";
     }
 }

@@ -58,8 +58,10 @@ use_predicted_x0_reset_mechanism: false  # Resets if prediction is too far.
 # Each finger group resolves its closest link mesh against the cube; the final
 # table group the four closest cube corner spheres (distinct corners) against
 # the table top: 9 contacts and 36 force rays.
-# Friction is a conservative bound for the tip/cube and URDF palm materials.
-mu_per_pair_type: [0.4, 0.4, 0.4, 0.4, 0.4, 0.4]  # the sim friction
+# Conservative finger/object friction, followed by the effective object/table
+# friction. Drake combines the default object (0.5) and table (0.3)
+# surface coefficients by harmonic mean.
+mu_per_pair_type: [0.4, 0.4, 0.4, 0.4, 0.4, 0.375]
 
 resolve_contacts_to_lists: [[2, 2, 2, 2, 2, 3]]
 

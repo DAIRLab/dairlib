@@ -1,28 +1,8 @@
-diff --git a/core/c3.h b/core/c3.h
---- a/core/c3.h
-+++ b/core/c3.h
-@@ -195,6 +195,9 @@ class C3 {
-   }
- 
-   std::vector<Eigen::VectorXd> GetFullSolution() { return *z_sol_; }
-+  /// Whether the last Solve fell back (SetFallbackSolution) because a QP
-+  /// failed (unsuccessful status or exception) in any ADMM or final step.
-+  bool last_solve_failed() const { return last_solve_failed_; }
-   std::vector<Eigen::VectorXd> GetStateSolution() { return *x_sol_; }
-   std::vector<Eigen::VectorXd> GetForceSolution() { return *lambda_sol_; }
-   std::vector<Eigen::VectorXd> GetInputSolution() { return *u_sol_; }
-@@ -419,6 +422,7 @@ class C3 {
-   std::vector<Eigen::VectorXd> initial_projection_;
-   const C3Options options_;
-   double solve_time_ = 0;
-+  bool last_solve_failed_ = false;
-   bool h_is_zero_;
- 
-   drake::solvers::MathematicalProgram prog_;
 diff --git a/core/c3.cc b/core/c3.cc
+index 40132c4..f49b819 100644
 --- a/core/c3.cc
 +++ b/core/c3.cc
-@@ -283,6 +283,7 @@ const vector<drake::solvers::QuadraticCost*>& C3::GetTargetCost() {
+@@ -370,6 +370,7 @@ const std::vector<drake::solvers::QuadraticCost*>& C3::GetTargetCost() {
  
  void C3::Solve(const VectorXd& x0) {
    drake::log()->debug("C3::Solve called");
@@ -30,7 +10,7 @@ diff --git a/core/c3.cc b/core/c3.cc
    auto start = std::chrono::high_resolution_clock::now();
    // Set the initial state constraint
    if (initial_state_constraint_) {
-@@ -490,6 +491,7 @@ vector<VectorXd> C3::SolveQP(const VectorXd& x0, const vector<MatrixXd>& G,
+@@ -628,6 +629,7 @@ vector<VectorXd> C3::SolveQP(const VectorXd& x0, const vector<MatrixXd>& G,
  ///   - u keeps the last successful solve's inputs (u_sol_, zero before any)
  ///   - lambda is set to zero for all time steps
  void C3::SetFallbackSolution(const VectorXd& x0, bool is_final_solve) {
@@ -38,3 +18,25 @@ diff --git a/core/c3.cc b/core/c3.cc
    drake::log()->warn(
        "C3::SetFallbackSolution: Using current state with the previous "
        "inputs as fallback.");
+diff --git a/core/c3.h b/core/c3.h
+index 9429c1d..5bb7934 100644
+--- a/core/c3.h
++++ b/core/c3.h
+@@ -228,6 +228,9 @@ class C3 {
+   }
+ 
+   std::vector<Eigen::VectorXd> GetFullSolution() { return *z_sol_; }
++  /// Whether the last Solve fell back (SetFallbackSolution) because a QP
++  /// failed (unsuccessful status or exception) in any ADMM or final step.
++  bool last_solve_failed() const { return last_solve_failed_; }
+   std::vector<Eigen::VectorXd> GetStateSolution() { return *x_sol_; }
+   Eigen::VectorXd GetFinalStateSolution() { return x_sol_final_; }
+   std::vector<Eigen::VectorXd> GetForceSolution() { return *lambda_sol_; }
+@@ -478,6 +481,7 @@ class C3 {
+   std::vector<Eigen::VectorXd> initial_projection_;
+   const C3Options options_;
+   double solve_time_ = 0;
++  bool last_solve_failed_ = false;
+   bool h_is_zero_;
+ 
+   // Lambda matching cost/target

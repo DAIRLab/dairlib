@@ -1,9 +1,22 @@
+diff --git a/core/c3.cc b/core/c3.cc
+index ed43ff2..6e0e4b5 100644
+--- a/core/c3.cc
++++ b/core/c3.cc
+@@ -438,6 +438,7 @@ void C3::Solve(const VectorXd& x0) {
+     delta_init.head(n_x_) = x0;
+   }
+   vector<VectorXd> delta(N_, delta_init);
++  if (!initial_projection_.empty()) delta = initial_projection_;
+   vector<VectorXd> w(N_, VectorXd::Zero(n_z_));
+   vector<MatrixXd> G = cost_matrices_.G;
+ 
 diff --git a/core/c3.h b/core/c3.h
+index 7ebb826..ca122ec 100644
 --- a/core/c3.h
 +++ b/core/c3.h
-@@ -204,6 +204,14 @@
- 
-   int GetZSize() const { return n_z_; }
+@@ -266,6 +266,14 @@ class C3 {
+    */
+   const RolloutModeFixedQP* GetRolloutQP() const { return rollout_qp_.get(); }
  
 +  // Seed ADMM with a nominal contact trajectory in internal solver units.
 +  // The caller can obtain a feasible seed by forward contact simulation.
@@ -16,30 +29,20 @@ diff --git a/core/c3.h b/core/c3.h
   protected:
    /// @param lcs      Parameters defining the LCS.
    /// @param costs    Cost matrices used in the optimization.
-@@ -403,6 +411,7 @@
-   double AnDn_ = 1.0;  // Scaling factor for lambdas
+@@ -467,6 +475,7 @@ class C3 {
    CostMatrices cost_matrices_;
    std::vector<Eigen::VectorXd> x_desired_;
+   std::vector<Eigen::VectorXd> u_desired_;
 +  std::vector<Eigen::VectorXd> initial_projection_;
    const C3Options options_;
    double solve_time_ = 0;
    bool h_is_zero_;
-diff --git a/core/c3.cc b/core/c3.cc
---- a/core/c3.cc
-+++ b/core/c3.cc
-@@ -314,6 +314,7 @@
-     delta_init.head(n_x_) = x0;
-   }
-   vector<VectorXd> delta(N_, delta_init);
-+  if (!initial_projection_.empty()) delta = initial_projection_;
-   vector<VectorXd> w(N_, VectorXd::Zero(n_z_));
-   vector<MatrixXd> G = cost_matrices_.G;
- 
 diff --git a/core/c3_plus.h b/core/c3_plus.h
+index bb395e6..6c1951c 100644
 --- a/core/c3_plus.h
 +++ b/core/c3_plus.h
-@@ -45,6 +45,35 @@
-          const C3Options& options);
+@@ -46,6 +46,35 @@ class C3Plus final : public C3 {
+          multibody::LCSFactory* lcs_factory = nullptr);
    ~C3Plus() override = default;
  
 +  // Apply a coupled constraint to [x_k, lambda_k, u_k, eta_k, x_{k+1}]

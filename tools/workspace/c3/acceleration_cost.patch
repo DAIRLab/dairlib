@@ -1,22 +1,8 @@
-diff --git a/core/c3.h b/core/c3.h
---- a/core/c3.h
-+++ b/core/c3.h
-@@ -98,6 +98,11 @@
-    */
-   void UpdateTarget(const std::vector<Eigen::VectorXd>& x_des);
- 
-+  // Adds weight * sum_i |v[i+1] - v[i]|^2 over the state's velocity block
-+  // (the n_v entries after the first n_q; may be a leading sub-block) to the QP: a cost on the plan's
-+  // accelerations (from DAIRLab/c3 eric/stuff_for_ic3_tracking).
-+  void AddAccelerationCost(int n_q, int n_v, double weight);
-+
-   /**
-    * @brief Updates the provided cost matrices with new or modified values.
-    *
 diff --git a/core/c3.cc b/core/c3.cc
+index d9b5b8a..4c859ab 100644
 --- a/core/c3.cc
 +++ b/core/c3.cc
-@@ -236,6 +236,23 @@
+@@ -256,6 +256,23 @@ C3::GetDynamicConstraints() {
    return dynamics_constraints_;
  }
  
@@ -40,3 +26,39 @@ diff --git a/core/c3.cc b/core/c3.cc
  void C3::UpdateTarget(const vector<VectorXd>& x_des) {
    x_desired_ = x_des;
    for (int i = 0; i < N_ + 1; ++i) {
+@@ -345,35 +362,6 @@ void C3::UpdateEETrackingTargetAndCost(std::vector<Eigen::VectorXd> ee_tracking_
+ }
+ 
+ 
+-void C3::AddAccelerationCost(int n_q, int n_v, double weight) {
+-  DRAKE_DEMAND(n_q + n_v == n_x_);
+-  // (v[i] - v[i+1])' Q_v (v[i] - v[i+1]) = v[i]' Q_v v[i] - 2v[i]' Q_v v[i+1] + v[i+1]' Q_v v[i+1]
+-  for (int i = 0; i < N_; ++i) {
+-
+-    /* [Q, -Q
+-        -Q, Q] */
+-    MatrixXd cost_matrix(MatrixXd::Zero(2*n_v, 2*n_v));
+-    // cost_matrix.block(0, 0, n_v, n_v) = cost_matrices_.Q.at(i).block(n_q, n_q, n_v, n_v);
+-    // cost_matrix.block(n_v, n_v, n_v, n_v) = cost_matrices_.Q.at(i).block(n_q, n_q, n_v, n_v);
+-    // cost_matrix.block(n_v, 0, n_v, n_v) = -1 * cost_matrices_.Q.at(i).block(n_q, n_q, n_v, n_v);
+-    // cost_matrix.block(0, n_v, n_v, n_v) = -1 * cost_matrices_.Q.at(i).block(n_q, n_q, n_v, n_v);
+-
+-    cost_matrix.block(0, 0, n_v, n_v) = MatrixXd::Identity(n_v, n_v);
+-    cost_matrix.block(n_v, n_v, n_v, n_v) = MatrixXd::Identity(n_v, n_v);
+-    cost_matrix.block(n_v, 0, n_v, n_v) = -1 * MatrixXd::Identity(n_v, n_v);
+-    cost_matrix.block(0, n_v, n_v, n_v) = -1 * MatrixXd::Identity(n_v, n_v);
+-
+-    drake::solvers::VariableRefList vars;
+-    vars.push_back(x_.at(i).segment(n_q, n_v));
+-    vars.push_back(x_.at(i+1).segment(n_q, n_v));
+-    drake::solvers::VectorXDecisionVariable z = drake::solvers::ConcatenateVariableRefList(vars);
+-
+-    prog_.AddQuadraticCost(
+-        2 * weight * cost_matrix, VectorXd::Zero(2*n_v), z
+-    );
+-  }
+-  
+-} 
+ 
+ 
+ const std::vector<drake::solvers::QuadraticCost*>& C3::GetTargetCost() {

@@ -60,7 +60,7 @@ class WujiFingertipPDQueryController(WujiFingertipQueryMixin, pd.LLMPDQueryContr
     start_event = "trajectory playback starts once every fingertip is within 0.005 m of its sample"
 
     def __init__(self, args):
-        self.hand_model = HandModel(args.hand, with_cube=True)
+        self.hand_model = HandModel(args.hand, with_cube=True, glove_covers=args.glove_covers)
         super().__init__(args)
         self.configure_fingertip_query()
         self.response_format = FINGERTIP_SPLINE_FORMAT if self.spline else FINGERTIP_TRAJECTORY_FORMAT

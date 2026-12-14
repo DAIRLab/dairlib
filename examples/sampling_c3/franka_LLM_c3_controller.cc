@@ -22,6 +22,7 @@
 #include "goal_generator.h"
 #include "multibody/multibody_utils.h"
 #include "systems/controllers/LLM_c3_controller.h"
+#include "systems/controllers/c3_inspection_publisher.h"
 #include "systems/framework/lcm_driven_loop.h"
 #include "systems/franka_kinematics.h"
 #include "systems/primitives/object_pose_noise.h"
@@ -66,6 +67,16 @@ DEFINE_string(lcm_url, "udpm://239.255.76.67:7667?ttl=0",
               "LCM URL with IP, port, and TTL settings");
 DEFINE_string(demo_name, "jacktoy",
               "Demo within sampling_c3; used to find controller params file");
+DEFINE_string(do_final_rollout, "",
+              "Override C3Options::do_final_rollout (final LCS rollout + "
+              "mode-fixed QP): true or false; empty keeps the YAML's");
+DEFINE_double(rollout_slack_cost, 0,
+              "Override rollout_slack_costs with this one value for every "
+              "contact variable (<= 0 keeps the YAML's)");
+DEFINE_string(c3_inspection_channel, "",
+              "Publish every C3 solve's ADMM QPs, LCS rollout and mode-fixed "
+              "QP (lcmt_c3_inspection) on this channel for the C3 inspector "
+              "(franka_visualizer --c3_inspection_channel); empty: off");
 DEFINE_string(controller_params_file, "",
               "Override for <demo>/parameters/sampling_c3_controller_params.yaml "
               "(test harnesses point it at per-trial copies).");
@@ -128,9 +139,9 @@ int DoMain(int argc, char* argv[]) {
                           : controller_params.lcm_channels_hardware_file;
   SamplingC3LcmChannels lcm_channel_params =
       drake::yaml::LoadYamlFile<SamplingC3LcmChannels>(lcm_channels_file);
-  SamplingC3Options sampling_c3_options =
-      drake::yaml::LoadYamlFile<SamplingC3Options>(
-          controller_params.sampling_c3_options_file);
+  controller_params.sampling_c3_options.OverrideFinalRollout(
+      FLAGS_do_final_rollout, FLAGS_rollout_slack_cost);
+  SamplingC3Options sampling_c3_options = controller_params.sampling_c3_options;
 
   // Create a Franka-only plant (no need to add walls to this).
   MultibodyPlant<double> plant_franka(0.0);
@@ -584,6 +595,14 @@ int DoMain(int argc, char* argv[]) {
   }
   if (is_block_ramp_demo) {
     controller->set_tilt_footprint(BlockRampTiltFootprint());
+  }
+  if (!FLAGS_c3_inspection_channel.empty()) {
+    controller->set_c3_inspection(true);
+    auto inspection_publisher =
+        builder.AddSystem<systems::C3InspectionPublisher>(
+            FLAGS_c3_inspection_channel, &lcm);
+    builder.Connect(controller->get_output_port_c3_inspection(),
+                    inspection_publisher->get_input_port(0));
   }
 
   // Systems for publishing the current planned trajectories.

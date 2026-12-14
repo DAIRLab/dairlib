@@ -23,8 +23,8 @@ CUBE_FILLET_RADIUS = 0.005
 # kJack*/kRod* in wuji_utils.h): jack capsule radius and arm half length
 # (center to capsule-end sphere center; arms along body x, y, z); rod half
 # extents (long axis body x) and fillet radius.
-JACK_RADIUS, JACK_HALF_LENGTH = 0.00625, 0.015625
-ROD_HALF, ROD_FILLET_RADIUS = np.array([0.075, 0.01, 0.01]), 0.003
+JACK_RADIUS, JACK_HALF_LENGTH = 0.009775, 0.0244375
+ROD_HALF, ROD_FILLET_RADIUS = np.array([0.105, 0.01, 0.01]), 0.003
 
 
 def object_signed_distance(kind, points):
@@ -128,16 +128,19 @@ def add_hand(plant, hand="right", scene_graph=None, model_path=None, world_pose=
 
 class HandModel:
     def __init__(self, hand="right", with_cube=False, hand_model_path=None, cube_model_path=None,
-                 world_pose=None):
+                 world_pose=None, *, glove_covers=False):
         """world_pose: the table scene's hand pose (table_world_pose), else palm up."""
         self.hand = hand
+        urdf_name = f"{hand}_glove.urdf" if glove_covers else f"{hand}.urdf"
+        self.hand_model_path = (Path(hand_model_path) if hand_model_path
+                                else ROOT / "urdf/wuji/urdf" / urdf_name)
         self.world_pose = world_pose
         self.object_kind = task_params()["object"]
         self.config = load_config(hand)
         self.non_tip_clearance = load_parameters("osc_params_file")["non_tip_clearance"]
         builder = DiagramBuilder()
         self.plant, self.scene_graph = AddMultibodyPlantSceneGraph(builder, 0.0)
-        self.hand_index = add_hand(self.plant, hand, self.scene_graph, model_path=hand_model_path,
+        self.hand_index = add_hand(self.plant, hand, self.scene_graph, model_path=self.hand_model_path,
                                    world_pose=world_pose)
         self.cube_index = None
         if with_cube:

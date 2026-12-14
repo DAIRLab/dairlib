@@ -25,6 +25,6 @@ lcs_cube_edge_spheres: false
 cube_max_dx: 0.02
 palm_contact_spread_distance: -1
 rod_goal_dx: 0.0
-start_fitted: true  # 2026-12-08: on the fingers like the cube (cube grasp joints; test/palm_down_c3/jack_up_place.py yaw0 y=100 mm)
+start_fitted: true  # Fit and settled for the smaller jack.
 subgoal_height_tolerance: 0.005
 subgoal_tilt_tolerance_degrees: 20

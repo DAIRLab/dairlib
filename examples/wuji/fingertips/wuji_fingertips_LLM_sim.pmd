@@ -1,24 +1,24 @@
 group "simulations" {
     cmd "wuji_sim" {
-        exec = "bazel-bin/examples/wuji/wuji_sim --hand=right --yaw_mpc --tip_standoff=0.005 --publish_rate=1000 --realtime_rate=1";
+        exec = "bazel-bin/examples/wuji/wuji_sim --glove_covers --hand=right --yaw_mpc --tip_standoff=0.005 --publish_rate=1000 --realtime_rate=1";
         host = "localhost";
     }
 }
 
 group "operator" {
     cmd "visualizer" {
-        exec = "bazel-bin/examples/wuji/wuji_visualizer --hand=right --meshcat_port=0 --show_tip_boxes=all";
+        exec = "bazel-bin/examples/wuji/wuji_visualizer --glove_covers --hand=right --meshcat_port=0 --show_tip_boxes=all";
         host = "localhost";
     }
     cmd "query_wuji" {
-        exec = "bazel-bin/examples/wuji/fingertips/query_wuji_fingertip --hand=right";
+        exec = "bazel-bin/examples/wuji/fingertips/query_wuji_fingertip --glove-covers --hand=right";
         host = "localhost";
     }
 }
 
 group "controllers" {
     cmd "wuji_fingertip_osc" {
-        exec = "bazel-bin/examples/wuji/fingertips/wuji_fingertip_osc_controller --hand=right --yaw_mpc --force_tracking=true --controller_frequency=1000 --tip_kp=10000 --tip_kd=200 --force_offset_stiffness=15 --force_offset_filter=0.1";
+        exec = "bazel-bin/examples/wuji/fingertips/wuji_fingertip_osc_controller --glove_covers --hand=right --yaw_mpc --force_tracking=false --controller_frequency=1000 --tip_kp=12000 --tip_kd=220";
         host = "localhost";
     }
     cmd "wuji_fingertip_LLM_c3" {

@@ -22,6 +22,8 @@
 #include "systems/robot_lcm_systems.h"
 #include "systems/primitives/object_pose_noise.h"
 #include "systems/visualization/goal_object_ghost.h"
+#include "systems/visualization/c3_inspector.h"
+#include "systems/visualization/meshcat_hide.h"
 #include "systems/visualization/meshcat_figure_controls.h"
 #include "systems/visualization/noisy_object_state_visualizer.h"
 #include "systems/visualization/object_state_triad.h"
@@ -152,8 +154,11 @@ class LlmSampleDrawer : public drake::systems::LeafSystem<double> {
         meshcat_->SetObject(path, Sphere(radius_), color_);
         drawn_ = i + 1;
       }
-      if (show) meshcat_->SetTransform(path, RigidTransformd(position));
-      meshcat_->SetProperty(path, "visible", show);
+      // Hidden by scale, never by "visible": the checkbox is the user's.
+      if (show)
+        meshcat_->SetTransform(path, RigidTransformd(position));
+      else
+        systems::HideByScale(meshcat_.get(), path);
     }
     return drake::systems::EventStatus::Succeeded();
   }
@@ -163,6 +168,56 @@ class LlmSampleDrawer : public drake::systems::LeafSystem<double> {
   const drake::geometry::Rgba color_;
   const std::string path_;
   mutable int drawn_ = 0;
+};
+
+// Draws the sample buffer's point cloud (PointCloudFromSampleBuffer: cost
+// colors) as one sphere per point, created once and then only moved, hidden by
+// scale and recolored through the "color" property. Drake's
+// MeshcatPointCloudVisualizer re-sends the cloud (SetObject) every publish,
+// which resets the user's Scene checkbox.
+class SampleBufferSpheres : public drake::systems::LeafSystem<double> {
+ public:
+  SampleBufferSpheres(std::shared_ptr<drake::geometry::Meshcat> meshcat,
+                      std::string path, double radius, double period)
+      : meshcat_(std::move(meshcat)), path_(std::move(path)), radius_(radius) {
+    this->DeclareAbstractInputPort(
+        "cloud", drake::Value<drake::perception::PointCloud>());
+    this->DeclarePeriodicPublishEvent(period, 0, &SampleBufferSpheres::Draw);
+  }
+
+ private:
+  drake::systems::EventStatus Draw(
+      const drake::systems::Context<double>& context) const {
+    const auto& cloud =
+        this->get_input_port(0).Eval<drake::perception::PointCloud>(context);
+    const int n = cloud.size();
+    for (int i = 0; i < std::max(n, created_); ++i) {
+      const std::string path = path_ + "/" + std::to_string(i);
+      if (i >= created_) {
+        meshcat_->SetObject(path, Sphere(radius_),
+                            drake::geometry::Rgba(1, 1, 1, 1));
+        created_ = i + 1;
+      }
+      if (i >= n || !cloud.xyz(i).allFinite()) {
+        systems::HideByScale(meshcat_.get(), path);
+        continue;
+      }
+      meshcat_->SetTransform(path,
+                             RigidTransformd(Vector3d(cloud.xyz(i).cast<double>())));
+      if (cloud.has_rgbs()) {
+        const auto rgb = cloud.rgb(i);
+        meshcat_->SetProperty(path + "/<object>", "color",
+                              std::vector<double>{rgb[0] / 255.0, rgb[1] / 255.0,
+                                                  rgb[2] / 255.0, 1.0});
+      }
+    }
+    return drake::systems::EventStatus::Succeeded();
+  }
+
+  std::shared_ptr<drake::geometry::Meshcat> meshcat_;
+  const std::string path_;
+  const double radius_;
+  mutable int created_ = 0;
 };
 
 // Figure mode: replaces the illustration of the mesh visual `visual_name`
@@ -645,16 +700,16 @@ int do_main(int argc, char* argv[]) {
     auto sample_buffer_to_point_cloud_converter =
         builder.AddSystem<systems::PointCloudFromSampleBuffer>();
     auto sample_buffer_point_cloud_visualizer =
-        builder.AddSystem<MeshcatPointCloudVisualizer>(meshcat,
-                                                       "sample_buffer");
-    sample_buffer_point_cloud_visualizer->set_point_size(0.02);
+        builder.AddSystem<SampleBufferSpheres>(
+            meshcat, "sample_buffer", 0.006,
+            1.0 / vis_params.visualizer_publish_rate);
 
     builder.Connect(sample_buffer_sub->get_output_port(),
                     sample_buffer_to_point_cloud_converter
                         ->get_input_port_lcmt_sample_buffer());
     builder.Connect(sample_buffer_to_point_cloud_converter
                         ->get_output_port_sample_buffer_point_cloud(),
-                    sample_buffer_point_cloud_visualizer->cloud_input_port());
+                    sample_buffer_point_cloud_visualizer->get_input_port(0));
     builder.Connect(sample_costs_sub->get_output_port(),
                     sample_buffer_to_point_cloud_converter
                         ->get_input_port_new_sample_costs());
@@ -868,9 +923,28 @@ int do_main(int argc, char* argv[]) {
   drake::log()->info("visualizer started");
   std::cout << "Before simulator" << std::endl;
 
+  // C3 inspector (--c3_inspection_channel): every C3 solve's ADMM QPs, C3
+  // solution, LCS rollout and mode-fixed QP. Polled between simulator steps
+  // (Meshcat's thread).
+  systems::C3Inspector::Config inspector_config;
+  inspector_config.lcm_url = FLAGS_lcm_url;
+  for (const auto& model : vis_params.object_vis_models)
+    inspector_config.object_model_files.push_back(FindResourceOrThrow(model));
+  inspector_config.actor_radius = .01;
+  inspector_config.force_scale = .01;
+  inspector_config.force_radius = .002;
+  const auto inspector =
+      systems::MakeC3InspectorFromFlags(meshcat, inspector_config);
+
   if (!FLAGS_figure_mode) {
-    simulator->AdvanceTo(std::numeric_limits<double>::infinity());
-    return 0;
+    if (!inspector) {
+      simulator->AdvanceTo(std::numeric_limits<double>::infinity());
+      return 0;
+    }
+    while (true) {
+      simulator->AdvanceTo(simulator->get_context().get_time() + 0.05);
+      inspector->Poll();
+    }
   }
 
   std::vector<std::string> c3_state_paths, object_paths;
@@ -910,6 +984,7 @@ int do_main(int argc, char* argv[]) {
   while (true) {
     simulator->AdvanceTo(simulator->get_context().get_time() + 0.05);
     figure.Poll();
+    if (inspector) inspector->Poll();
   }
 }
 

@@ -34,16 +34,16 @@ LambdaEndEffectorW:
 # + JointSpaceKd (v_ref - v), in rad/s^2 per rad and per rad/s; the QP turns it
 # into torques through the hand's dynamics. Also the fingertip OSC's posture
 # task and the joint query's (query_wuji.py) gain description.
-JointSpaceKp: [200, 200, 200, 200,
-               200, 200, 200, 200,
-               200, 200, 200, 200,
-               200, 200, 200, 200,
-               200, 200, 200, 200]
-JointSpaceKd: [20, 20, 20, 20,
-               20, 20, 20, 20,
-               20, 20, 20, 20,
-               20, 20, 20, 20,
-               20, 20, 20, 20]
+JointSpaceKp: [240, 240, 240, 240,
+               240, 240, 240, 240,
+               240, 240, 240, 240,
+               240, 240, 240, 240,
+               240, 240, 240, 240]
+JointSpaceKd: [22, 22, 22, 22,
+               22, 22, 22, 22,
+               22, 22, 22, 22,
+               22, 22, 22, 22,
+               22, 22, 22, 22]
 # Posture task weights while tracking C3 (W_posture) and repositioning
 # (W_reposition). Keep the posture task strong in C3; dropping it by 100x
 # excites the fingers' redundant joint motion when changing from repositioning.
@@ -57,7 +57,7 @@ W_reposition: [1, 1, 1, 1,
                1, 1, 1, 1,
                1, 1, 1, 1,
                1, 1, 1, 1]
-force_tracking: true
+force_tracking: false
 # Partial sampled reaction compensation preserves finite contact impedance.
 # Full cancellation winds up force against obstructed C3 position targets.
 contact_torque_compensation: 0.5
@@ -127,10 +127,10 @@ EndEffectorW:
    0, 1, 0,
    0, 0, 1]
 EndEffectorKp:
-  [ 200, 0, 0,
-    0, 200, 0,
-    0, 0, 200 ]
+  [ 240, 0, 0,
+    0, 240, 0,
+    0, 0, 240 ]
 EndEffectorKd:
-  [ 20, 0, 0,
-    0, 20, 0,
-    0, 0, 20 ]
+  [ 22, 0, 0,
+    0, 22, 0,
+    0, 0, 22 ]

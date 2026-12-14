@@ -1,0 +1,32 @@
+package dairlib;
+
+/* One solution in an lcmt_c3_inspection. Forces are in physical units.
+
+   Contact forces: one net force per resolved contact and step, the sum of
+   its contact variables times their force basis (slack variables excluded),
+   acting on the contact pair's geometry B at contact_point. For kinds 0 and
+   1 (C3's LCS, linearized at the plan's initial state) the force basis is the
+   initial state's and contact_point is the initial witness point carried
+   with geometry B's body to state x[k]; for kinds 2 and 3 both come from the
+   rollout's linearization at step k (kind 3 carried to its own x[k]). */
+struct lcmt_c3_inspection_layer
+{
+  string name;
+  int8_t kind;             // see lcmt_c3_inspection
+  int32_t admm_iteration;  // kind 0: the ADMM iteration (admm_iter: final QP)
+  boolean ok;              // the QP solved (false: C3 / the rollout QP fell back)
+  float slack_norm;        // kind 3: |mode constraint slack|, else 0
+
+  int32_t num_states;      // N + 1
+  int32_t num_steps;       // N
+  int32_t n_x;
+  int32_t n_lambda;
+  int32_t n_u;
+  float x[num_states][n_x];
+  float lambda_sol[num_steps][n_lambda];  // contact variables (lambda)
+  float u[num_steps][n_u];
+
+  int32_t num_contacts;
+  float contact_point[num_steps][num_contacts][3];
+  float contact_force[num_steps][num_contacts][3];
+}

@@ -17,9 +17,10 @@ q_init_wuji_left: [-0.33970956883628, 0.041392550747478, 0.27842969068473, 0.180
                    -0.035013729372489, 0.00057532750500486, 0.94355588849242, 0.66480736579722,
                    0.013237329622964, -0.0084376956823246, 0.81871573995422, 0.56584974984012,
                    -0.20874445808246, 0.14410562059376, 1.1954893077162, 0.54640131523484]
-# Center on the palm support face, 50 micrometers above support.
+# Fit over the finger-side edge of the gloved palm. The unloaded cube
+# clears all glove and hand collision meshes before the simulator's drop.
 # Quaternion WXYZ, then world XYZ. The left-hand loader mirrors world X.
-q_init_objects: [[1, 0, 0, 0, -0.0029, 0.108, 0.0444898701707]]
+q_init_objects: [[1, 0, 0, 0, -0.0029, 0.108, 0.0547728]]
 
 ### Wuji command-loss behavior ###
 # Hold the measured posture when commands stop; never drive back to q_init.

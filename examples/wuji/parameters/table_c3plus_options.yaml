@@ -11,7 +11,7 @@
 # example's tuned values: finger g_lambda 100 / g_eta 30, palm -> table G 300);
 # 2026-12-07 one contact per finger (was 2 for the non-thumb fingers).
 # Not yet tuned for the table.
-admm_iter: 4
+admm_iter: 5
 # rho: 0  #This isn't used anywhere!
 rho_scale: 2
 num_threads: 2
@@ -21,7 +21,7 @@ projection_type: 'C3+'     # 'MIQP' or 'QP' or 'C3+'
 contact_model: 'anitescu'   # 'stewart_and_trinkle' or 'anitescu'.
 warm_start: false
 scale_lcs: true
-end_on_qp_step: false
+end_on_qp_step: true
 solve_time_filter_alpha: 0.5
 publish_frequency: 0
 penalize_input_change: false  # Penalize (u-u_prev) instead of u.
@@ -46,9 +46,9 @@ workspace_margins: 0.001
 
 # Joint mode uses URDF torque limits in N m; the shared input limits below
 # are inactive. ee_velocity_limits caps joint velocities in rad/s.
-u_horizontal_limits: [-2, 2]
-u_vertical_limits: [-2, 2]
-ee_velocity_limits: [-1.5, 1.5]
+u_horizontal_limits: [-5, 5]
+u_vertical_limits: [-5, 5]
+ee_velocity_limits: [-0.5, 0.5]
 
 use_predicted_x0_c3: false
 use_predicted_x0_repos: false
@@ -57,8 +57,10 @@ use_predicted_x0_reset_mechanism: false  # Resets if prediction is too far.
 # Each finger group resolves its closest link mesh against the cube; the final
 # table group the four closest cube corner spheres (distinct corners) against
 # the table top: 9 contacts and 36 force rays.
-# Friction is a conservative bound for the tip/cube and URDF palm materials.
-mu_per_pair_type: [0.4, 0.4, 0.4, 0.4, 0.4, 0.4]  # the sim friction
+# Conservative finger/object friction, followed by the effective object/table
+# friction. Drake combines the default object (0.5) and table (0.3)
+# surface coefficients by harmonic mean.
+mu_per_pair_type: [0.4, 0.4, 0.4, 0.4, 0.4, 0.375]
 
 resolve_contacts_to_lists: [[1, 1, 1, 1, 1, 4]]
 
@@ -87,7 +89,7 @@ include_fixed_environment: true
 # Set 4x4 portion of Q for quaternion based on current and desired quaternion.
 use_quaternion_dependent_cost: true
 # Replaces Q's quaternion block directly; w_Q does not multiply this weight.
-q_quaternion_dependent_weight: 30000
+q_quaternion_dependent_weight: 300000
 q_quaternion_dependent_regularizer_fraction: 0
 
 Kp_for_ee_pd_rollout: [80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80]
@@ -98,13 +100,13 @@ Kd_for_ee_pd_rollout: [18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 1
 # Increasing all of them together substantially increases OSQP solve time.
 w_Q: 1
 w_R: 1
-w_G: 1
+w_G: 0.6
 w_U: 1
 
-q_vector: [80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80,
-            1, 1, 1, 1, 5000000, 5000000, 500000,
+q_vector: [8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000, 8000,
+            1, 1, 1, 1, 500000, 500000, 50000,
             3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
-            1, 1, 1, 10, 10, 10]
+            1, 1, 1, 1, 1, 1]
 r_vector: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
 
 final_augmented_cost_contact_scaling: 30
@@ -160,7 +162,7 @@ u_lambda_t_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
 u_eta_slack_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1]]
 u_eta_n_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1]]
 u_eta_t_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
-u_lambda_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+u_lambda_list: [[2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]]
 u_eta_list: [[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
 
 # Matrix scaling

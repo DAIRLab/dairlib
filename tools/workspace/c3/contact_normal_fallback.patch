@@ -1,5 +1,7 @@
---- a/multibody/geom_geom_collider.cc	2026-11-06 13:56:47.254804567 -0500
-+++ b/multibody/geom_geom_collider.cc	2026-11-06 13:56:55.092890241 -0500
+diff --git a/multibody/geom_geom_collider.cc b/multibody/geom_geom_collider.cc
+index 48dfe36..52615d0 100644
+--- a/multibody/geom_geom_collider.cc
++++ b/multibody/geom_geom_collider.cc
 @@ -1,5 +1,6 @@
  #include "multibody/geom_geom_collider.h"
  
@@ -7,7 +9,7 @@
  #include <iostream>
  
  #include "drake/math/rotation_matrix.h"
-@@ -148,6 +149,17 @@
+@@ -148,6 +149,17 @@ GeomGeomCollider<T>::GetGeometryQueryResult(const Context<T>& context) const {
      ComputeGeneralGeometryDistance(context, p_ACa, p_BCb, distance, nhat_BA_W);
    }
  

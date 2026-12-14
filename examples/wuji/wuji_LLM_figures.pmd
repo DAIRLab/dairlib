@@ -35,18 +35,18 @@
 
 group "simulations" {
     cmd "wuji_sim" {
-        exec = "bazel-bin/examples/wuji/wuji_sim --hold_during_llm_query --hand=right --yaw_mpc --tip_standoff=0.005 --object=cube --publish_rate=1000 --grasp=shelf_user_yaw0 --cube_drop_height=0.002 --cube_yaw_degrees=0 --realtime_rate=1";
+        exec = "bazel-bin/examples/wuji/wuji_sim --glove_covers --hand=right --yaw_mpc --tip_standoff=0.005 --object=cube --publish_rate=1000 --grasp=shelf_user_yaw0 --cube_drop_height=0.002 --cube_yaw_degrees=0 --realtime_rate=1";
         host = "localhost";
     }
 }
 
 group "operator" {
     cmd "figure_visualizer" {
-        exec = "bazel-bin/examples/wuji/wuji_visualizer --hand=right --meshcat_port=0 --figure_mode --figure_white_background --figure_width=1920 --figure_height=1080 --object_vis_model=examples/wuji/urdf/cube/cube_letters.sdf --figure_freeze_procs=pause:wuji/wuji_sim,wuji/wuji_osc_controller,wuji/wuji_LLM_c3_controller,wuji/query_wuji";
+        exec = "bazel-bin/examples/wuji/wuji_visualizer --glove_covers --hand=right --meshcat_port=0 --figure_mode --figure_white_background --figure_width=1920 --figure_height=1080 --object_vis_model=examples/wuji/urdf/cube/cube_letters.sdf --figure_freeze_procs=pause:wuji/wuji_sim,wuji/wuji_osc_controller,wuji/wuji_LLM_c3_controller,wuji/query_wuji";
         host = "localhost";
     }
     cmd "query_wuji" {
-        exec = "bazel-bin/examples/wuji/query_wuji --hand=right --grasp=shelf_user_yaw0";
+        exec = "bazel-bin/examples/wuji/query_wuji --glove-covers --hand=right --grasp=shelf_user_yaw0";
         host = "localhost";
     }
     cmd "freeze_experiment" {
@@ -61,11 +61,11 @@ group "operator" {
 
 group "controllers" {
     cmd "wuji_osc" {
-        exec = "bazel-bin/examples/wuji/wuji_osc_controller --hand=right --yaw_grasp --force_tracking=false --grasp=shelf_user_yaw0 --torque_feedforward --controller_reposition --controller_frequency=1000";
+        exec = "bazel-bin/examples/wuji/wuji_osc_controller --glove_covers --hand=right --yaw_grasp --force_tracking=false --grasp=shelf_user_yaw0 --torque_feedforward --controller_reposition --controller_frequency=1000";
         host = "localhost";
     }
     cmd "wuji_LLM_c3" {
-        exec = "bazel-bin/examples/wuji/wuji_LLM_c3_controller --hand=right --yaw_grasp --grasp=shelf_user_yaw0 --lcs_palm=tiles --osqp_settings_file=examples/wuji/parameters/osqp_options_joint_c3.yaml --controller_reposition";
+        exec = "bazel-bin/examples/wuji/wuji_LLM_c3_controller --glove_covers --hand=right --yaw_grasp --grasp=shelf_user_yaw0 --lcs_palm=tiles --osqp_settings_file=examples/wuji/parameters/osqp_options_joint_c3.yaml --controller_reposition";
         host = "localhost";
     }
 }

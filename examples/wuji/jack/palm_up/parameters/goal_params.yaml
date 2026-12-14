@@ -1,4 +1,4 @@
-# Fixed goal: a supported 180 degree world-yaw rotation of the cube.
+# Reference jack pose. The controller chooses a new support orientation at startup.
 # Positions below are for the right hand; left-hand targets mirror world X.
 goal_mode: 2
 
@@ -6,7 +6,7 @@ position_success_threshold: 0.005
 orientation_success_threshold: 0.1
 only_use_xy_position: false
 
-resting_object_heights: [0.03845]
+resting_object_heights: [0.045316572499]
 ee_target_z_offset_above_object: 0.04
 
 lookahead_step_size: 0.01
@@ -14,8 +14,8 @@ lookahead_angle: 0.261799
 angle_hysteresis: 0.1
 angle_err_to_vel_factor: 0
 
-fixed_target_positions: [[-0.003, 0.1, 0.03845]]
-fixed_target_orientations: [[0.66916, 0.46487, -0.09879, 0.57127]]
+fixed_target_positions: [[-0.00863489769582, 0.101032606589, 0.045316572499]]
+fixed_target_orientations: [[0.526466999969, 0.435580513268, 0.0944986278909, 0.723997323014]]
 
 random_goal_x_limits: [0.0, 0.0]  # unused by the jack task: goal XY is task_params' goal_xy (wuji_task.cc)
 random_goal_y_limits: [0.0, 0.0]

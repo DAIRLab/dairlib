@@ -1,4 +1,4 @@
-# Full-hand simulation and joint-space C3 use the same cube model.
+# Full-hand simulation and joint-space C3 use the same rod model.
 object_models: [examples/wuji/urdf/rod/rod.sdf]
 wuji_publish_rate: 1000
 object_publish_rate: 1000
@@ -11,15 +11,16 @@ dt: 0.001
 realtime_rate: 1
 
 # Twenty URDF joints, grouped thumb/index/middle/ring/pinky.
-q_init_wuji: [0.212403519154, -0.315516094682, 1.28676134604, 1.56999965149, -0.349254151234, -0.232186248573, 1.74299314957, 1.29435392557, -0.186131359146, -0.188315748495, 1.29845314328, 1.20822852244, -0.280726954009, -0.404650270074, 0.741315571697, 0.840322543173, -0.255918600644, -0.498545864563, 0.718767570157, 1.37030025915]
+q_init_wuji: [0.196532795, -0.362431174, 1.259012225, 1.562398808, -0.366828701, -0.208418472, 1.717339684, 1.286428868, -0.186131373, -0.188315762, 1.29845313, 1.208228509, -0.280726968, -0.404650284, 0.741315558, 0.84032253, -0.256446897, -0.498545879, 0.718767556, 1.370300245]
 q_init_wuji_left: [-0.33970956883628, 0.041392550747478, 0.27842969068473, 0.18024653441444,
                    -0.1568859264799, 0.0034897736890295, 0.98778585733562, 0.68458170953755,
                    -0.035013729372489, 0.00057532750500486, 0.94355588849242, 0.66480736579722,
                    0.013237329622964, -0.0084376956823246, 0.81871573995422, 0.56584974984012,
                    -0.20874445808246, 0.14410562059376, 1.1954893077162, 0.54640131523484]
-# Center on the palm support face, 50 micrometers above support.
+# Along-length slide (2026-12-10): the 21 cm rod flat on the palm at (0.0096, 0.0856), long axis 35.6 deg
+# from world +x toward +y (sim-settled). The thumb reaches its wrist-side face opposite the index (a squeeze).
 # Quaternion WXYZ, then world XYZ. The left-hand loader mirrors world X.
-q_init_objects: [[0.991112, -0.132295, 0.009293, 0.010392, 0.0254, 0.1093, 0.0321]]
+q_init_objects: [[0.9517592, -0.0258934, -0.0210947, 0.3050228, 0.0096, 0.0856, 0.0489822]]
 
 ### Wuji command-loss behavior ###
 # Hold the measured posture when commands stop; never drive back to q_init.

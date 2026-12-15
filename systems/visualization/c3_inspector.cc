@@ -4,12 +4,11 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <iomanip>
 #include <iostream>
 #include <sstream>
 
 #include <gflags/gflags.h>
-
-#include "systems/visualization/meshcat_hide.h"
 
 #include "drake/geometry/scene_graph.h"
 #include "drake/geometry/shape_specification.h"
@@ -48,14 +47,26 @@ namespace {
 constexpr char kStepSlider[] = "C3 inspector step";
 constexpr char kPrevButton[] = "previous C3 step (J)";
 constexpr char kNextButton[] = "next C3 step (K)";
+constexpr char kKnotSlider[] = "C3 plan knot (-1: all)";
+constexpr char kKnotPrevButton[] = "previous C3 knot (N)";
+constexpr char kKnotNextButton[] = "next C3 knot (M)";
 constexpr char kForceSlider[] = "C3 force scale (m/N)";
 constexpr char kFreezeButton[] = "freeze / resume (C3 inspector)";
+constexpr char kRecordButton[] = "start / stop recording (R)";
+constexpr char kPlayButton[] = "play / pause recording (Space)";
+constexpr char kLiveButton[] = "back to live (L)";
+constexpr char kRecordedSlider[] = "C3 recorded solve";
+constexpr char kSpeedSlider[] = "C3 playback speed";
 constexpr char kFreezeScript[] = "systems/visualization/freeze_experiment.py";
-// Overlay layers, by lcmt_c3_inspection_layer kind, then the selected step.
+// Overlay layers, by lcmt_c3_inspection_layer kind, then the selected step
+// and the recorded state.
 constexpr int kNumOverlays = 3;
+constexpr int kSelected = 3;
+constexpr int kRecorded = 4;
 const char* const kLayerNames[] = {"C3 solution", "LCS rollout",
-                                   "mode-fixed QP", "selected step"};
-const int kLayerKinds[] = {1, 2, 3, -1};
+                                   "mode-fixed QP", "selected step",
+                                   "recorded state"};
+const int kLayerKinds[] = {1, 2, 3};
 
 double Now() {
   return std::chrono::duration<double>(
@@ -79,6 +90,12 @@ Matrix4d Scaled(const Vector3d& p, const Vector3d& dir, double sx, double sy,
   return X;
 }
 
+Matrix4d At(const Vector3d& p) {
+  Matrix4d X = Matrix4d::Identity();
+  X.topRightCorner<3, 1>() = p;
+  return X;
+}
+
 std::string Quote(const std::string& s) {
   std::string out = "'";
   for (char c : s) out += c == '\'' ? std::string("'\\''") : std::string(1, c);
@@ -92,6 +109,13 @@ std::vector<std::string> SplitCommas(const std::string& s) {
   while (std::getline(ss, item, ','))
     if (!item.empty()) out.push_back(item);
   return out;
+}
+
+const lcmt_c3_inspection_layer* LayerOfKind(const lcmt_c3_inspection& m,
+                                            int kind) {
+  for (const auto& layer : m.layers)
+    if (layer.kind == kind) return &layer;
+  return nullptr;
 }
 }  // namespace
 
@@ -128,45 +152,92 @@ C3Inspector::C3Inspector(std::shared_ptr<drake::geometry::Meshcat> meshcat,
     object_shapes_.push_back(std::move(shapes));
   }
   const Rgba colors[] = {Rgba(0.15, 0.45, 1.0), Rgba(1.0, 0.55, 0.0),
-                         Rgba(0.1, 0.75, 0.25), Rgba(0.85, 0.15, 0.85)};
-  for (int i = 0; i < kNumOverlays + 1; ++i) {
+                         Rgba(0.1, 0.75, 0.25), Rgba(0.85, 0.15, 0.85),
+                         Rgba(0.35, 0.35, 0.35)};
+  for (int i = 0; i <= kRecorded; ++i) {
     Layer layer;
     layer.name = kLayerNames[i];
     layer.path = "/" + config_.path + "/" + layer.name;
     layer.color = colors[i];
+    layer.forces = i < kNumOverlays;
     layers_.push_back(layer);
   }
   meshcat_->AddButton(kPrevButton, "KeyJ");
   meshcat_->AddButton(kNextButton, "KeyK");
+  meshcat_->AddButton(kKnotPrevButton, "KeyN");
+  meshcat_->AddButton(kKnotNextButton, "KeyM");
   meshcat_->AddSlider(kForceSlider, 0, 20 * config_.force_scale,
                       config_.force_scale / 100, config_.force_scale);
   if (!config_.freeze_programs.empty())
     meshcat_->AddButton(kFreezeButton, "KeyP");
+  meshcat_->AddButton(kRecordButton, "KeyR");
+  meshcat_->AddButton(kPlayButton, "Space");
+  meshcat_->AddButton(kLiveButton, "KeyL");
+  meshcat_->AddSlider(kSpeedSlider, 0.02, 2, 0.01, 0.25);
   std::cout << "[C3 inspector] listening on " << config_.channel << std::endl;
+}
+
+const lcmt_c3_inspection* C3Inspector::Shown() const {
+  if (playback_ && !recording_.empty()) return &recording_[recorded_index_];
+  return live_ ? &*live_ : nullptr;
 }
 
 void C3Inspector::Poll() {
   lcm_.HandleSubscriptions(0);
   if (subscriber_.count() != handled_count_) {
     handled_count_ = subscriber_.count();
-    last_ = subscriber_.message();
-    dirty_ = true;
+    live_ = subscriber_.message();
+    if (recording_on_ &&
+        static_cast<int>(recording_.size()) < config_.max_recorded_solves)
+      recording_.push_back(*live_);
+    if (!playback_) dirty_ = true;
   }
-  // Controls.
+  const double now = Now();
+  PollControls();
+  PollRecording(now);
+  const lcmt_c3_inspection* shown = Shown();
+  if (dirty_ && shown && now - last_redraw_ >= config_.min_redraw_period) {
+    Draw(*shown);
+    last_redraw_ = now;
+    if (print_pending_) {
+      PrintSelection(*shown);
+      print_pending_ = false;
+    }
+  }
+}
+
+void C3Inspector::PollControls() {
+  // Clicks and slider values the visualizer did not cause itself.
+  const auto clicks = [&](const char* name, int* last) {
+    const int n = meshcat_->GetButtonClicks(name);
+    const int d = n - *last;
+    *last = n;
+    return d;
+  };
   if (num_steps_ > 0) {
-    const double value = meshcat_->GetSliderValue(kStepSlider);
-    double target = value;
-    const int prev = meshcat_->GetButtonClicks(kPrevButton);
-    const int next = meshcat_->GetButtonClicks(kNextButton);
-    if (prev != prev_clicks_) target = std::max(1.0, target - (prev - prev_clicks_));
-    if (next != next_clicks_)
-      target = std::min<double>(num_steps_, target + (next - next_clicks_));
-    prev_clicks_ = prev;
-    next_clicks_ = next;
-    if (target != value) meshcat_->SetSliderValue(kStepSlider, target);
-    if (target != slider_value_) {
-      slider_value_ = target;
-      dirty_ = true;
+    double value = meshcat_->GetSliderValue(kStepSlider);
+    const int d = clicks(kNextButton, &next_clicks_) -
+                  clicks(kPrevButton, &prev_clicks_);
+    if (d != 0) {
+      value = std::clamp<double>(value + d, 1, num_steps_);
+      meshcat_->SetSliderValue(kStepSlider, value);
+    }
+    if (value != step_value_) {
+      step_value_ = value;
+      dirty_ = print_pending_ = true;
+    }
+  }
+  if (knot_max_ >= 0) {
+    double value = meshcat_->GetSliderValue(kKnotSlider);
+    const int d = clicks(kKnotNextButton, &knot_next_clicks_) -
+                  clicks(kKnotPrevButton, &knot_prev_clicks_);
+    if (d != 0) {
+      value = std::clamp<double>(value + d, -1, knot_max_);
+      meshcat_->SetSliderValue(kKnotSlider, value);
+    }
+    if (value != knot_value_) {
+      knot_value_ = value;
+      dirty_ = print_pending_ = true;
     }
   }
   const double scale = meshcat_->GetSliderValue(kForceSlider);
@@ -174,73 +245,220 @@ void C3Inspector::Poll() {
     force_scale_ = scale;
     dirty_ = true;
   }
-  if (!config_.freeze_programs.empty()) {
-    const int clicks = meshcat_->GetButtonClicks(kFreezeButton);
-    if (clicks != freeze_clicks_) {
-      freeze_clicks_ = clicks;
-      std::string command = std::string("python3 ") + kFreezeScript + " toggle";
-      for (const auto& program : config_.freeze_programs)
-        command += " " + Quote(program);
-      if (std::system(command.c_str()) != 0)
-        std::cerr << "[C3 inspector] freeze_experiment.py failed" << std::endl;
-    }
+  if (!config_.freeze_programs.empty() && clicks(kFreezeButton, &freeze_clicks_)) {
+    std::string command = std::string("python3 ") + kFreezeScript + " toggle";
+    for (const auto& program : config_.freeze_programs)
+      command += " " + Quote(program);
+    if (std::system(command.c_str()) != 0)
+      std::cerr << "[C3 inspector] freeze_experiment.py failed" << std::endl;
   }
-  const double now = Now();
-  if (dirty_ && last_ && now - last_redraw_ >= config_.min_redraw_period) {
-    Draw(*last_);
-    last_redraw_ = now;
+  if (clicks(kRecordButton, &record_clicks_)) {
+    if (!recording_on_) {
+      recording_.clear();
+      recording_on_ = true;
+      playback_ = playing_ = false;
+      UpdateSlider(kRecordedSlider, &recorded_max_, 0, 1, &recorded_value_);
+      std::cout << "[C3 inspector] recording..." << std::endl;
+    } else {
+      recording_on_ = false;
+      const int n = recording_.size();
+      std::cout << "[C3 inspector] recorded " << n << " solves";
+      if (n > 0) {
+        std::cout << " (" << recording_.front().utime * 1e-6 << " to "
+                  << recording_.back().utime * 1e-6
+                  << " s): playback; 'play / pause recording' plays it, "
+                     "'back to live' leaves";
+        playback_ = true;
+        recorded_index_ = 0;
+        recorded_value_ = 1;
+        UpdateSlider(kRecordedSlider, &recorded_max_, n, 1, &recorded_value_);
+        meshcat_->SetSliderValue(kRecordedSlider, 1);
+        print_pending_ = true;
+      }
+      std::cout << std::endl;
+    }
+    dirty_ = true;
+  }
+  if (clicks(kLiveButton, &live_clicks_) && playback_) {
+    playback_ = playing_ = false;
+    dirty_ = true;
+    std::cout << "[C3 inspector] live" << std::endl;
+  }
+  if (!recording_.empty() && !recording_on_ && recorded_max_ > 0) {
+    if (clicks(kPlayButton, &play_clicks_)) {
+      playback_ = true;
+      playing_ = !playing_;
+      if (playing_ && recorded_index_ + 1 >= static_cast<int>(recording_.size()))
+        recorded_index_ = 0;  // replay from the start
+      std::cout << "[C3 inspector] playback " << (playing_ ? "playing" : "paused")
+                << std::endl;
+      play_wall_start_ = -1;  // re-anchor in PollRecording
+      dirty_ = true;
+    }
+    const double value = meshcat_->GetSliderValue(kRecordedSlider);
+    if (value != recorded_value_) {
+      // Moved by the user: show that solve (and keep playing from it).
+      recorded_value_ = value;
+      recorded_index_ = std::clamp<int>(std::lround(value) - 1, 0,
+                                        recording_.size() - 1);
+      playback_ = true;
+      play_wall_start_ = -1;
+      dirty_ = print_pending_ = true;
+    }
+  } else {
+    clicks(kPlayButton, &play_clicks_);
   }
 }
 
-void C3Inspector::UpdateSlider(int num_steps) {
-  if (num_steps == num_steps_) return;
-  // The slider's range is fixed when it is added: re-add it for a different
-  // number of steps (do_final_rollout changed), keeping the selection.
-  if (num_steps_ > 0) meshcat_->DeleteSlider(kStepSlider);
-  num_steps_ = num_steps;
-  slider_value_ = std::clamp<double>(slider_value_, 1, std::max(num_steps, 1));
-  if (num_steps > 0)
-    meshcat_->AddSlider(kStepSlider, 1, std::max(num_steps, 2), 1,
-                        slider_value_);
+void C3Inspector::PollRecording(double now) {
+  if (!playback_ || !playing_ || recording_.empty()) return;
+  static double speed = 0;
+  const double s = meshcat_->GetSliderValue(kSpeedSlider);
+  if (play_wall_start_ < 0 || s != speed) {
+    speed = s;
+    play_wall_start_ = now;
+    play_utime_start_ = recording_[recorded_index_].utime;
+  }
+  const double target =
+      play_utime_start_ + (now - play_wall_start_) * std::max(speed, 1e-3) * 1e6;
+  int index = recorded_index_;
+  while (index + 1 < static_cast<int>(recording_.size()) &&
+         recording_[index + 1].utime <= target)
+    ++index;
+  if (index + 1 >= static_cast<int>(recording_.size())) {
+    playing_ = false;
+    std::cout << "[C3 inspector] playback reached the end" << std::endl;
+  }
+  if (index != recorded_index_) {
+    recorded_index_ = index;
+    recorded_value_ = index + 1;
+    meshcat_->SetSliderValue(kRecordedSlider, recorded_value_);
+    dirty_ = true;
+  }
+}
+
+void C3Inspector::UpdateSlider(const char* name, int* current_max, int new_max,
+                               int min, double* value) {
+  if (new_max == *current_max) return;
+  // A slider's range is fixed when it is added: re-add it, keeping the value.
+  if (*current_max >= min) meshcat_->DeleteSlider(name);
+  *current_max = new_max;
+  if (new_max < min) return;
+  *value = std::clamp<double>(*value, min, new_max);
+  meshcat_->AddSlider(name, min, std::max(new_max, min + 1), 1, *value);
+}
+
+std::string C3Inspector::FormatContacts(const lcmt_c3_inspection& message,
+                                        const lcmt_c3_inspection_layer& layer,
+                                        int knot) {
+  std::ostringstream os;
+  os << std::setprecision(3);
+  const int steps = layer.num_steps;
+  std::vector<int> knots;
+  if (knot < 0)
+    for (int k = 0; k < steps; ++k) knots.push_back(k);
+  else if (knot < steps)
+    knots.push_back(knot);
+  else
+    os << "  knot " << knot << ": the terminal state (no contact forces)\n";
+  const bool typed = message.num_contacts == layer.num_contacts &&
+                     static_cast<int>(message.lambda_contact.size()) ==
+                         layer.n_lambda;
+  for (int k : knots) {
+    os << "  knot " << k << ":\n";
+    if (!typed) {  // no contact information: the raw vector
+      os << "    lambda [";
+      for (int j = 0; j < layer.n_lambda; ++j)
+        os << (j ? " " : "") << layer.lambda_sol[k][j];
+      os << "]\n";
+      continue;
+    }
+    std::vector<float> slack;
+    for (int j = 0; j < layer.n_lambda; ++j)
+      if (message.lambda_contact[j] < 0) slack.push_back(layer.lambda_sol[k][j]);
+    for (int t = 0; t < message.num_contact_types; ++t) {
+      os << "    " << message.contact_type_names[t] << ":\n";
+      for (int c = 0; c < message.num_contacts; ++c) {
+        if (message.contact_type[c] != t) continue;
+        const auto& f = layer.contact_force[k][c];
+        os << "      c" << c << " " << message.contact_names[c] << "  lambda [";
+        bool first = true;
+        for (int j = 0; j < layer.n_lambda; ++j) {
+          if (message.lambda_contact[j] != c) continue;
+          os << (first ? "" : " ") << layer.lambda_sol[k][j];
+          first = false;
+        }
+        os << "]  f [" << f[0] << " " << f[1] << " " << f[2] << "] |f| "
+           << std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]) << " N\n";
+      }
+    }
+    if (!slack.empty()) {
+      os << "    slack [";
+      for (size_t i = 0; i < slack.size(); ++i) os << (i ? " " : "") << slack[i];
+      os << "]\n";
+    }
+  }
+  return os.str();
+}
+
+void C3Inspector::PrintSelection(const lcmt_c3_inspection& message) {
+  if (message.num_layers == 0) return;
+  const auto& data = message.layers[selected_];
+  const int knot = std::lround(knot_value_);
+  std::cout << "[C3 inspector] step " << selected_ + 1 << "/"
+            << message.num_layers << ": " << data.name
+            << (data.ok ? "" : " (QP failed)");
+  if (data.kind == 3) std::cout << ", slack " << data.slack_norm;
+  std::cout << ", solve " << message.solve_count << " at "
+            << message.utime * 1e-6 << " s"
+            << (playback_ ? " (recorded)" : "") << ", knot "
+            << (knot < 0 ? std::string("all") : std::to_string(knot)) << "\n"
+            << FormatContacts(message, data, knot) << std::flush;
 }
 
 void C3Inspector::Draw(const lcmt_c3_inspection& message) {
   dirty_ = false;
-  if (!built_) Build(message);
-  UpdateSlider(message.num_layers);
-  // Overlays: the layer of each kind (none without the final rollout).
-  for (int i = 0; i < kNumOverlays; ++i) {
-    const lcmt_c3_inspection_layer* data = nullptr;
-    for (const auto& layer : message.layers)
-      if (layer.kind == kLayerKinds[i]) data = &layer;
-    DrawLayer(&layers_[i], data, message);
+  if (!built_) Build();
+  int steps_max = num_steps_;
+  double steps_value = step_value_;
+  UpdateSlider(kStepSlider, &steps_max, message.num_layers, 1, &steps_value);
+  num_steps_ = steps_max;
+  step_value_ = steps_value;
+  UpdateSlider(kKnotSlider, &knot_max_, message.N, -1, &knot_value_);
+  selected_ = std::clamp<int>(std::lround(step_value_) - 1, 0,
+                              std::max(message.num_layers - 1, 0));
+  const int only_knot = std::lround(knot_value_);
+  for (int i = 0; i < kNumOverlays; ++i)
+    DrawLayer(&layers_[i], LayerOfKind(message, kLayerKinds[i]), message,
+              only_knot);
+  DrawLayer(&layers_[kSelected],
+            message.num_layers > 0 ? &message.layers[selected_] : nullptr,
+            message, only_knot);
+  // Playback: the measured state of the solve (the plans' first knot).
+  const lcmt_c3_inspection_layer* c3 = LayerOfKind(message, 1);
+  if (playback_ && c3 && c3->num_states > 0) {
+    lcmt_c3_inspection_layer state;
+    state.n_x = c3->n_x;
+    state.n_lambda = c3->n_lambda;
+    state.n_u = c3->n_u;
+    state.num_states = 1;
+    state.num_steps = 0;
+    state.num_contacts = 0;
+    state.x = {c3->x[0]};
+    DrawLayer(&layers_[kRecorded], &state, message, -1);
+  } else {
+    Hide(layers_[kRecorded].path);
   }
-  const int selected = std::clamp<int>(std::lround(slider_value_) - 1, 0,
-                                       std::max(message.num_layers - 1, 0));
-  const lcmt_c3_inspection_layer* data =
-      message.num_layers > 0 ? &message.layers[selected] : nullptr;
-  if (data && (selected != selected_ || message.solve_count != printed_solve_)) {
-    if (selected != selected_)
-      std::cout << "[C3 inspector] step " << selected + 1 << "/"
-                << message.num_layers << ": " << data->name
-                << (data->ok ? "" : " (QP failed)")
-                << (data->kind == 3
-                        ? " slack " + std::to_string(data->slack_norm)
-                        : std::string())
-                << std::endl;
-    printed_solve_ = message.solve_count;
-  }
-  selected_ = selected;
-  DrawLayer(&layers_[kNumOverlays], data, message);
 }
 
-void C3Inspector::Build(const lcmt_c3_inspection&) {
+void C3Inspector::Build() {
   built_ = true;
   // The layers' "visible" is set once, here; afterwards it is the user's.
-  for (int i = 0; i < kNumOverlays + 1; ++i) {
+  for (int i = 0; i <= kRecorded; ++i) {
     meshcat_->SetTransform(layers_[i].path, RigidTransformd());
-    meshcat_->SetProperty(layers_[i].path, "visible", i < kNumOverlays);
+    meshcat_->SetProperty(layers_[i].path, "visible", i != kSelected);
   }
+  Hide(layers_[kRecorded].path);
 }
 
 void C3Inspector::EnsureNodes(Layer* layer, int knots, int contacts,
@@ -269,7 +487,7 @@ void C3Inspector::EnsureNodes(Layer* layer, int knots, int contacts,
     meshcat_->SetTransform(path, Hidden());
     sent_[path] = Hidden();
   };
-  for (int k = layer->knots; k < knots; ++k) {
+  for (int k = 0; k < knots; ++k) {
     const std::string knot = root + "/knot_" + std::to_string(k);
     for (int i = 0; i < num_objects && i < static_cast<int>(object_shapes_.size());
          ++i) {
@@ -282,19 +500,16 @@ void C3Inspector::EnsureNodes(Layer* layer, int knots, int contacts,
         }
       });
     }
-  }
-  for (int k = 0; k < knots; ++k) {
-    const std::string knot = root + "/knot_" + std::to_string(k);
-    for (int p = 0; p < actor_points; ++p)
-      make(knot + "/actor/" + std::to_string(p), [&] {
-        meshcat_->SetObject(knot + "/actor/" + std::to_string(p),
-                            Sphere(config_.actor_radius), solid);
+    for (int p = 0; p < actor_points; ++p) {
+      const std::string path = knot + "/actor/" + std::to_string(p);
+      make(path, [&] {
+        meshcat_->SetObject(path, Sphere(config_.actor_radius), solid);
       });
-    for (int s = 0; s < segments; ++s)
-      make(knot + "/actor/link_" + std::to_string(s), [&] {
-        meshcat_->SetObject(knot + "/actor/link_" + std::to_string(s),
-                            Cylinder(1, 1), solid);
-      });
+    }
+    for (int s = 0; s < segments; ++s) {
+      const std::string path = knot + "/actor/link_" + std::to_string(s);
+      make(path, [&] { meshcat_->SetObject(path, Cylinder(1, 1), solid); });
+    }
   }
   // Trajectories through the knots: Cartesian actor points and objects.
   for (int k = 0; k + 1 < knots; ++k) {
@@ -310,10 +525,15 @@ void C3Inspector::EnsureNodes(Layer* layer, int knots, int contacts,
       make(path, [&] { meshcat_->SetObject(path, Cylinder(1, 1), solid); });
     }
   }
+  // Every contact point at every step: a marker and the force arrow.
   for (int k = 0; k + 1 < knots; ++k)
     for (int contact = 0; contact < contacts; ++contact) {
       const std::string arrow = root + "/forces/knot_" + std::to_string(k) +
                                 "/contact_" + std::to_string(contact);
+      make(arrow + "/point", [&] {
+        meshcat_->SetObject(arrow + "/point",
+                            Sphere(1.8 * config_.force_radius), solid);
+      });
       make(arrow + "/shaft",
            [&] { meshcat_->SetObject(arrow + "/shaft", Cylinder(1, 1), solid); });
       make(arrow + "/head", [&] {
@@ -358,6 +578,11 @@ void C3Inspector::SetSegment(const std::string& path, const Vector3d& a,
 
 void C3Inspector::SetArrow(const std::string& path, const Vector3d& p,
                            const Vector3d& f) {
+  // The contact point is always marked; the arrow only for a nonzero force.
+  if (p.allFinite())
+    Show(path + "/point", At(p));
+  else
+    Hide(path + "/point");
   const Vector3d v = force_scale_ * f;
   const double length = v.norm();
   if (!(length > 1e-5) || !p.allFinite()) {
@@ -370,26 +595,24 @@ void C3Inspector::SetArrow(const std::string& path, const Vector3d& p,
   const double head = std::min(0.35 * length, 6 * r);
   const double shaft = length - head;
   if (shaft > 1e-6)
-    Show(path + "/shaft",
-         Scaled(p + dir * shaft / 2, dir, r, r, shaft));
+    Show(path + "/shaft", Scaled(p + dir * shaft / 2, dir, r, r, shaft));
   else
     Hide(path + "/shaft");
   Show(path + "/head", Scaled(p + dir * shaft, dir, 2.5 * r, 2.5 * r, head));
 }
 
-void C3Inspector::HideLayer(Layer* layer) { Hide(layer->path); }
-
 void C3Inspector::DrawLayer(Layer* layer, const lcmt_c3_inspection_layer* data,
-                            const lcmt_c3_inspection& message) {
+                            const lcmt_c3_inspection& message, int only_knot) {
   if (data == nullptr || data->num_states < 1) {
-    HideLayer(layer);
+    Hide(layer->path);
     return;
   }
   Show(layer->path, Matrix4d::Identity());
   const int knots = data->num_states;
   const int steps = data->num_steps;
-  const int contacts = data->num_contacts;
-  // Actor point count from the first knot.
+  // Contact markers and force arrows: the overlays' lambda (layer->forces).
+  const int contacts = layer->forces ? data->num_contacts : 0;
+  const auto on = [&](int k) { return only_knot < 0 || k == only_knot; };
   const auto state = [&](int k) {
     VectorXd x(data->n_x);
     for (int j = 0; j < data->n_x; ++j) x[j] = data->x[k][j];
@@ -397,8 +620,7 @@ void C3Inspector::DrawLayer(Layer* layer, const lcmt_c3_inspection_layer* data,
   };
   std::vector<std::vector<Vector3d>> actor(knots);
   for (int k = 0; k < knots; ++k) actor[k] = ActorPoints(message, state(k));
-  const int actor_points = actor[0].size();
-  EnsureNodes(layer, knots, contacts, actor_points, message.num_objects);
+  EnsureNodes(layer, knots, contacts, actor[0].size(), message.num_objects);
   const std::string& root = layer->path;
 
   std::vector<std::vector<Vector3d>> object_position(message.num_objects);
@@ -420,24 +642,24 @@ void C3Inspector::DrawLayer(Layer* layer, const lcmt_c3_inspection_layer* data,
         Hide(object);
         continue;
       }
-      Show(object, RigidTransformd(q.normalized(), p).GetAsMatrix4());
       object_position[i].push_back(p);
+      if (on(k))
+        Show(object, RigidTransformd(q.normalized(), p).GetAsMatrix4());
+      else
+        Hide(object);
     }
     for (int a = 0; a < layer->actor_points; ++a) {
       const std::string path = knot + "/actor/" + std::to_string(a);
-      if (k < knots && a < static_cast<int>(actor[k].size()) &&
-          actor[k][a].allFinite()) {
-        Matrix4d X = Matrix4d::Identity();
-        X.topRightCorner<3, 1>() = actor[k][a];
-        Show(path, X);
-      } else {
+      if (k < knots && on(k) && a < static_cast<int>(actor[k].size()) &&
+          actor[k][a].allFinite())
+        Show(path, At(actor[k][a]));
+      else
         Hide(path);
-      }
     }
     for (int s = 0; s < layer->segments; ++s) {
       const std::string path = knot + "/actor/link_" + std::to_string(s);
       const auto [i, j] = config_.actor_segments[s];
-      if (k < knots && i < static_cast<int>(actor[k].size()) &&
+      if (k < knots && on(k) && i < static_cast<int>(actor[k].size()) &&
           j < static_cast<int>(actor[k].size()))
         SetSegment(path, actor[k][i], actor[k][j], config_.line_radius);
       else
@@ -467,12 +689,13 @@ void C3Inspector::DrawLayer(Layer* layer, const lcmt_c3_inspection_layer* data,
     for (int contact = 0; contact < layer->contacts; ++contact) {
       const std::string arrow = root + "/forces/knot_" + std::to_string(k) +
                                 "/contact_" + std::to_string(contact);
-      if (k < steps && contact < contacts) {
+      if (k < steps && on(k) && contact < contacts) {
         const auto& point = data->contact_point[k][contact];
         const auto& force = data->contact_force[k][contact];
         SetArrow(arrow, Vector3d(point[0], point[1], point[2]),
                  Vector3d(force[0], force[1], force[2]));
       } else {
+        Hide(arrow + "/point");
         Hide(arrow + "/shaft");
         Hide(arrow + "/head");
       }

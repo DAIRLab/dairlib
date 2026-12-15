@@ -32,30 +32,59 @@ The mode-fixed QP uses the same OSQP settings as C3's QPs.
 ## What the visualizer shows
 
 With `--c3_inspection_channel=C3_INSPECTION` on both the controller and the
-visualizer, the Meshcat Scene tree has `/c3_inspector` with four layers. Each
-layer shows the object at every knot (a translucent copy), the actor at every
-knot (fingertip/end-effector spheres; the Wuji hand as a skeleton), the paths
-through the knots, and one force arrow per contact and knot, drawn from the
-contact point.
+visualizer, the Meshcat Scene tree has `/c3_inspector`. Each layer shows:
+- the object at every knot, as a translucent copy;
+- the actor at every knot: fingertip or end-effector spheres, and the Wuji hand
+  as a skeleton;
+- the paths through the knots;
+- in the C3 solution, LCS rollout and mode-fixed QP layers: at every resolved
+  contact point of every knot, a marker, plus an arrow in the layer's color for
+  the contact force from that layer's λ, starting at the point.
 
 | layer | color | contents |
 | --- | --- | --- |
 | C3 solution | blue | C3's solution before the rollout replaces it |
 | LCS rollout | orange | C3's inputs rolled out through the LCS |
 | mode-fixed QP | green | the plan C3 returns with the rollout |
-| selected step | magenta | the solution the slider selects |
+| selected step | magenta | the solution the step slider selects (off by default) |
+| recorded state | gray | during playback: the measured state of the solve shown |
 
-Overlay any combination with the layers' checkboxes. Without the rollout, LCS
-rollout and mode-fixed QP draw nothing.
+Overlay any combination with the checkboxes. Force arrows are on by default in
+the three overlays; the selected step and the recorded state draw no forces
+(the step printout still lists the selected step's λ). Without the rollout, LCS rollout and mode-fixed QP draw nothing.
+If the rollout's LCP or the mode-fixed QP fails, C3 falls back as for a failed
+QP: it holds the state with the previous solve's inputs and reports the solve
+as failed, and the controller ends the stage. For that solve the inspector
+draws neither layer after an LCP failure, and only the LCS rollout after a
+failed mode-fixed QP.
 
 Controls in the Meshcat panel:
 - **`C3 inspector step` slider:** previous/next buttons, keys J and K. It steps
   through each ADMM iteration's QP, the final QP, then the C3 solution, LCS
-  rollout and mode-fixed QP. The visualizer prints the step's name.
-- **`freeze / resume (C3 inspector)`, key P:** stops the sim, OSC, controller and
-  driver (`systems/visualization/freeze_experiment.py`), so you can step through
-  the last solve while nothing moves.
+  rollout and mode-fixed QP. Each change prints that solution's contact
+  variables (λ) and the net force of every contact, grouped by contact pair
+  type, at the selected knot:
+
+      [C3 inspector] step 2/9: ADMM QP 2, solve 298 at 28.908 s, knot all
+        knot 0:
+          fingertip_1 / jack:
+            c0 fingertip_1 / capsule_1  lambda [0.0207 ...]  f [0.014 -0.0087 0.0098] |f| 0.0192 N
+          ground / jack:
+            c3 capsule_1 / ground  lambda [0.163 ...]  f [-0.0062 -0.0203 0.499] |f| 0.5 N
+- **`C3 plan knot (-1: all)` slider:** previous/next buttons, keys N and M. It
+  draws one knot of every plan, or all of them.
 - **`C3 force scale (m/N)`:** arrow length per newton.
+- **`freeze / resume (C3 inspector)`, key P:** stops the sim, OSC, controller and
+  driver (`systems/visualization/freeze_experiment.py`).
+- **Recording and playback:**
+  - `start / stop recording (R)` records every solve between the two presses.
+  - Stopping switches to playback. The `C3 recorded solve` slider steps through
+    the recording, and the step and knot sliders still apply.
+  - `play / pause recording (Space)` plays it at the `C3 playback speed`, a
+    fraction of recorded time (0.25 by default).
+  - `back to live (L)` returns to live solves.
+  - Playback runs from the recording, so it also works with the experiment
+    frozen.
 
 Every Scene checkbox belongs to you: drawings are created once and afterwards
 only moved or shrunk to nothing, so nothing turns a box back on or off. This
@@ -63,10 +92,25 @@ also holds for the TriFinger and Franka visualizers' own drawings.
 
 ## Contact forces
 
-Each arrow is the net force on the contact pair's geometry B: its contact
-variables times their force basis, with slack variables excluded.
+Each arrow is a contact's net force: its contact variables times their force
+basis, with slack variables excluded. For anitescu, contact variable j is the
+force n + μ d_j, with d = {t1, −t1, t2, −t2} for two friction directions. This
+is the conversion in iC3's `GetLambdaFromContacts`, read in reverse, and n is
+the contact normal. The tangents are the ones C3's LCS dynamics use:
+t1 = `RotationMatrix::MakeFromOneVector(n, 0)`'s second column, t2 = t1 × n.
+c3's `LCSContactDescription::force_basis` gets t2 with the wrong sign and
+normalizes each ray, so it is not used for anitescu.
+`Trifinger.C3InspectionReportsAdmmIteratesRolloutAndModeFixedQP` checks that
+the drawn forces give the object the generalized force of C3's LCS. The force
+acts on the object: the pair's body
+in a model instance with a floating base (the jack, the cube, the T), otherwise
+the pair's second geometry.
 - **C3's own solutions** (the ADMM QPs and the C3 solution): C3's LCS is
   linearized at the plan's start, so the basis comes from that state. The
-  contact point is the start's witness point, carried with B's body to each knot.
+  contact point is the start's witness point, carried with the body to each
+  knot.
 - **The rollout and the mode-fixed QP:** both come from the rollout's
   linearization at each step.
+- **The recorded state** is the plans' first knot. While repositioning, the
+  controller plans from the sample, so the actor there is the sample, not the
+  measured actor.

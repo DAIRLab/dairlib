@@ -1,5 +1,5 @@
 diff --git a/core/c3.cc b/core/c3.cc
-index d9b5b8a..4c859ab 100644
+index 1215d68..bf4f0ae 100644
 --- a/core/c3.cc
 +++ b/core/c3.cc
 @@ -256,6 +256,23 @@ C3::GetDynamicConstraints() {

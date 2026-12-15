@@ -99,7 +99,9 @@ int Main(int argc, char** argv) {
   const auto color = [](const VectorXd& rgb, const Rgba& fallback) {
     return rgb.size() == 3 ? Rgba(rgb[0], rgb[1], rgb[2]) : fallback;
   };
-  if (vis.visualize_c3_workspace)
+  // The workspace boxes start hidden: their Scene checkbox shows them.
+  if (vis.visualize_c3_workspace) {
+    meshcat->SetProperty("workspace", "visible", false);
     for (int i = 0; i < 3; ++i) {
       const Vector3d size = (settings.upper - settings.lower).segment<3>(3 * i);
       const Vector3d center =
@@ -109,6 +111,7 @@ int Main(int argc, char** argv) {
                          Rgba(.2, .5, 1, .12));
       meshcat->SetTransform(path, drake::math::RigidTransformd(center));
     }
+  }
   auto diagram = builder.Build();
   auto context = diagram->CreateDefaultContext();
   auto& pc = plant.GetMyMutableContextFromRoot(context.get());

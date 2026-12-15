@@ -1,5 +1,5 @@
 diff --git a/core/c3.cc b/core/c3.cc
-index ed43ff2..6e0e4b5 100644
+index 0ab40de..133a17f 100644
 --- a/core/c3.cc
 +++ b/core/c3.cc
 @@ -438,6 +438,7 @@ void C3::Solve(const VectorXd& x0) {

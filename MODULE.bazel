@@ -91,9 +91,10 @@ bazel_dep(name = "c3")
 git_override(
     module_name = "c3",
     remote = "https://github.com/DAIRLab/c3.git",
-    commit = "60c8517afb5363c098664f7d4e5133b8cd478b2a",
+    commit = "e7d6c71dd5fc2731e04fc92b1ad92c6690ba7337",
     patches = [
-        # 60c8517 is on eric/c3_with_rollout (final rollout + mode-fixed QP),
+        # e7d6c71 is on eric/c3_with_rollout (final rollout + mode-fixed QP,
+        # LCP failure detection in the rollout),
         # which forked from main before the commits dairlib uses (traj_eval,
         # lcmt_generators/c3_output/contact_evaluator, the LCSFactoryOptions
         # rework, Drake 1.51 MobyLcpSolver). This merges main @ 5c08cb2 (the
@@ -117,10 +118,15 @@ git_override(
         # C3::SetRecordIterates: keep every ADMM QP solution and the solution
         # before the final rollout replaces it (C3 inspector visualization).
         "//tools/workspace/c3:record_iterates.patch",
+        # Final rollout: an LCP or mode-fixed QP failure falls back as a
+        # failed C3 QP does (hold x0 with the previous solve's inputs,
+        # last_solve_failed()), instead of keeping the base C3 solution or
+        # using the rollout trajectory.
+        "//tools/workspace/c3:rollout_lcp_failure_fallback.patch",
     ],
     patch_strip = 1,
     # GNU patch: the merge patch touches files that end without a newline at
-    # 60c8517, and Bazel's built-in patcher rejects "\ No newline" markers.
+    # e7d6c71, and Bazel's built-in patcher rejects "\ No newline" markers.
     patch_tool = "patch",
 )
 

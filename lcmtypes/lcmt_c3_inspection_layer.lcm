@@ -4,10 +4,11 @@ package dairlib;
 
    Contact forces: one net force per resolved contact and step, the sum of
    its contact variables times their force basis (slack variables excluded),
-   acting on the contact pair's geometry B at contact_point. For kinds 0 and
+   acting at contact_point on the object: the pair's body in a model instance
+   with a floating base, else geometry B. For kinds 0 and
    1 (C3's LCS, linearized at the plan's initial state) the force basis is the
    initial state's and contact_point is the initial witness point carried
-   with geometry B's body to state x[k]; for kinds 2 and 3 both come from the
+   with that body to state x[k]; for kinds 2 and 3 both come from the
    rollout's linearization at step k (kind 3 carried to its own x[k]). */
 struct lcmt_c3_inspection_layer
 {

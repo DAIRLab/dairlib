@@ -180,6 +180,7 @@ cc_test(
     name = "trifinger_test",
     srcs = ["test/trifinger_test.cc"],
     deps = [
+        "//systems/visualization:c3_inspector",
         ":trifinger_utils",
         "//examples/sampling_c3:goal_generator",
         "//systems:robot_lcm_systems",

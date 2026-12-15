@@ -4,6 +4,7 @@
 #include <cmath>
 #include <ctime>
 #include <iostream>
+#include <set>
 #include <thread>
 #include <utility>
 
@@ -24,6 +25,7 @@
 
 #include "drake/common/text_logging.h"
 #include "drake/common/trajectories/piecewise_polynomial.h"
+#include "drake/math/rotation_matrix.h"
 #include "drake/multibody/plant/multibody_plant.h"
 
 namespace dairlib {
@@ -2330,6 +2332,28 @@ std::vector<int> ContactOfLambda(const std::string& contact_model,
   return owner;
 }
 
+// Anitescu contact variable r of a contact with k >= 2 friction directions,
+// as the force it applies to geometry B: n + mu * d_r, n = -nhat_BA_W, with
+// d = {t1, -t1, t2, -t2} for k = 2 -- iC3::GetLambdaFromContacts' convention
+// (cuie23/iC3, MS-iC3, systems/iC3.cc). The tangents are the ones C3's LCS
+// dynamics use: GeomGeomCollider::EvalPolytope builds J from
+// R_WC = MakeFromOneVector(nhat_BA_W, 0) and the polytope rows
+// (0, cos(pi i / k), sin(pi i / k)) and their negatives, and D = dt M^-1 J^T
+// applies -R_WC * row to B. In terms of n: t1 = MakeFromOneVector(n, 0)'s
+// second column and t2 = t1 x n. (iC3 takes t1 = n.unitOrthogonal() and
+// t2 = n x t1, and c3's LCSContactDescription::force_basis takes t2 = n x t1:
+// both rotate or mirror the friction relative to the LCS.)
+Vector3d AnitescuForceOnB(const Vector3d& n, double mu, int k, int r) {
+  const Vector3d t1 =
+      drake::math::RotationMatrix<double>::MakeFromOneVector(n, 0)
+          .matrix()
+          .col(1);
+  const Vector3d t2 = t1.cross(n);
+  const double theta = M_PI * (r / 2) / k;
+  const Vector3d d = (r % 2 ? -1. : 1.) * (cos(theta) * t1 + sin(theta) * t2);
+  return n + mu * d;
+}
+
 void Fill(const std::vector<VectorXd>& rows, int cols,
           std::vector<std::vector<float>>* out) {
   out->assign(rows.size(), std::vector<float>(cols, 0.f));
@@ -2358,6 +2382,9 @@ void LLMC3Controller::OutputC3Inspection(
     out->object_pose_start.push_back(n_ee_ + 7 * i);
   out->solve_time = plan_timing_[3] * 1e-3;
   out->num_layers = 0;
+  out->num_contacts = 0;
+  out->num_contact_types = 0;
+  out->lambda_contact.assign(n_lambda_, -1);
   if (!c3_inspection_ || inspection_solve_count_ == 0 || !c3_curr_plan_ ||
       inspection_plan_init_state_.size() != n_x_)
     return;
@@ -2373,9 +2400,24 @@ void LLMC3Controller::OutputC3Inspection(
     for (const auto& g :
          plant_.GetCollisionGeometriesForBody(plant_.get_body(b)))
       geom_to_body[g] = b;
+  // Forces are drawn on the object: the contact's body in a model instance
+  // with a floating base (e.g. the jack, not the ground or a fingertip),
+  // else geometry B. LCSFactory's force basis is the force on geometry B, so
+  // drawing on A negates it.
+  std::set<drake::multibody::ModelInstanceIndex> floating;
+  for (const auto b : plant_.GetFloatingBaseBodies())
+    floating.insert(plant_.get_body(b).model_instance());
+  const auto is_object = [&](GeometryId id) {
+    const auto it = geom_to_body.find(id);
+    return it != geom_to_body.end() &&
+           floating.count(plant_.get_body(it->second).model_instance()) > 0;
+  };
   std::vector<const drake::multibody::Body<double>*> body_B(n_c, nullptr);
+  std::vector<bool> on_A(n_c, false);
   for (int c = 0; c < n_c; ++c) {
-    const auto it = geom_to_body.find(pairs[c].second());
+    on_A[c] = !is_object(pairs[c].second()) && is_object(pairs[c].first());
+    const auto it =
+        geom_to_body.find(on_A[c] ? pairs[c].first() : pairs[c].second());
     if (it != geom_to_body.end()) body_B[c] = &plant_.get_body(it->second);
   }
   const auto& factory_options = inspection_lcs_factory_options_;
@@ -2383,6 +2425,59 @@ void LLMC3Controller::OutputC3Inspection(
       factory_options.contact_model,
       factory_options.ResolveNumFrictionDirections(), n_c, n_lambda_);
   if (owner.empty()) return;
+
+  // Contact names and pair types: GetResolvedContactPairs concatenates the
+  // contact-pair groups, resolve_contacts_to[i] contacts each; a type is
+  // named by its group's bodies.
+  const auto body_name = [&](GeometryId id) {
+    const auto it = geom_to_body.find(id);
+    return it == geom_to_body.end() ? std::string("?")
+                                    : plant_.get_body(it->second).name();
+  };
+  const auto& counts = sampling_c3_options_.resolve_contacts_to;
+  out->num_contacts = n_c;
+  out->num_contact_types = counts.size();
+  for (size_t g = 0; g < counts.size(); ++g) {
+    // "<the other bodies> / <the object's model instance>", e.g.
+    // "fingertip_1 / jack" or "ground / jack".
+    std::set<std::string> others, objects;
+    const auto body_of = [&](GeometryId id) -> const drake::multibody::Body<double>* {
+      const auto it = geom_to_body.find(id);
+      return it == geom_to_body.end() ? nullptr : &plant_.get_body(it->second);
+    };
+    if (g < contact_pairs_.size())
+      for (const auto& pair : contact_pairs_[g])
+        for (const auto id : {pair.first(), pair.second()}) {
+          const auto* body = body_of(id);
+          if (!body) continue;
+          if (is_object(id))
+            objects.insert(plant_.GetModelInstanceName(body->model_instance()));
+          else
+            others.insert(body->name());
+        }
+    const auto join = [](const std::set<std::string>& names) {
+      std::string text;
+      int shown = 0;
+      for (const auto& name : names) {
+        if (shown == 3) {
+          text += ", +" + std::to_string(names.size() - 3) + " more";
+          break;
+        }
+        text += (shown++ ? ", " : "") + name;
+      }
+      return text;
+    };
+    std::string label = join(others);
+    if (!objects.empty()) label += (label.empty() ? "" : " / ") + join(objects);
+    out->contact_type_names.push_back(label);
+    for (int k = 0; k < counts[g]; ++k)
+      out->contact_type.push_back(g);
+  }
+  out->contact_type.resize(n_c, out->num_contact_types - 1);
+  for (int c = 0; c < n_c; ++c)
+    out->contact_names.push_back(body_name(pairs[c].first()) + " / " +
+                                 body_name(pairs[c].second()));
+  out->lambda_contact = owner;
 
   // Contact geometry at a state: per contact, the witness point on B, the
   // force basis of each of its contact variables, and B's pose.
@@ -2398,6 +2493,7 @@ void LLMC3Controller::OutputC3Inspection(
       if (body_B[c]) X[c] = plant_.EvalBodyPoseInWorld(*context_, *body_B[c]);
     return X;
   };
+  const std::vector<double> mu = factory_options.ResolveMu();
   const auto geometry_at = [&](const VectorXd& x) {
     Geometry g;
     g.X_WB = poses_at(x);
@@ -2410,8 +2506,40 @@ void LLMC3Controller::OutputC3Inspection(
     for (int j = 0; j < n_lambda_ && j < static_cast<int>(descriptions.size());
          ++j) {
       if (owner[j] < 0 || descriptions[j].is_slack) continue;
-      g.basis[j] = descriptions[j].force_basis;
-      g.point[owner[j]] = descriptions[j].witness_point_B;
+      const bool a = on_A[owner[j]];
+      g.basis[j] = a ? Vector3d(-descriptions[j].force_basis)
+                     : Vector3d(descriptions[j].force_basis);
+      g.point[owner[j]] =
+          a ? descriptions[j].witness_point_A : descriptions[j].witness_point_B;
+    }
+    // Anitescu with k >= 2 friction directions: the iC3 conversion in C3's
+    // LCS tangent frame (AnitescuForceOnB), with the contact's resolved mu.
+    // c3's force_basis rays are normalize(n + mu * t) with tangents that
+    // cancel, so their mean is along n; their tangents and lengths are not
+    // the LCS's (see AnitescuForceOnB).
+    if (factory_options.contact_model == "anitescu" &&
+        static_cast<int>(descriptions.size()) == n_lambda_) {
+      for (int j = 0; j < n_lambda_;) {
+        const int c = owner[j];
+        int rays = 0;
+        Vector3d sum = Vector3d::Zero();
+        while (j + rays < n_lambda_ && owner[j + rays] == c)
+          sum += descriptions[j + rays++].force_basis;
+        if (c >= 0 && c < static_cast<int>(mu.size()) && rays >= 4 &&
+            sum.norm() > 1e-9) {
+          const Vector3d n = sum.normalized();
+          for (int r = 0; r < rays; ++r) {
+            const Vector3d f = AnitescuForceOnB(n, mu[c], rays / 2, r);
+            g.basis[j + r] = on_A[c] ? Vector3d(-f) : f;
+          }
+        } else if (c >= 0 && c < static_cast<int>(mu.size()) && rays == 2) {
+          // Planar (k = 1): the directions match the LCS; only the length
+          // |n + mu t| = sqrt(1 + mu^2) was normalized away.
+          for (int r = 0; r < rays; ++r)
+            g.basis[j + r] *= std::sqrt(1 + mu[c] * mu[c]);
+        }
+        j += rays;
+      }
     }
     return g;
   };
@@ -2484,7 +2612,10 @@ void LLMC3Controller::OutputC3Inspection(
   }
   add_c3_layer("C3 solution", 1, c3.GetPreRolloutSolution());
 
-  if (rollout) {
+  // After an LCP failure the rollout stopped partway and the mode-fixed QP
+  // was not solved (C3 fell back): there is nothing current to draw.
+  if (rollout &&
+      rollout->GetStatus() != c3::RolloutModeFixedQP::Status::kLcpFailed) {
     const auto& rx = rollout->GetRolloutStateTrajectory();
     const auto& rl = rollout->GetRolloutForceTrajectory();
     const auto& ru = rollout->GetRolloutInputTrajectory();
@@ -2492,14 +2623,18 @@ void LLMC3Controller::OutputC3Inspection(
     for (int k = 0; k < N_; ++k) step[k] = geometry_at(rx[k]);
     auto* layer = add_layer("LCS rollout", 2, -1, true, rx, rl, ru);
     for (int k = 0; k < N_; ++k) set_forces(layer, k, step[k], rl[k], rx[k]);
-    const auto& qx = rollout->GetStateSolution();
-    const auto& ql = rollout->GetForceSolution();
-    layer = add_layer("mode-fixed QP", 3, -1, rollout->Succeeded(), qx, ql,
-                      rollout->GetInputSolution());
-    double slack = 0;
-    for (const auto& e : rollout->GetSlackSolution()) slack += e.squaredNorm();
-    layer->slack_norm = std::sqrt(slack);
-    for (int k = 0; k < N_; ++k) set_forces(layer, k, step[k], ql[k], qx[k]);
+    // A failed mode-fixed QP has no solution of its own (C3 fell back).
+    if (rollout->Succeeded()) {
+      const auto& qx = rollout->GetStateSolution();
+      const auto& ql = rollout->GetForceSolution();
+      layer = add_layer("mode-fixed QP", 3, -1, true, qx, ql,
+                        rollout->GetInputSolution());
+      double slack = 0;
+      for (const auto& e : rollout->GetSlackSolution())
+        slack += e.squaredNorm();
+      layer->slack_norm = std::sqrt(slack);
+      for (int k = 0; k < N_; ++k) set_forces(layer, k, step[k], ql[k], qx[k]);
+    }
   }
   out->num_layers = out->layers.size();
 

@@ -529,6 +529,8 @@ int do_main(int argc, char* argv[]) {
                        drake::geometry::Box(width, depth, height),
                        {0, 1, 0, 0.2});
     meshcat->SetTransform("c3_workspace", RigidTransformd(workspace_center));
+    // Starts hidden: its Scene checkbox shows it.
+    meshcat->SetProperty("c3_workspace", "visible", false);
   }
 
   if (vis_params.visualize_execution_plan) {

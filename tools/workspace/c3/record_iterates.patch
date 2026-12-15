@@ -1,5 +1,5 @@
 diff --git a/core/c3.cc b/core/c3.cc
-index f49b819..317056e 100644
+index da46c1b..4959f88 100644
 --- a/core/c3.cc
 +++ b/core/c3.cc
 @@ -431,6 +431,7 @@ void C3::Solve(const VectorXd& x0) {
@@ -22,7 +22,7 @@ index f49b819..317056e 100644
    if (rollout_qp_) SolveFinalRollout(x0, G, WD, u_target);
  
    auto finish = std::chrono::high_resolution_clock::now();
-@@ -598,8 +604,10 @@ vector<VectorXd> C3::SolveQP(const VectorXd& x0, const vector<MatrixXd>& G,
+@@ -602,8 +608,10 @@ vector<VectorXd> C3::SolveQP(const VectorXd& x0, const vector<MatrixXd>& G,
    SetInitialGuessQP(x0, admm_iteration);
  
    drake::log()->trace("C3::SolveQP calling solver.");
@@ -33,7 +33,7 @@ index f49b819..317056e 100644
      if (!result.is_success()) {
        const auto& details =
            result.get_solver_details<drake::solvers::OsqpSolver>();
-@@ -617,9 +625,37 @@ vector<VectorXd> C3::SolveQP(const VectorXd& x0, const vector<MatrixXd>& G,
+@@ -621,9 +629,37 @@ vector<VectorXd> C3::SolveQP(const VectorXd& x0, const vector<MatrixXd>& G,
      SetFallbackSolution(x0, is_final_solve);
    }
  
@@ -125,10 +125,10 @@ index 5bb7934..7beea5f 100644
    /*!
     * Runs the rollout and mode-fixed QP and overwrites the solution with its
 diff --git a/core/test/c3_with_rollout_test.cc b/core/test/c3_with_rollout_test.cc
-index 2869845..815fec6 100644
+index 32623da..63db6fc 100644
 --- a/core/test/c3_with_rollout_test.cc
 +++ b/core/test/c3_with_rollout_test.cc
-@@ -239,3 +239,50 @@ TYPED_TEST(C3WithRolloutTest, ClosedLoopWithConstraints) {
+@@ -284,3 +284,50 @@ GTEST_TEST(RolloutSimulateStepTest, MatchesLcsSimulate) {
  }
  
  }  // namespace

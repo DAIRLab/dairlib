@@ -35,6 +35,16 @@ struct lcmt_c3_inspection
 
   float solve_time;       // C3::Solve wall time (s)
 
+  // Resolved contacts (the LCS's contact pairs, in order), each in a contact
+  // pair type (the controller's contact-pair groups, e.g. end effector-object
+  // and object-ground), and the contact of each contact variable (-1: slack).
+  int32_t num_contacts;
+  string contact_names[num_contacts];  // "<body A> / <body B>"
+  int32_t contact_type[num_contacts];  // index into contact_type_names
+  int32_t num_contact_types;
+  string contact_type_names[num_contact_types];
+  int32_t lambda_contact[n_lambda];
+
   int32_t num_layers;
   lcmt_c3_inspection_layer layers[num_layers];
 }

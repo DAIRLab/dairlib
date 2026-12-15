@@ -1,5 +1,5 @@
 diff --git a/core/c3.cc b/core/c3.cc
-index 40132c4..f49b819 100644
+index c5160ac..da46c1b 100644
 --- a/core/c3.cc
 +++ b/core/c3.cc
 @@ -370,6 +370,7 @@ const std::vector<drake::solvers::QuadraticCost*>& C3::GetTargetCost() {
@@ -10,7 +10,7 @@ index 40132c4..f49b819 100644
    auto start = std::chrono::high_resolution_clock::now();
    // Set the initial state constraint
    if (initial_state_constraint_) {
-@@ -628,6 +629,7 @@ vector<VectorXd> C3::SolveQP(const VectorXd& x0, const vector<MatrixXd>& G,
+@@ -632,6 +633,7 @@ vector<VectorXd> C3::SolveQP(const VectorXd& x0, const vector<MatrixXd>& G,
  ///   - u keeps the last successful solve's inputs (u_sol_, zero before any)
  ///   - lambda is set to zero for all time steps
  void C3::SetFallbackSolution(const VectorXd& x0, bool is_final_solve) {

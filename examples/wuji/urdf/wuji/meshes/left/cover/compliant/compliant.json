@@ -158,11 +158,11 @@
   "l_thumb_proximal": [
    {
     "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_proximal_0.obj",
-    "depth": 0.008892
+    "depth": 0.007852
    },
    {
     "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_proximal_1.obj",
-    "depth": 0.007532
+    "depth": 0.006935
    }
   ],
   "l_wrist": [
@@ -232,67 +232,135 @@
    },
    {
     "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_0.obj",
-    "depth": 0.001976
+    "depth": 0.004435
    },
    {
     "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_1.obj",
-    "depth": 0.002621
+    "depth": 0.004038
    },
    {
     "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_2.obj",
-    "depth": 0.001972
+    "depth": 0.002871
    },
    {
     "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_3.obj",
-    "depth": 0.002036
+    "depth": 0.003761
    },
    {
     "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_4.obj",
-    "depth": 0.002667
+    "depth": 0.002311
    },
    {
     "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_5.obj",
-    "depth": 0.005083
+    "depth": 0.004212
    },
    {
     "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_6.obj",
-    "depth": 0.002555
+    "depth": 0.005039
    },
    {
     "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_7.obj",
-    "depth": 0.001776
+    "depth": 0.005979
    },
    {
     "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_8.obj",
-    "depth": 0.002668
+    "depth": 0.005908
    },
    {
     "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_9.obj",
-    "depth": 0.0019
+    "depth": 0.002383
    },
    {
     "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_10.obj",
-    "depth": 0.001803
+    "depth": 0.00342
    },
    {
     "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_11.obj",
-    "depth": 0.002124
+    "depth": 0.001939
    },
    {
     "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_12.obj",
-    "depth": 0.003107
+    "depth": 0.004169
    },
    {
     "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_13.obj",
-    "depth": 0.001996
+    "depth": 0.001654
    },
    {
     "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_14.obj",
-    "depth": 0.001912
+    "depth": 0.001914
    },
    {
     "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_15.obj",
-    "depth": 0.006145
+    "depth": 0.002601
+   },
+   {
+    "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_16.obj",
+    "depth": 0.002744
+   },
+   {
+    "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_17.obj",
+    "depth": 0.002057
+   },
+   {
+    "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_18.obj",
+    "depth": 0.002984
+   },
+   {
+    "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_19.obj",
+    "depth": 0.002599
+   },
+   {
+    "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_20.obj",
+    "depth": 0.002082
+   },
+   {
+    "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_21.obj",
+    "depth": 0.002305
+   },
+   {
+    "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_22.obj",
+    "depth": 0.003463
+   },
+   {
+    "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_23.obj",
+    "depth": 0.002208
+   },
+   {
+    "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_24.obj",
+    "depth": 0.002857
+   },
+   {
+    "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_25.obj",
+    "depth": 0.003938
+   },
+   {
+    "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_26.obj",
+    "depth": 0.002459
+   },
+   {
+    "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_27.obj",
+    "depth": 0.004499
+   },
+   {
+    "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_28.obj",
+    "depth": 0.005321
+   },
+   {
+    "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_29.obj",
+    "depth": 0.003093
+   },
+   {
+    "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_30.obj",
+    "depth": 0.001731
+   },
+   {
+    "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_31.obj",
+    "depth": 0.003929
+   },
+   {
+    "mesh": "examples/wuji/urdf/wuji/meshes/left/cover/compliant/l_thumb_pad_32.obj",
+    "depth": 0.008873
    }
   ]
  }

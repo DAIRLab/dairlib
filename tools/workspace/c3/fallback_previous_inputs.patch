@@ -1,8 +1,8 @@
 diff --git a/core/c3.cc b/core/c3.cc
-index 4c859ab..40132c4 100644
+index bf4f0ae..c5160ac 100644
 --- a/core/c3.cc
 +++ b/core/c3.cc
-@@ -620,27 +620,26 @@ vector<VectorXd> C3::SolveQP(const VectorXd& x0, const vector<MatrixXd>& G,
+@@ -624,27 +624,26 @@ vector<VectorXd> C3::SolveQP(const VectorXd& x0, const vector<MatrixXd>& G,
  }
  
  /// When the QP solver fails to find a solution (either returns an

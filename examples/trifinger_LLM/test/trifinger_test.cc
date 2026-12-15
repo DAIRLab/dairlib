@@ -5,6 +5,7 @@
 
 #include "dairlib/lcmt_radio_out.hpp"
 #include "examples/trifinger_LLM/trifinger_utils.h"
+#include "systems/visualization/c3_inspector.h"
 #include "examples/sampling_c3/goal_generator.h"
 #include "drake/systems/analysis/simulator.h"
 #include "drake/systems/framework/diagram_builder.h"
@@ -1013,6 +1014,8 @@ TEST(Trifinger, C3InspectionReportsAdmmIteratesRolloutAndModeFixedQP) {
                           &s.controller.sampling_c3_options.c3_options_position}) {
       options->do_final_rollout = rollout;
       options->rollout_slack_costs = std::vector<double>{1e3};
+      // Unscaled, so C3's LCS D multiplies the published lambda directly.
+      options->scale_lcs = false;
     }
     auto model = std::make_shared<ReducedModel>();
     auto controller = std::make_shared<systems::LLMC3Controller>(
@@ -1044,6 +1047,49 @@ TEST(Trifinger, C3InspectionReportsAdmmIteratesRolloutAndModeFixedQP) {
     // Where the model context was left (the rollout and the inspection port
     // move it and must put it back).
     const VectorXd q = model->plant->GetPositions(*model->context);
+    // The drawn forces are the ones C3's LCS applies (the anitescu basis in
+    // the LCS's own tangent frame): at step 0 of the C3 solution, the drawn
+    // forces at their anchors give the object's free body the generalized
+    // force M D_v lambda / dt of C3's LCS.
+    double force_error = 0, force_norm = 0;
+    if (inspect && !rollout) {
+      const auto& lcs = controller->current_plan()->GetLCS();
+      const auto& layer = inspection.layers.back();
+      auto& plant = *model->plant;
+      auto pc = plant.CreateDefaultContext();
+      const int nv = plant.num_velocities();
+      VectorXd lambda(layer.n_lambda);
+      for (int j = 0; j < layer.n_lambda; ++j)
+        lambda[j] = layer.lambda_sol[0][j];
+      // C3 linearized at the measured state (C3 mode).
+      plant.SetPositionsAndVelocities(pc.get(), x);
+      Eigen::MatrixXd M(nv, nv);
+      plant.CalcMassMatrix(*pc, &M);
+      const VectorXd tau_lcs = M * lcs.D()[0].bottomRows(nv) * lambda / lcs.dt();
+      const auto& body =
+          plant.get_body(*plant.GetFloatingBaseBodies().begin());
+      const auto X_WB = body.EvalPoseInWorld(*pc);
+      VectorXd tau_drawn = VectorXd::Zero(nv);
+      for (int c = 0; c < layer.num_contacts; ++c) {
+        const Vector3d p(layer.contact_point[0][c][0],
+                         layer.contact_point[0][c][1],
+                         layer.contact_point[0][c][2]);
+        const Vector3d f(layer.contact_force[0][c][0],
+                         layer.contact_force[0][c][1],
+                         layer.contact_force[0][c][2]);
+        Eigen::MatrixXd J(3, nv);
+        plant.CalcJacobianTranslationalVelocity(
+            *pc, drake::multibody::JacobianWrtVariable::kV, body.body_frame(),
+            X_WB.inverse() * p, plant.world_frame(), plant.world_frame(), &J);
+        tau_drawn += J.transpose() * f;
+      }
+      const int v0 = body.floating_velocities_start_in_v();
+      force_error = (tau_drawn - tau_lcs).segment<6>(v0).norm();
+      force_norm = tau_lcs.segment<6>(v0).norm();
+    }
+    EXPECT_LE(force_error, 1e-4 * std::max(force_norm, 1e-3))
+        << "drawn " << force_error << " vs LCS " << force_norm;
+    if (inspect && !rollout) EXPECT_GT(force_norm, 0);
     return std::make_tuple(inspection, plan, s.controller.sampling_c3_options,
                            q);
   };
@@ -1099,6 +1145,24 @@ TEST(Trifinger, C3InspectionReportsAdmmIteratesRolloutAndModeFixedQP) {
         }
   }
   EXPECT_GT(total_force, 0);  // the fingers push the cube
+  // Contacts are named and typed (the contact-pair groups), and every
+  // contact variable belongs to a contact (or is a slack variable).
+  ASSERT_EQ(full.num_contacts, full.layers[0].num_contacts);
+  ASSERT_EQ(static_cast<int>(full.contact_names.size()), full.num_contacts);
+  ASSERT_EQ(static_cast<int>(full.contact_type.size()), full.num_contacts);
+  ASSERT_GE(full.num_contact_types, 1);
+  for (int t : full.contact_type) {
+    EXPECT_GE(t, 0);
+    EXPECT_LT(t, full.num_contact_types);
+  }
+  ASSERT_EQ(static_cast<int>(full.lambda_contact.size()), full.n_lambda);
+  std::set<int> owners(full.lambda_contact.begin(), full.lambda_contact.end());
+  for (int c = 0; c < full.num_contacts; ++c) EXPECT_TRUE(owners.count(c)) << c;
+  // The printout groups each contact's lambda by type.
+  const std::string text = systems::C3Inspector::FormatContacts(
+      full, full.layers[admm + 3], 0);
+  EXPECT_NE(text.find(full.contact_type_names[0]), std::string::npos) << text;
+  EXPECT_NE(text.find("lambda ["), std::string::npos) << text;
 }
 
 TEST(Trifinger, OscOptionalThreeFingerForceTasks) {

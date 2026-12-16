@@ -38,7 +38,7 @@ TABLE = json.loads((WUJI / "calibration/right_table_grasp.json").read_text())
 SHELF = json.loads((WUJI / "calibration/right_shelf_grasp_user_yaw0.json").read_text())
 # sampling_c3 kQuatAllUp: the jack on three capsule ends.
 JACK_ALL_UP = [0.88047623921714, 0.279848142333121, -0.36470519963100, -0.115916895959295]
-JACK_REST = 0.0244375 / 3**.5 + 0.009775  # center height on a flat support
+JACK_REST = 0.0178571428571429 / 3**.5 + 0.0071428571428571  # center height on a flat support
 TASKS = {
     "cube/palm_up": dict(
         resolve=[1, 2, 2, 2, 2, 4], lcs_palm="tiles", lcs_object_palm="mesh",

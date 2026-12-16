@@ -16,7 +16,7 @@
 #   about the resting height at the subgoal's attitude, subgoal_tilt_tolerance_degrees from a stable resting attitude.
 object: rod
 scene: palm_down
-hand_xyz: [-0.00038380006174563053, 0.10003357358458853, 0.09020177310017179]
+hand_xyz: [-0.00038380006174563053, 0.10003357358458853, 0.11420177310017178]  # 2026-12-16: raised 24 mm to the cube palm-down height for the in-hand fingertip cradle (was 0.0902)
 hand_rpy: [3.141592653589793, 0.0, 0.0]
 lcs_palm: table
 lcs_object_palm: spheres
@@ -27,3 +27,7 @@ rod_goal_dx: -0.08
 start_fitted: true
 subgoal_height_tolerance: 0.005
 subgoal_tilt_tolerance_degrees: 5
+# In-hand (as cube/palm_down): the rod starts held in the fingers.
+in_hand: true
+subgoal_max_step: 0.02
+subgoal_table_clearance: 0.01

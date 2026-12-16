@@ -451,8 +451,6 @@ struct SamplingC3Options : C3Options, LCSFactoryOptions {
         final_augmented_cost_contact_scaling;
     c3_options->final_augmented_cost_contact_indices =
         final_augmented_cost_contact_indices;
-    c3_options->lambda_threshold = lambda_threshold;
-    c3_options->eta_threshold = eta_threshold;
     // Final rollout + mode-fixed QP (c3/core/c3_with_rollout.h). The
     // controller expands a single rollout_slack_costs entry to every contact
     // variable (LLMC3Controller).

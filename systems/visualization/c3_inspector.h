@@ -14,6 +14,7 @@
 #include "dairlib/lcmt_c3_inspection.hpp"
 
 #include "drake/geometry/meshcat.h"
+#include "drake/geometry/proximity/triangle_surface_mesh.h"
 #include "drake/lcm/drake_lcm.h"
 #include "drake/lcm/lcm_messages.h"
 #include "drake/systems/framework/leaf_system.h"
@@ -67,12 +68,31 @@ class C3Inspector {
     // Visual models (resolved paths) of the objects, in state order.
     std::vector<std::string> object_model_files;
     double object_alpha = 0.3;
+    // Every layer draws each object as the translucent edges of its shape's
+    // bounding box (a box's outline; mesh models with their own material
+    // ignore object_alpha and draw opaque) instead of a fill.
+    bool object_outline = true;
+    double outline_alpha = 0.8;
+    double outline_radius = 0.0006;  // m: the edges are thin cylinders
     // Joint-space actors: world points of the actor at its coordinates (the
     // first n_actor entries of x), e.g. finger links, and segments between
     // them. Cartesian actors (empty actor_points): one point per XYZ block.
     std::function<std::vector<Eigen::Vector3d>(const Eigen::VectorXd&)>
         actor_points;
     std::vector<std::pair<int, int>> actor_segments;
+    // Optional: the actor drawn as translucent meshes in the layer's color
+    // (e.g. a hand's links) instead of points and segments. Each mesh is in
+    // its body's frame (X_BG: the geometry in the body); actor_body_poses
+    // gives every body's world pose (4x4) at the actor's coordinates.
+    struct ActorMesh {
+      std::shared_ptr<const drake::geometry::TriangleSurfaceMesh<double>> mesh;
+      int body = 0;
+      Eigen::Matrix4d X_BG = Eigen::Matrix4d::Identity();
+    };
+    std::vector<ActorMesh> actor_meshes;
+    std::function<std::vector<Eigen::Matrix4d>(const Eigen::VectorXd&)>
+        actor_body_poses;
+    double actor_mesh_alpha = 0.25;
     double actor_radius = 0.005;
     double line_radius = 0.0012;
     double force_scale = 0.02;  // arrow length per newton (m/N)
@@ -147,6 +167,9 @@ class C3Inspector {
   struct ObjectShape {
     std::unique_ptr<drake::geometry::Shape> shape;
     Eigen::Matrix4d X_OG;
+    // The bounding box's 12 edges in the geometry frame (empty: no box
+    // outline for this shape, e.g. a sphere; it is filled instead).
+    Eigen::Matrix3Xd outline_start, outline_end;
   };
   std::vector<std::vector<ObjectShape>> object_shapes_;
 

@@ -23,7 +23,7 @@ CUBE_FILLET_RADIUS = 0.005
 # kJack*/kRod* in wuji_utils.h): jack capsule radius and arm half length
 # (center to capsule-end sphere center; arms along body x, y, z); rod half
 # extents (long axis body x) and fillet radius.
-JACK_RADIUS, JACK_HALF_LENGTH = 0.009775, 0.0244375
+JACK_RADIUS, JACK_HALF_LENGTH = 0.0071428571428571, 0.0178571428571429
 ROD_HALF, ROD_FILLET_RADIUS = np.array([0.105, 0.01, 0.01]), 0.003
 
 

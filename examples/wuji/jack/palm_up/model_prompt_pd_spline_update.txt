@@ -12,7 +12,7 @@ The hand is palm up: the palm faces world +z and the fingers point toward world 
 
 CURRENT INPUT
 Configured object count: {num_objects}
-Object geometry: a jack, three orthogonal capsules (radius 0.009775 m) crossing at its model origin along its body x, y and z axes; each arm reaches 0.0342125 m from the center (capsule-end sphere centers at 0.0244375 m). It rests stably on three capsule ends, with world up along a body (+-1, +-1, +-1)/sqrt(3) direction: eight stable attitudes, each with any heading.
+Object geometry: a jack, three orthogonal capsules (radius 0.0071429 m) crossing at its model origin along its body x, y and z axes; each arm reaches 0.025 m from the center (capsule-end sphere centers at 0.0178571 m). It rests stably on three capsule ends, with world up along a body (+-1, +-1, +-1)/sqrt(3) direction: eight stable attitudes, each with any heading.
 Observed object poses: {object current poses}
 Final object poses: {object final poses}
 Hand joint model and limits (no joint measurements): {wuji joint model and limits}

@@ -2,7 +2,7 @@
 # --task selects this folder's parameters, prompts, object, start, scene and the random final goal (C3/PD controller --goal_seed=<n> repeats one).
 group "simulations" {
     cmd "wuji_sim" {
-        exec = "bazel-bin/examples/wuji/wuji_sim --glove_covers --task=jack/palm_down --hand=right --yaw_mpc --object=cube --publish_rate=1000 --cube_drop_height=0.002 --cube_yaw_degrees=0 --realtime_rate=1";
+        exec = "bazel-bin/examples/wuji/wuji_sim --glove_covers --task=jack/palm_down --wait_for_command --hand=right --yaw_mpc --object=cube --publish_rate=1000 --cube_drop_height=0 --cube_yaw_degrees=0 --realtime_rate=1";
         host = "localhost";
     }
 }

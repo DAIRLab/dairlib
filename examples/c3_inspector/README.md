@@ -8,12 +8,36 @@ tasks, with no LLM, and draw every solution of every solve.
 | pmd | task | controller |
 | --- | --- | --- |
 | `trifinger_jack_tip.pmd` | TriFinger topples the jack over arm 1 | `trifinger_LLM_c3_controller --manual --topple_arm=1` |
-| `wuji_cube_yaw30.pmd` | Wuji turns the cube 30° in hand (`cube/palm_up`) | `wuji_LLM_c3_controller --task=cube/palm_up` |
+| `wuji_cube_yaw30.pmd` | Wuji turns the cube 45° in hand (`cube/palm_up`) | `wuji_LLM_c3_controller --task=cube/palm_up` |
 | `push_t.pmd` | Franka pushes the T 5 cm in +x | `franka_LLM_c3_controller --demo_name=push_t` |
 
 Each pmd has the scripts `start_test_rollout` (`--do_final_rollout=true`),
 `start_test_no_rollout` (`--do_final_rollout=false`) and `end_test`. Start the
-`visualizer` once and leave it running. `drivers/` stand in for the LLM (no API
+`visualizer` once and leave it running. `wuji_cube_yaw30.pmd` can also choose where the cube starts:
+with only the `visualizer` running, move its `cube x (mm)`, `cube y (mm)` and
+`cube roll/pitch/yaw (deg)` sliders (`wuji_visualizer --cube_pose_edit`). The
+visualizer draws the cube at that x, y and orientation (the start orientation
+turned about the world axes) with its height locked to where it touches the
+palm plus 0.5 mm (`CubePlacer`, `wuji_cube_placement.h`), and 0.2 s after the
+sliders stop it moves the fingers to the posture nearest the start posture
+that clears the cube (IK on a worker thread). A pose not over the palm is not
+drawn (the visualizer prints it). The Meshcat button `save cube pose as default` writes the sliders to the
+task's `parameters/cube_pose_default.yaml` (`--cube_pose_default_file`); the
+visualizer starts with the sliders there (so the next sim starts there too),
+and `reset cube pose to default` puts the sliders back on it. Delete the file
+to go back to the task's start. Then run `start_test_no_rollout` (or any
+script that starts `wuji_sim`): `wuji_sim --start_pose_from_visualizer` takes
+that cube pose and finger posture as its start (the visualizer offers it at
+10 Hz while the sliders are off the task's start; the sim waits up to 0.5 s
+for it and otherwise starts as usual) and tells the controllers, which start
+from it. The sliders also work while the sim runs: each change moves the
+sim's cube at once (simulated time holds while you drag; the fingers move
+clear 0.2 s after the sliders stop), and the next sim starts there too.
+`start_test_rollout` blows the sim up on this task with or without a moved
+cube (the known rollout divergence); `start_test_no_rollout` works. The driver turns the
+cube's pose 45° about the world z axis from wherever it is when the driver starts (after it settles, so the goal follows the sliders), and its first
+sample is the measured posture (`--first_sample=measured`).
+`drivers/` stand in for the LLM (no API
 calls): each sends one fixed goal and its sample, and sends a new sample whenever
 a C3 stage ends, so C3 keeps working on the same goal.
 
@@ -33,17 +57,21 @@ The mode-fixed QP uses the same OSQP settings as C3's QPs.
 
 With `--c3_inspection_channel=C3_INSPECTION` on both the controller and the
 visualizer, the Meshcat Scene tree has `/c3_inspector`. Each layer shows:
-- the object at every knot, as a translucent copy;
-- the actor at every knot: fingertip or end-effector spheres, and the Wuji hand
-  as a skeleton;
+- the object at every knot, as a translucent outline (its bounding box's edges, as thin cylinders);
+- the actor at every knot: fingertip or end-effector spheres; the Wuji hand
+  as its links, translucent in the layer's color (decimated visual meshes,
+  `<mesh>_inspector.obj` from `examples/wuji/helpers/make_inspector_meshes.py`);
 - the paths through the knots;
 - in the C3 solution, LCS rollout and mode-fixed QP layers: at every resolved
   contact point of every knot, a marker, plus an arrow in the layer's color for
-  the contact force from that layer's λ, starting at the point.
+  the contact force from that layer's λ on the object, ending at the point (so
+  it pushes in from outside the object). Contacts sit between the hand and
+  the object: with the Wuji visualizer, fade the hand with the `wuji α` slider
+  to see them (its default force scale is 0.4 m/N).
 
 | layer | color | contents |
 | --- | --- | --- |
-| C3 solution | blue | C3's solution before the rollout replaces it |
+| C3 solution | blue | C3's solution before the rollout replaces it; off by default |
 | LCS rollout | orange | C3's inputs rolled out through the LCS |
 | mode-fixed QP | green | the plan C3 returns with the rollout |
 | selected step | magenta | the solution the step slider selects (off by default) |

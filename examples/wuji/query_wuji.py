@@ -184,7 +184,10 @@ def resting_tilt(kind, rotation):
 
 
 def validate_task_subgoal(parsed, state):
-    """A task folder's stable milestone (task_params.yaml): the object resting
+    """A task folder's stable milestone (task_params.yaml). In-hand tasks
+    (in_hand): any attitude, the center within subgoal_max_step of the measured
+    one and the object subgoal_table_clearance above the table. Otherwise the
+    object resting
     as measured, on the same support. Its attitude within
     subgoal_tilt_tolerance_degrees of a stable resting attitude (resting_tilt),
     and its center height within subgoal_height_tolerance of the support level
@@ -201,12 +204,24 @@ def validate_task_subgoal(parsed, state):
     if abs(np.linalg.norm(q)-1) > .02:
         raise ValueError(f"The {kind} subgoal quaternion must be normalized")
     q = q / np.linalg.norm(q)
+    current = np.asarray(state[24:27], dtype=float)
+    if params.get("in_hand"):
+        # In-hand (palm down, held): any attitude; a bounded step, clear of the table.
+        step = np.linalg.norm(xyz - current)
+        if step > params["subgoal_max_step"] + 1e-9:
+            raise ValueError(f"The held {kind}'s subgoal center must be within {params['subgoal_max_step']:g} m "
+                             f"of its measured center; it is {step:.4f} m away")
+        lowest = xyz[2] - support_depth(kind, quaternion_matrix(q))
+        if lowest < params["subgoal_table_clearance"] - 1e-9:
+            raise ValueError(f"The held {kind}'s subgoal must stay at least {params['subgoal_table_clearance']:g} m "
+                             f"above the table; its lowest point is at {lowest:.4f} m")
+        parsed["objects_quat"][0] = q.tolist()
+        return
     tolerance = np.deg2rad(params["subgoal_tilt_tolerance_degrees"])
     tilt = resting_tilt(kind, quaternion_matrix(q))
     if tilt > tolerance + 1e-6:
         raise ValueError(f"The {kind} subgoal is tilted {np.degrees(tilt):.1f} deg from a stable resting "
                          f"attitude; at most {params['subgoal_tilt_tolerance_degrees']:g} deg is allowed")
-    current = np.asarray(state[24:27], dtype=float)
     measured = np.asarray(state[20:24], dtype=float)
     support = current[2] - support_depth(kind, quaternion_matrix(measured))
     height = support + support_depth(kind, quaternion_matrix(q))

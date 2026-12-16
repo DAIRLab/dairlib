@@ -1,5 +1,7 @@
 #include <chrono>
 #include <filesystem>
+#include <future>
+#include <optional>
 #include <csignal>
 #include <cstdio>
 #include <set>
@@ -10,6 +12,7 @@
 #include "dairlib/lcmt_c3_state.hpp"
 #include "examples/sampling_c3/parameter_headers/visualizer_params.h"
 #include "examples/wuji/fingertips/wuji_fingertip_model.h"
+#include "examples/wuji/wuji_cube_placement.h"
 #include "examples/wuji/wuji_task.h"
 #include "examples/wuji/wuji_utils.h"
 #include "examples/wuji/wuji_reduced_model.h"
@@ -17,6 +20,7 @@
 #include "systems/robot_lcm_systems.h"
 
 #include "drake/geometry/meshcat_visualizer.h"
+#include "drake/math/roll_pitch_yaw.h"
 #include "drake/geometry/proximity_properties.h"
 #include "drake/lcm/drake_lcm.h"
 #include "drake/lcm/lcm_messages.h"
@@ -352,6 +356,10 @@ DEFINE_string(object_start, "",
               "Override the object's start pose: 7 comma-separated values, "
               "quaternion WXYZ then world XYZ (before --cube_start_dy, "
               "--cube_yaw_degrees and --cube_drop_height)");
+DEFINE_bool(wait_for_command, false,
+            "Hold simulated time at 0, publishing the initial state, until the "
+            "first hand command arrives (in-hand starts: the object must not "
+            "fall before the OSC holds it)");
 DEFINE_double(cube_drop_height, .01,
               "The cube starts this far (m) above settings.initial_cube and "
               "falls onto the palm");
@@ -370,6 +378,15 @@ DEFINE_double(edit_budget, 2., "Paused cube yaw edits: IK time limit (s)");
 DEFINE_double(edit_max_lift, .005,
               "Paused cube yaw edits: the most the turned cube is lifted to "
               "rest on the palm and first links as before (m)");
+DEFINE_bool(start_pose_from_visualizer, false,
+            "Start from the cube pose set on wuji_visualizer --cube_pose_edit's "
+            "sliders (kSimStartPoseChannel, waited for up to 0.5 s; none heard "
+            "or the sliders at their start: the usual start)");
+DEFINE_double(edit_drop, .0005,
+              "Cube pose edits (WUJI_SIM_EDIT_REQUEST cube_x..cube_yaw, e.g. "
+              "the visualizer's --cube_pose_edit sliders): the cube is placed "
+              "this far (m) above where it first touches the palm, then "
+              "settles");
 
 namespace dairlib::wuji {
 namespace {
@@ -835,6 +852,63 @@ int DoMain(int argc, char** argv) {
   VectorXd cube_start = settings.initial_cube;
   cube_start[6] += FLAGS_cube_drop_height;
   plant.SetPositions(&pc, cube, cube_start);
+  // The cube's height lock for pose edits and the visualizer's start pose
+  // (the same as wuji_visualizer's preview).
+  const CubePlacer placer(settings, FLAGS_coarse_object);
+  std::unique_ptr<JointRepositionPlanner> clearance_planner;
+  // --start_pose_from_visualizer: the visualizer's slider pose, with the
+  // fingers it computed (or, if it has not finished, computed here). The
+  // start counts as an edit, so the controllers restart from it.
+  int start_edits = 0;
+  if (FLAGS_start_pose_from_visualizer) {
+    drake::lcm::Subscriber<lcmt_c3_state> start_pose(&bus, kSimStartPoseChannel);
+    const auto waited = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - waited < std::chrono::milliseconds(500) &&
+           start_pose.count() == 0)
+      bus.HandleSubscriptions(10);
+    const auto& message = start_pose.message();
+    if (start_pose.count() == 0 || message.state.size() < 5) {
+      std::printf("[wuji_sim] no start pose from the visualizer: the usual start\n");
+    } else {
+      const auto& v = message.state;
+      std::optional<VectorXd> pose;
+      VectorXd q;
+      if (v.size() == 32) {
+        pose = Eigen::Map<const Eigen::VectorXf>(v.data() + 5, 7).cast<double>();
+        q = Eigen::Map<const Eigen::VectorXf>(v.data() + 12, 20).cast<double>();
+      } else {
+        pose = placer.Place(v[0], v[1], v[2], v[3], v[4], FLAGS_edit_drop);
+        if (pose) {
+          clearance_planner = std::make_unique<JointRepositionPlanner>(settings);
+          q = clearance_planner
+                  ->ClearOfCube(settings.initial_q, settings.initial_cube, *pose,
+                                FLAGS_edit_clearance, FLAGS_edit_budget)
+                  .q;
+        }
+      }
+      if (!pose || !pose->allFinite() || !q.allFinite()) {
+        std::printf("[wuji_sim] the visualizer's start pose (%.1f, %.1f) mm is not over the "
+                    "palm: the usual start\n", 1e3 * v[0], 1e3 * v[1]);
+      } else {
+        pose->head<4>().normalize();
+        plant.SetPositions(&pc, hand, q);
+        plant.SetPositions(&pc, cube, *pose);
+        start_edits = 1;
+        std::printf("[wuji_sim] start pose from the visualizer: xyz (%.1f, %.1f, %.1f) mm, rpy "
+                    "(%.0f, %.0f, %.0f) deg, fingers %s\n",
+                    1e3 * (*pose)[4], 1e3 * (*pose)[5], 1e3 * (*pose)[6], v[2], v[3], v[4],
+                    v.size() == 32 ? "from the visualizer" : "computed here");
+        // The edit notice before the first state: the OSC restarts from the
+        // measured posture, not settings.initial_q.
+        lcmt_c3_state status{};
+        status.num_states = 3;
+        status.state = {1.f, 0.f, 0.f};
+        status.state_names = {"edit_count", "paused", "cube_yaw_degrees"};
+        drake::lcm::Publish(&bus, kSimEditChannel, status);
+      }
+    }
+    std::fflush(stdout);
+  }
   // After a pause (e.g. figure mode's freeze, SIGSTOP), re-baseline realtime
   // pacing instead of fast-forwarding to catch up with the wall clock.
   auto last_step = std::chrono::steady_clock::now();
@@ -846,6 +920,18 @@ int DoMain(int argc, char** argv) {
     return drake::systems::EventStatus::Succeeded();
   });
   simulator.Initialize();
+  if (FLAGS_wait_for_command) {
+    drake::lcm::Subscriber<lcmt_robot_input> first_command(
+        &bus, settings.channels.wuji_input_channel);
+    std::printf("Waiting for the first command on %s\n",
+                settings.channels.wuji_input_channel.c_str());
+    std::fflush(stdout);
+    while (first_command.count() == 0) {
+      diagram->ForcedPublish(simulator.get_context());
+      bus.HandleSubscriptions(10);
+    }
+    simulator.ResetStatistics();
+  }
   // The run advances in publish periods so it can pause between them:
   // SIGUSR1 pauses (figure mode's freeze, freeze_experiment.py "pause:"),
   // SIGUSR2 resumes. While paused, LCM is still served: the visualizer may
@@ -859,8 +945,7 @@ int DoMain(int argc, char** argv) {
                    : FLAGS_duration;
   };
   drake::lcm::Subscriber<lcmt_c3_state> edit_requests(&bus, kSimEditRequestChannel);
-  std::unique_ptr<JointRepositionPlanner> clearance_planner;
-  int edit_count = 0;
+  int edit_count = start_edits;
   double edit_time = 0, last_status = -1;
   const auto publish_status = [&](bool paused, double yaw_degrees) {
     lcmt_c3_state status{};
@@ -911,6 +996,120 @@ int DoMain(int argc, char** argv) {
     }
     return std::pair(force, depth);
   };
+  // Cube pose edits (kSimEditRequestChannel, state_names cube_x, cube_y,
+  // cube_roll_degrees, cube_pitch_degrees, cube_yaw_degrees): served any time,
+  // running or paused. The cube goes to world x, y and the start orientation
+  // turned by roll, pitch, yaw (world axes, about its center); its height is
+  // locked to where it touches the palm (the wrist and its pads) plus
+  // --edit_drop, so it settles in the palm. The fingers go to the IK posture
+  // nearest the start posture that clears it (as if the cube had been moved
+  // there from its start); velocities are zeroed. While requests keep
+  // coming (a slider dragged) simulated time holds and only the cube moves,
+  // at once; the fingers move once their IK for the latest pose is done
+  // (edit_session).
+  const auto is_pose_request = [](const lcmt_c3_state& request) {
+    return request.state.size() == 5 && request.state_names.size() == 5 &&
+           request.state_names[0] == "cube_x";
+  };
+  // Moves the cube to the request's pose at once and publishes it (the
+  // visualizer draws it while a slider is dragged); false if not over the palm.
+  const auto place_cube = [&](const lcmt_c3_state& request) {
+    for (const float v : request.state)
+      if (!std::isfinite(v)) return false;
+    auto& context = plant.GetMyMutableContextFromRoot(&simulator.get_mutable_context());
+    const double x = request.state[0], y = request.state[1];
+    const auto placed = placer.Place(x, y, request.state[2], request.state[3],
+                                     request.state[4], FLAGS_edit_drop);
+    if (!placed) {
+      std::printf("[wuji_sim] cube pose edit (%.1f, %.1f) mm: REJECTED, not over the palm\n",
+                  1e3 * x, 1e3 * y);
+      std::fflush(stdout);
+      return false;
+    }
+    const VectorXd& target = *placed;
+    plant.SetPositions(&context, cube, target);
+    plant.SetVelocities(&context, cube, VectorXd::Zero(plant.num_velocities(cube)));
+    publish_state();
+    return true;
+  };
+  // An edit session, from its first request: simulated time holds while the
+  // cube is being placed. Each pose request moves the cube at once. 0.2 s
+  // after the latest one, the fingers' IK (the posture nearest the start
+  // posture that clears the cube) starts on a worker thread, so requests keep
+  // moving the cube while it runs; its result is used only if the cube has not
+  // moved since. Then the controllers are told (edit notice) and time resumes.
+  // True if the cube moved.
+  const auto edit_session = [&](bool paused) {
+    using Clock = std::chrono::steady_clock;
+    int64_t seen = edit_requests.count();
+    bool moved = place_cube(edit_requests.message());
+    lcmt_c3_state last = edit_requests.message();
+    auto changed = Clock::now();
+    std::future<JointRepositionPlanner::Clearance> job;
+    VectorXd job_cube;
+    auto& context = plant.GetMyMutableContextFromRoot(&simulator.get_mutable_context());
+    std::optional<JointRepositionPlanner::Clearance> clear;
+    double ik_ms = 0;
+    Clock::time_point job_started;
+    while (true) {
+      bus.HandleSubscriptions(5);
+      if (edit_requests.count() != seen) {
+        seen = edit_requests.count();
+        if (is_pose_request(edit_requests.message()) && place_cube(edit_requests.message())) {
+          last = edit_requests.message();
+          moved = true;
+        }
+        changed = Clock::now();
+      }
+      const VectorXd cube_now = plant.GetPositions(context, cube);
+      if (job.valid() &&
+          job.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        auto result = job.get();
+        if (job_cube == cube_now) {
+          clear = std::move(result);
+          ik_ms = 1e3 * std::chrono::duration<double>(Clock::now() - job_started).count();
+          break;
+        }
+      }
+      if (!moved && Clock::now() - changed > std::chrono::milliseconds(200)) break;
+      if (moved && !job.valid() && Clock::now() - changed > std::chrono::milliseconds(200)) {
+        if (!clearance_planner)
+          clearance_planner = std::make_unique<JointRepositionPlanner>(settings);
+        job_cube = cube_now;
+        job_started = Clock::now();
+        job = std::async(std::launch::async, [&planner = *clearance_planner, &settings,
+                                              target = cube_now] {
+          return planner.ClearOfCube(settings.initial_q, settings.initial_cube, target,
+                                     FLAGS_edit_clearance, FLAGS_edit_budget);
+        });
+      }
+    }
+    if (!moved) {
+      simulator.ResetStatistics();
+      return false;
+    }
+    const double t = simulator.get_context().get_time();
+    const VectorXd target = plant.GetPositions(context, cube);
+    plant.SetPositions(&context, hand, clear->q);
+    plant.SetVelocities(&context, hand, VectorXd::Zero(plant.num_velocities(hand)));
+    std::printf("[wuji_sim] cube pose edit: xyz (%.1f, %.1f, %.1f) mm, rpy (%.0f, %.0f, %.0f) "
+                "deg: fingers %s (largest joint move from the start posture %.2f rad, "
+                "closest finger-cube distance %.1f mm, IK %.0f ms)\n",
+                1e3 * target[4], 1e3 * target[5], 1e3 * target[6], last.state[2],
+                last.state[3], last.state[4], clear->success ? "clear" : "NOT fully clear",
+                (clear->q - settings.initial_q).cwiseAbs().maxCoeff(),
+                1e3 * clear->cube_distance, ik_ms);
+    std::fflush(stdout);
+    ++edit_count;
+    edit_time = t;
+    // The edit notice first: a controller reading the new state then
+    // already knows it was edited.
+    publish_status(paused, last.state[4]);
+    publish_state();
+    if (!paused && actuation_system) actuation_system->Restart(clear->q, t);
+    simulator.ResetStatistics();
+    return true;
+  };
   const auto pause = [&] {
     auto& context = plant.GetMyMutableContextFromRoot(&simulator.get_mutable_context());
     const double t = simulator.get_context().get_time();
@@ -931,6 +1130,11 @@ int DoMain(int argc, char** argv) {
       if (edit_requests.count() == seen) continue;
       seen = edit_requests.count();
       const auto& request = edit_requests.message();
+      if (is_pose_request(request)) {
+        edited = edit_session(true) || edited;
+        seen = edit_requests.count();
+        continue;
+      }
       if (request.state.empty() || !std::isfinite(request.state[0])) continue;
       const double degrees = request.state[0];
       if (degrees == yaw) continue;
@@ -1043,10 +1247,19 @@ int DoMain(int argc, char** argv) {
     std::printf("\n");
     std::fflush(stdout);
   };
+  int64_t running_seen = edit_requests.count();
   while (simulator.get_context().get_time() < end_time() - 1e-12) {
     // The sim keeps running while an LLM query is in progress (the
     // controller holds the hand still); only figure mode's freeze pauses it.
-    if (g_paused) pause();
+    if (g_paused) {
+      pause();
+      running_seen = edit_requests.count();
+    }
+    if (edit_requests.count() != running_seen) {
+      running_seen = edit_requests.count();
+      if (is_pose_request(edit_requests.message())) edit_session(false);
+      running_seen = edit_requests.count();
+    }
     const double next = std::min(simulator.get_context().get_time() + period, end_time());
     simulator.AdvanceTo(next);
     if (FLAGS_contact_report_period > 0 && next >= next_report - 1e-9) {

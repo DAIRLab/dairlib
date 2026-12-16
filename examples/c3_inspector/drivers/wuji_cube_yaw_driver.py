@@ -7,7 +7,8 @@ query_wuji for wuji_LLM_c3_controller --task=<task>.
 As examples/wuji/test/palm_down_c3/trial.py does: once the cube has settled
 (--settle seconds after the first state), the subgoal is the measured cube
 pose turned --yaw_deg about world z, in place, and the first joint sample is
-the task's start posture. Whenever a C3 stage ends (unproductive, goal, solve
+the task's start posture (--first_sample=start) or the measured posture then
+(--first_sample=measured: after a cube pose edit moved the fingers clear). Whenever a C3 stage ends (unproductive, goal, solve
 failure), a "stay" sample (the measured posture, nudged 3e-4 rad so it counts
 as new) is published, so the controller repositions trivially and C3 resumes
 on the same subgoal: C3 works in receding horizon on the one yaw goal.
@@ -49,6 +50,7 @@ def main():
     parser.add_argument("--task", default="cube/palm_up")
     parser.add_argument("--yaw_deg", type=float, default=30.0)
     parser.add_argument("--settle", type=float, default=3.0)
+    parser.add_argument("--first_sample", choices=("start", "measured"), default="start")
     parser.add_argument("--lcm_url", default="udpm://239.255.76.67:7667?ttl=0")
     args = parser.parse_args()
     parameters.use_task(args.task)
@@ -66,6 +68,10 @@ def main():
     while time.monotonic() < settle_until:
         bus.handle_timeout(50)
     pose = np.asarray(last["cube"].position, float)
+    if args.first_sample == "measured":
+        while "hand" not in last:
+            bus.handle_timeout(50)
+        sample = np.asarray(last["hand"].position[:20], float)
     q = pose[:4] / np.linalg.norm(pose[:4])
     half = np.radians(args.yaw_deg) / 2
     goal = np.r_[qmul([np.cos(half), 0, 0, np.sin(half)], q), pose[4:7]]

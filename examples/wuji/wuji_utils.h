@@ -139,6 +139,22 @@ struct OscParams {
   VectorXd JointSpaceKp, JointSpaceKd, W_posture, W_reposition;
   VectorXd joint_pd_kp, joint_pd_kd;
   double joint_pd_damping_limit, joint_pd_reference_speed;
+  // Optional (in-hand tasks): while no C3 plan is tracked (start, hold,
+  // reposition), servo the reference with this implicit joint stiffness
+  // (N m/rad, ImplicitJointServo) so a posture can squeeze a held object.
+  std::optional<VectorXd> hold_joint_stiffness;
+  // Optional, with hold_joint_stiffness: that servo's damping ratio on each
+  // joint's own inertia (default 1). A finger carrying the object moves much
+  // more inertia than its own, so critical damping of the bare joint rings.
+  std::optional<double> hold_damping_ratio;
+  // Optional, with hold_joint_stiffness: while holding, each fingertip
+  // (distal link) within hold_grasp_distance (m) of the object pushes into it
+  // along its surface normal (feedforward J^T f): about hold_grasp_force (N;
+  // 0 allowed; scaled per finger so the squeezes cancel), plus, for the
+  // fingertips under the object (normal more than 0.5 down), an equal share of
+  // its weight carried by normal force. The force, not a deflection of the
+  // soft simulated contact, holds the object.
+  std::optional<double> hold_grasp_force, hold_grasp_distance;
   double joint_acceleration, joint_velocity, joint_limit_horizon,
       reposition_joint_speed, flatten_tolerance, settled_joint_velocity,
       non_tip_clearance, max_plan_age, contact_torque_compensation;
@@ -170,6 +186,10 @@ struct OscParams {
     WUJI_VISIT(joint_pd_kd);
     WUJI_VISIT(joint_pd_damping_limit);
     WUJI_VISIT(joint_pd_reference_speed);
+    WUJI_VISIT(hold_joint_stiffness);
+    WUJI_VISIT(hold_damping_ratio);
+    WUJI_VISIT(hold_grasp_force);
+    WUJI_VISIT(hold_grasp_distance);
     WUJI_VISIT(joint_acceleration);
     WUJI_VISIT(joint_velocity);
     WUJI_VISIT(joint_limit_horizon);
@@ -274,7 +294,7 @@ struct Settings {
 };
 // Jack (urdf/jack/make_jack.py): capsule radius and the distance from the
 // center to each capsule end's sphere center (body x, y and z arms).
-inline constexpr double kJackRadius = .009775, kJackHalfLength = .0244375;
+inline constexpr double kJackRadius = .0071428571428571, kJackHalfLength = .0178571428571429;
 // Rod (urdf/rod/make_rod.py): half extents (long axis = body x), fillet
 // radius, and the palm-up LCS section length (ObjectContactSpheres).
 inline const Vector3d kRodHalf(.105, .01, .01);
@@ -409,7 +429,11 @@ ObjectShape LoadObjectShape(const Settings& settings);
 // Figure mode's state edits. The visualizer (--figure_mode) asks the paused
 // sim to turn the cube on kSimEditRequestChannel (lcmt_c3_state, state =
 // [yaw degrees about the world z axis, from the cube's pose when paused]);
-// the sim moves the fingers clear of it. The sim reports on kSimEditChannel
+// the sim moves the fingers clear of it. A pose request (any time, running or
+// paused; the visualizer's --cube_pose_edit) has state_names cube_x, cube_y,
+// cube_roll_degrees, cube_pitch_degrees, cube_yaw_degrees: world x, y (m) and
+// the start orientation turned about the world axes; the sim locks the height
+// to rest on the palm. The sim reports on kSimEditChannel
 // (utime = sim time of the latest edit; state = [edit count, paused, yaw
 // degrees]) after each edit and at 20 Hz while running. The OSC and C3
 // controllers restart from the measured state when the count changes.
@@ -544,6 +568,8 @@ class WujiControl {
                     double reference_time = -1,
                     const MatrixXd& accelerations = MatrixXd{});
   void SetMeasuredTorques(const VectorXd& torque, double time);
+  // osc hold_grasp_force: the fingertips' feedforward hold torque at (q, cube).
+  VectorXd GraspHoldTorque(const VectorXd& q, const VectorXd& cube);
   // The sim's state was edited (figure mode): drop the reference and hold the
   // measured posture until the next one.
   void Restart() {

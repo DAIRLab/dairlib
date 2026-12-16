@@ -10,6 +10,7 @@
 
 #include <gflags/gflags.h>
 
+#include "drake/geometry/proximity/obj_to_surface_mesh.h"
 #include "drake/geometry/scene_graph.h"
 #include "drake/geometry/shape_specification.h"
 #include "drake/math/rigid_transform.h"
@@ -146,6 +147,51 @@ C3Inspector::C3Inspector(std::shared_ptr<drake::geometry::Meshcat> meshcat,
         ObjectShape shape;
         shape.shape = inspector.GetShape(id).Clone();
         shape.X_OG = (X_OB * inspector.GetPoseInFrame(id)).GetAsMatrix4();
+        // Its bounding box in the geometry frame, for the outline.
+        std::optional<std::pair<Vector3d, Vector3d>> bounds;
+        const auto& g = inspector.GetShape(id);
+        if (const auto* box = dynamic_cast<const drake::geometry::Box*>(&g)) {
+          bounds = std::pair(-box->size() / 2, box->size() / 2);
+        } else {
+          const drake::geometry::MeshSource* source = nullptr;
+          Vector3d scale = Vector3d::Ones();
+          if (const auto* mesh = dynamic_cast<const drake::geometry::Mesh*>(&g)) {
+            source = &mesh->source();
+            scale = mesh->scale3();
+          } else if (const auto* convex = dynamic_cast<const drake::geometry::Convex*>(&g)) {
+            source = &convex->source();
+            scale = convex->scale3();
+          }
+          if (source && source->is_path() && source->extension() == ".obj") {
+            const auto surface =
+                drake::geometry::ReadObjToTriangleSurfaceMesh(source->path().string());
+            Vector3d lo = Vector3d::Constant(1e9), hi = -lo;
+            for (int v = 0; v < surface.num_vertices(); ++v) {
+              lo = lo.cwiseMin(surface.vertex(v));
+              hi = hi.cwiseMax(surface.vertex(v));
+            }
+            if (surface.num_vertices() > 0)
+              bounds = std::pair(Vector3d(lo.cwiseProduct(scale)),
+                                 Vector3d(hi.cwiseProduct(scale)));
+          }
+        }
+        if (bounds) {
+          const auto& [lo, hi] = *bounds;
+          const auto corner = [&](int c) {
+            return Vector3d(c & 1 ? hi.x() : lo.x(), c & 2 ? hi.y() : lo.y(),
+                            c & 4 ? hi.z() : lo.z());
+          };
+          shape.outline_start.resize(3, 12);
+          shape.outline_end.resize(3, 12);
+          int e = 0;
+          for (int c = 0; c < 8; ++c)
+            for (int bit : {1, 2, 4})
+              if (!(c & bit)) {
+                shape.outline_start.col(e) = corner(c);
+                shape.outline_end.col(e) = corner(c | bit);
+                ++e;
+              }
+        }
         shapes.push_back(std::move(shape));
       }
     }
@@ -454,9 +500,10 @@ void C3Inspector::Draw(const lcmt_c3_inspection& message) {
 void C3Inspector::Build() {
   built_ = true;
   // The layers' "visible" is set once, here; afterwards it is the user's.
+  // The C3 solution and the selected step start off.
   for (int i = 0; i <= kRecorded; ++i) {
     meshcat_->SetTransform(layers_[i].path, RigidTransformd());
-    meshcat_->SetProperty(layers_[i].path, "visible", i != kSelected);
+    meshcat_->SetProperty(layers_[i].path, "visible", i != kSelected && i != 0);
   }
   Hide(layers_[kRecorded].path);
 }
@@ -466,6 +513,8 @@ void C3Inspector::EnsureNodes(Layer* layer, int knots, int contacts,
   const auto& c = layer->color;
   const Rgba object_color(c.r(), c.g(), c.b(), config_.object_alpha);
   const Rgba solid(c.r(), c.g(), c.b(), 0.9);
+  const Rgba outline_color(c.r(), c.g(), c.b(), config_.outline_alpha);
+  const bool outline = config_.object_outline;
   const std::string& root = layer->path;
   const int segments = config_.actor_points ? config_.actor_segments.size() : 0;
   // Unit cone (base radius 1 at z = 0, tip at z = 1) for arrow heads.
@@ -495,9 +544,28 @@ void C3Inspector::EnsureNodes(Layer* layer, int knots, int contacts,
       make(object, [&] {
         for (size_t j = 0; j < object_shapes_[i].size(); ++j) {
           const std::string fill = object + "/" + std::to_string(j);
-          meshcat_->SetObject(fill, *object_shapes_[i][j].shape, object_color);
+          const auto& shape = object_shapes_[i][j];
+          if (outline && shape.outline_start.cols() > 0) {
+            // Thin cylinders: WebGL draws lines 1 px wide whatever their width.
+            for (int e = 0; e < shape.outline_start.cols(); ++e) {
+              const Vector3d a = shape.outline_start.col(e), b = shape.outline_end.col(e);
+              const std::string edge = fill + "/edge_" + std::to_string(e);
+              meshcat_->SetObject(edge, Cylinder(1, 1), outline_color);
+              meshcat_->SetTransform(edge, Scaled((a + b) / 2, (b - a).normalized(),
+                                                  config_.outline_radius,
+                                                  config_.outline_radius, (b - a).norm()));
+            }
+          } else
+            meshcat_->SetObject(fill, *shape.shape, object_color);
           meshcat_->SetTransform(fill, object_shapes_[i][j].X_OG);
         }
+      });
+    }
+    for (size_t m = 0; m < config_.actor_meshes.size(); ++m) {
+      const std::string path = knot + "/actor_mesh/" + std::to_string(m);
+      make(path, [&] {
+        meshcat_->SetObject(path, *config_.actor_meshes[m].mesh,
+                            Rgba(c.r(), c.g(), c.b(), config_.actor_mesh_alpha));
       });
     }
     for (int p = 0; p < actor_points; ++p) {
@@ -551,6 +619,7 @@ std::vector<Vector3d> C3Inspector::ActorPoints(
     const lcmt_c3_inspection& message, const VectorXd& x) const {
   if (config_.actor_points) return config_.actor_points(x.head(message.n_actor));
   std::vector<Vector3d> points;
+  if (!config_.actor_meshes.empty()) return points;  // Drawn as meshes.
   for (int e = 0; 3 * e + 2 < message.n_actor; ++e)
     points.push_back(x.segment<3>(3 * e));
   return points;
@@ -579,6 +648,8 @@ void C3Inspector::SetSegment(const std::string& path, const Vector3d& a,
 void C3Inspector::SetArrow(const std::string& path, const Vector3d& p,
                            const Vector3d& f) {
   // The contact point is always marked; the arrow only for a nonzero force.
+  // The force acts on the object at p, so it points into the object: the
+  // arrow ends at p (its tail outside, where it can be seen).
   if (p.allFinite())
     Show(path + "/point", At(p));
   else
@@ -594,11 +665,12 @@ void C3Inspector::SetArrow(const std::string& path, const Vector3d& p,
   const double r = config_.force_radius;
   const double head = std::min(0.35 * length, 6 * r);
   const double shaft = length - head;
+  const Vector3d tail = p - v;
   if (shaft > 1e-6)
-    Show(path + "/shaft", Scaled(p + dir * shaft / 2, dir, r, r, shaft));
+    Show(path + "/shaft", Scaled(tail + dir * shaft / 2, dir, r, r, shaft));
   else
     Hide(path + "/shaft");
-  Show(path + "/head", Scaled(p + dir * shaft, dir, 2.5 * r, 2.5 * r, head));
+  Show(path + "/head", Scaled(tail + dir * shaft, dir, 2.5 * r, 2.5 * r, head));
 }
 
 void C3Inspector::DrawLayer(Layer* layer, const lcmt_c3_inspection_layer* data,
@@ -647,6 +719,19 @@ void C3Inspector::DrawLayer(Layer* layer, const lcmt_c3_inspection_layer* data,
         Show(object, RigidTransformd(q.normalized(), p).GetAsMatrix4());
       else
         Hide(object);
+    }
+    if (!config_.actor_meshes.empty()) {
+      std::vector<Matrix4d> bodies;
+      if (k < knots && on(k) && config_.actor_body_poses)
+        bodies = config_.actor_body_poses(state(k).head(message.n_actor));
+      for (size_t m = 0; m < config_.actor_meshes.size(); ++m) {
+        const auto& mesh = config_.actor_meshes[m];
+        const std::string path = knot + "/actor_mesh/" + std::to_string(m);
+        if (mesh.body < static_cast<int>(bodies.size()) && bodies[mesh.body].allFinite())
+          Show(path, bodies[mesh.body] * mesh.X_BG);
+        else if (created_.count(path))
+          Hide(path);
+      }
     }
     for (int a = 0; a < layer->actor_points; ++a) {
       const std::string path = knot + "/actor/" + std::to_string(a);

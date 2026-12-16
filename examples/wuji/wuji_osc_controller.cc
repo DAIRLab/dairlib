@@ -151,6 +151,80 @@ void WujiControl::SetMode(bool c3) {
     have_sample_ = false;
   }
 }
+VectorXd WujiControl::GraspHoldTorque(const VectorXd& q, const VectorXd& cube) {
+  VectorXd torque = VectorXd::Zero(20);
+  const auto& gains = settings_.osc;
+  if (!gains.hold_grasp_force || *gains.hold_grasp_force < 0) return torque;
+  const double reach = gains.hold_grasp_distance.value_or(.002);
+  model.SetState(q);
+  model.SetCube(cube);
+  const auto& plant = *model.plant;
+  const auto& query = model.scene_graph->get_query_output_port()
+                          .Eval<drake::geometry::QueryObject<double>>(
+                              model.scene_graph->GetMyContextFromRoot(*model.context));
+  const auto& object = plant.GetBodyByName("cube", model.cube_index);
+  const auto object_ids = plant.GetCollisionGeometriesForBody(object);
+  static const char* const kFingers[5] = {"thumb", "index_finger", "middle_finger",
+                                          "ring_finger", "pinky"};
+  struct Touch {
+    const drake::multibody::RigidBody<double>* body;
+    Vector3d p_W, n_W;  // contact point on the finger, object outward normal
+  };
+  std::vector<Touch> touches;
+  for (const char* finger : kFingers) {
+    const auto& body = plant.GetBodyByName(
+        settings_.hand.substr(0, 1) + "_" + finger + "_distal", model.hand_index);
+    std::optional<drake::geometry::SignedDistancePair<double>> best;
+    drake::geometry::GeometryId best_id;
+    for (const auto id : plant.GetCollisionGeometriesForBody(body))
+      for (const auto other : object_ids) {
+        const auto pair = query.ComputeSignedDistancePairClosestPoints(id, other);
+        if (!best || pair.distance < best->distance) {
+          best = pair;
+          best_id = id;
+        }
+      }
+    if (!best || best->distance > reach) continue;
+    // A = the finger geometry, B = the object: nhat_BA_W points out of the
+    // object toward the finger.
+    touches.push_back({&body, query.GetPoseInWorld(best_id) * best->p_ACa, best->nhat_BA_W});
+  }
+  if (touches.empty()) return torque;
+  // Squeeze weights w (one per touch, about 1) whose normal forces cancel,
+  // sum_i w_i n_i ~ 0 (e.g. a thumb against two fingers pushes twice as
+  // hard): (N^T N + l I) w = l 1, then at least 0.2.
+  const int k = touches.size();
+  MatrixXd normals(3, k);
+  for (int i = 0; i < k; ++i) normals.col(i) = touches[i].n_W;
+  const double regularization = .05;
+  VectorXd weights = (normals.transpose() * normals +
+                      regularization * MatrixXd::Identity(k, k))
+                         .ldlt()
+                         .solve(regularization * VectorXd::Ones(k));
+  weights *= k / std::max(weights.sum(), 1e-9);
+  weights = weights.cwiseMax(.2);
+  // The weight rests on the touches under the object (outward normal more
+  // than 0.5 down): each pushes along its inward normal, by normal force, enough
+  // to carry an equal share vertically. Side touches only squeeze.
+  int supports = 0;
+  for (const auto& touch : touches) supports += touch.n_W.z() < -.5;
+  const double share = supports ? object.default_mass() * 9.81 / supports : 0.;
+  const int v0 = plant.get_joint(plant.GetJointIndices(model.hand_index).front()).velocity_start();
+  for (int i = 0; i < k; ++i) {
+    const auto& touch = touches[i];
+    // The force the finger applies to the object: in along the normal.
+    double push = *gains.hold_grasp_force * weights[i];
+    if (touch.n_W.z() < -.5) push += share / -touch.n_W.z();
+    const Vector3d force = -push * touch.n_W;
+    const Vector3d p_B = touch.body->EvalPoseInWorld(*model.pc).inverse() * touch.p_W;
+    MatrixXd jacobian(3, plant.num_velocities());
+    plant.CalcJacobianTranslationalVelocity(
+        *model.pc, drake::multibody::JacobianWrtVariable::kV, touch.body->body_frame(), p_B,
+        plant.world_frame(), plant.world_frame(), &jacobian);
+    torque += jacobian.middleCols(v0, 20).transpose() * force;
+  }
+  return torque;
+}
 bool WujiControl::SetSample(const VectorXd& sample) {
   if (sample.size() != 20 || !sample.allFinite()) return false;
   if (sample.isZero(1e-8)) {
@@ -395,6 +469,23 @@ VectorXd WujiControl::Compute(const VectorXd& q, const VectorXd& v,
                v.cwiseAbs().maxCoeff() < gains.settled_joint_velocity;
     }
   }
+  if (!track_plan && gains.hold_joint_stiffness) {
+    // In-hand tasks: a stiff servo of the hold/reposition reference, so the
+    // posture keeps squeezing the held object (the acceleration OSC and the
+    // joint PD are too soft at the distal joints to carry it).
+    DRAKE_THROW_UNLESS(gains.hold_joint_stiffness->size() == 20);
+    last_torque_ = ImplicitJointServo(osc_plant_, plant_context_.get(), q, v,
+                                      q_ref_, *gains.hold_joint_stiffness, dt,
+                                      .8, gains.hold_damping_ratio.value_or(1.)) +
+                   GraspHoldTorque(q, cube);
+    for (int j = 0; j < 20; ++j)
+      last_torque_[j] = std::clamp(last_torque_[j], -model.effort_limits[j],
+                                   model.effort_limits[j]);
+    last_time_ = time;
+    debug_.utime = std::llround(time * 1e6);
+    debug_.fsm_state = mode_c3_ ? 1 : 0;
+    return last_torque_;
+  }
   if (!desired_velocity.size()) desired_velocity = v_ref_;
   const VectorXd velocity_cap =
       model.velocity_limits.cwiseMin(gains.joint_velocity);
@@ -472,18 +563,34 @@ VectorXd WujiControl::Compute(const VectorXd& q, const VectorXd& v,
   output.set_timestamp(time);
   osc_context_->SetTime(time);
   osc_->get_input_port_robot_output().FixValue(osc_context_.get(), output);
+  // Knots [window_start, window_start + window_size) of the plan: the segment
+  // containing time and its neighbors (the first or last segment past an end).
+  int window_start = 0, window_size = 0;
+  if (track_plan) {
+    const int n = times_.size();
+    int segment = 0;  // times_[segment] <= time < times_[segment + 1]
+    while (segment + 2 < n && times_[segment + 1] <= time) ++segment;
+    window_start = std::max(0, segment - 1);
+    window_size = std::min(n, segment + 3) - window_start;
+  }
   for (int finger = 0; finger < 5; ++finger) {
     tasks_[finger]->SetWeightMatrix(
         (mode_c3_ ? gains.W_posture : gains.W_reposition)
             .segment<4>(4 * finger)
             .asDiagonal());
     if (track_plan) {
+      // The plan's first-order hold, built only from the knots around the
+      // current time: the same value and slope as the whole plan's (clamped
+      // past either end). Building it over every knot of every finger each
+      // step made a long reposition path (310 knots) cost ~10 ms per step.
       osc_->get_input_port_tracking_data(Task(finger))
           .FixValue(osc_context_.get(),
                     drake::Value<drake::trajectories::Trajectory<double>>(
                         drake::trajectories::PiecewisePolynomial<double>::
-                            FirstOrderHold(times_, MatrixXd(positions_.middleRows(
-                                                       4 * finger, 4)))));
+                            FirstOrderHold(times_.segment(window_start, window_size),
+                                           MatrixXd(positions_.block(
+                                               4 * finger, window_start, 4,
+                                               window_size)))));
     } else {
       FixTrajectory(osc_->get_input_port_tracking_data(Task(finger)),
                     osc_context_.get(), q_ref_.segment<4>(4 * finger),
@@ -604,7 +711,12 @@ WujiPositionSplitter::WujiPositionSplitter(std::string name)
         },
         [this, i](const Context& context, drake::AbstractValue* output) {
           Output(context, output, i);
-        });
+        },
+        // Only the trajectory message: by default the cache also depends on
+        // time and state, so every 1 kHz step rebuilt every finger's curve
+        // from the whole message (a 310-knot reposition path: ~10 ms per
+        // step, the OSC fell to ~90 Hz and the fingers flailed).
+        {this->input_port_ticket(drake::systems::InputPortIndex(0))});
 }
 void WujiPositionSplitter::Output(const Context& context,
                                   drake::AbstractValue* output,

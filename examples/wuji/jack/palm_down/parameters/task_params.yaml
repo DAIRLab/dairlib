@@ -17,7 +17,7 @@
 #   about the resting height at the subgoal's attitude, subgoal_tilt_tolerance_degrees from a stable resting attitude.
 object: jack
 scene: palm_down
-hand_xyz: [-0.000383800061746, 0.100033573585, 0.117969767507]  # Cube table grasp z + 2 * jack resting height - 0.05 m.
+hand_xyz: [-0.000383800061746, 0.100033573585, 0.105107139857]  # Cube table grasp z + 2 * jack resting height - 0.05 m.
 hand_rpy: [3.141592653589793, 0.0, 0.0]
 lcs_palm: table
 lcs_object_palm: spheres
@@ -29,3 +29,7 @@ goal_xy: [0.0, 0.0]
 start_fitted: true
 subgoal_height_tolerance: 0.005
 subgoal_tilt_tolerance_degrees: 5
+# In-hand (as cube/palm_down): the jack starts held in the fingers.
+in_hand: true
+subgoal_max_step: 0.02
+subgoal_table_clearance: 0.01

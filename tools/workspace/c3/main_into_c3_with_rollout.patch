@@ -2660,7 +2660,7 @@ index 3d0ffad..90b1e83 100644
      env_inherit = [
          "GUROBI_HOME",
 diff --git a/core/c3.cc b/core/c3.cc
-index cf3efe4..0ab40de 100644
+index 12b6057..d0592ff 100644
 --- a/core/c3.cc
 +++ b/core/c3.cc
 @@ -7,6 +7,7 @@
@@ -2980,8 +2980,8 @@ index cf3efe4..0ab40de 100644
    ub << upper_bound;
    AddLinearConstraint(A, lb, ub, constraint);
  }
-@@ -740,7 +787,7 @@ void C3::AddLambdaBound(double bound, std::vector<int> indices) {
-   }
+@@ -725,7 +772,7 @@ void C3::RemoveConstraints() {
+   if (rollout_qp_) rollout_qp_->RemoveConstraints();
  }
  
 -const std::vector<LinearConstraintBinding>& C3::GetLinearConstraints() {
@@ -2990,10 +2990,10 @@ index cf3efe4..0ab40de 100644
  }
  
 diff --git a/core/c3.h b/core/c3.h
-index 1eee942..7ebb826 100644
+index 32d19fd..e3629d9 100644
 --- a/core/c3.h
 +++ b/core/c3.h
-@@ -234,6 +234,12 @@ class C3 {
+@@ -232,6 +232,12 @@ class C3 {
    std::vector<Eigen::VectorXd> GetInputSolution() { return *u_sol_; }
    std::vector<Eigen::VectorXd> GetDualDeltaSolution() { return *delta_sol_; }
    std::vector<Eigen::VectorXd> GetDualWSolution() { return *w_sol_; }
@@ -3006,7 +3006,7 @@ index 1eee942..7ebb826 100644
  
    int GetZSize() const { return n_z_; }
  
-@@ -450,6 +456,12 @@ class C3 {
+@@ -448,6 +454,12 @@ class C3 {
        const drake::solvers::MathematicalProgramResult& result,
        int admm_iteration, bool is_final_solve);
  
@@ -3020,7 +3020,7 @@ index 1eee942..7ebb826 100644
    double AnDn_ = 1.0;  // Scaling factor for lambdas
    CostMatrices cost_matrices_;
 diff --git a/core/c3_options.h b/core/c3_options.h
-index ed33d34..0a76656 100644
+index b439ce1..3a13ed1 100644
 --- a/core/c3_options.h
 +++ b/core/c3_options.h
 @@ -69,7 +69,6 @@ struct C3Options {
@@ -3039,7 +3039,7 @@ index ed33d34..0a76656 100644
    std::vector<double> u_x;
    std::vector<double> u_gamma;
    std::vector<double> u_lambda_n;
-@@ -173,8 +171,8 @@ struct C3Options {
+@@ -169,8 +167,8 @@ struct C3Options {
      a->Visit(DRAKE_NVP(rollout_quaternion_indices));
      a->Visit(DRAKE_NVP(rollout_quaternion_weight));
      a->Visit(DRAKE_NVP(rollout_quaternion_regularizer_fraction));
@@ -3050,7 +3050,7 @@ index ed33d34..0a76656 100644
      g_vector.insert(g_vector.end(), g_x.begin(), g_x.end());
      if (g_lambda.empty()) {
        g_lambda.insert(g_lambda.end(), g_gamma.begin(), g_gamma.end());
-@@ -183,18 +181,16 @@ struct C3Options {
+@@ -179,18 +177,16 @@ struct C3Options {
      }
      g_vector.insert(g_vector.end(), g_lambda.begin(), g_lambda.end());
      g_vector.insert(g_vector.end(), g_u.begin(), g_u.end());
@@ -3077,7 +3077,7 @@ index ed33d34..0a76656 100644
      u_vector.insert(u_vector.end(), u_x.begin(), u_x.end());
      if (u_lambda.empty()) {
        u_lambda.insert(u_lambda.end(), u_gamma.begin(), u_gamma.end());
-@@ -203,27 +199,23 @@ struct C3Options {
+@@ -199,27 +195,23 @@ struct C3Options {
      }
      u_vector.insert(u_vector.end(), u_lambda.begin(), u_lambda.end());
      u_vector.insert(u_vector.end(), u_u.begin(), u_u.end());
@@ -3114,7 +3114,7 @@ index ed33d34..0a76656 100644
  
      Q = w_Q * q.asDiagonal();
      R = w_R * r.asDiagonal();
-@@ -241,4 +233,4 @@ inline C3Options LoadC3Options(const std::string& filename) {
+@@ -237,4 +229,4 @@ inline C3Options LoadC3Options(const std::string& filename) {
    return options;
  }
  
@@ -3122,7 +3122,7 @@ index ed33d34..0a76656 100644
 \ No newline at end of file
 +}  // namespace c3
 diff --git a/core/c3_plus.cc b/core/c3_plus.cc
-index 9e1167d..9543ea4 100644
+index f08ec85..d75bb74 100644
 --- a/core/c3_plus.cc
 +++ b/core/c3_plus.cc
 @@ -5,8 +5,11 @@
@@ -3183,9 +3183,9 @@ index 9e1167d..9543ea4 100644
 +      admm_iteration, EigenToString(lambda_c.transpose()),
 +      EigenToString(eta_c.transpose()));
 +
-   // Set thresholds to 0/inf if not set
-   VectorXd lambda_min(VectorXd::Zero(n_lambda_));
-   VectorXd lambda_max(VectorXd::Constant(n_lambda_, std::numeric_limits<double>::infinity()));
+   VectorXd lambda_hat = lambda_hat_ / AnDn_; // account for scaling
+ 
+   // Get optimal lambda value (if eta=0)
 diff --git a/core/c3_plus.h b/core/c3_plus.h
 index 736c3f3..bb395e6 100644
 --- a/core/c3_plus.h
@@ -3231,10 +3231,10 @@ index 3e95cd8..c5c734e 100644
 \ No newline at end of file
 +}  // namespace c3
 diff --git a/core/c3_with_rollout.cc b/core/c3_with_rollout.cc
-index 80df8ae..a8828d8 100644
+index b38e332..d1dd80b 100644
 --- a/core/c3_with_rollout.cc
 +++ b/core/c3_with_rollout.cc
-@@ -269,7 +269,7 @@ bool RolloutModeFixedQP::SimulateStep(const LCS& lcs, const VectorXd& x,
+@@ -259,7 +259,7 @@ bool RolloutModeFixedQP::SimulateStep(const LCS& lcs, const VectorXd& x,
                                        VectorXd* x_next, VectorXd* lambda) {
    // Same as LCS::SimulateAndReturnForce, but reporting LCP failures instead
    // of silently returning x.
@@ -3269,12 +3269,12 @@ index 0000000..63008a5
 +  return ss.str();
 +}
 diff --git a/core/configs/solver_options_default.yaml b/core/configs/solver_options_default.yaml
-index 37f2e71..4e45f25 100644
+index 163c7f8..1e76e85 100644
 --- a/core/configs/solver_options_default.yaml
 +++ b/core/configs/solver_options_default.yaml
 @@ -3,11 +3,11 @@ log_file_name: ""
  int_options:
-   max_iter: 2000
+   max_iter: 5000
    verbose: 0
 -  warm_start: 1
 -  polish: 1

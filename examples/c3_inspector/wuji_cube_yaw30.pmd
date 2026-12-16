@@ -1,25 +1,25 @@
-# C3 inspector test: 30 degree in-hand cube yaw with the Wuji hand (cube/palm_up). See examples/c3_inspector/README.md.
+# C3 inspector test: 45 degree in-hand cube yaw with the Wuji hand (cube/palm_up). See examples/c3_inspector/README.md.
 group "simulations" {
     cmd "wuji_sim" {
-        exec = "bazel-bin/examples/wuji/wuji_sim --glove_covers --task=cube/palm_up --hand=right --yaw_mpc --object=cube --publish_rate=1000 --cube_drop_height=0.002 --cube_yaw_degrees=0 --realtime_rate=1";
+        exec = "bazel-bin/examples/wuji/wuji_sim --glove_covers --task=cube/palm_up --hand=right --yaw_mpc --object=cube --publish_rate=1000 --cube_drop_height=0.002 --cube_yaw_degrees=0 --realtime_rate=1 --start_pose_from_visualizer";
         host = "localhost";
     }
 }
 
 group "operator" {
     cmd "visualizer" {
-        exec = "bazel-bin/examples/wuji/wuji_visualizer --glove_covers --task=cube/palm_up --hand=right --meshcat_port=0 --show_tip_boxes=none --c3_inspection_channel=C3_INSPECTION --c3_inspection_freeze=wuji/wuji_sim,wuji/wuji_osc_controller,wuji/wuji_LLM_c3_controller,drivers/wuji_cube_yaw_driver.py";
+        exec = "bazel-bin/examples/wuji/wuji_visualizer --glove_covers --task=cube/palm_up --hand=right --meshcat_port=0 --show_tip_boxes=none --cube_pose_edit --c3_inspection_channel=C3_INSPECTION --c3_inspection_freeze=wuji/wuji_sim,wuji/wuji_osc_controller,wuji/wuji_LLM_c3_controller,drivers/wuji_cube_yaw_driver.py";
         host = "localhost";
     }
     cmd "driver" {
-        exec = "python3 examples/c3_inspector/drivers/wuji_cube_yaw_driver.py --task=cube/palm_up --yaw_deg=30";
+        exec = "python3 examples/c3_inspector/drivers/wuji_cube_yaw_driver.py --task=cube/palm_up --yaw_deg=45 --first_sample=measured";
         host = "localhost";
     }
 }
 
 group "controllers" {
     cmd "wuji_osc" {
-        exec = "bazel-bin/examples/wuji/wuji_osc_controller --glove_covers --task=cube/palm_up --hand=right --yaw_grasp --force_tracking=false --torque_feedforward --controller_reposition --controller_frequency=1000";
+        exec = "bazel-bin/examples/wuji/wuji_osc_controller --glove_covers --task=cube/palm_up --hand=right --yaw_grasp --force_tracking=false --torque_feedforward=false --controller_reposition --controller_frequency=1000";
         host = "localhost";
     }
     cmd "c3_rollout" {
@@ -65,6 +65,34 @@ script "start_test_no_rollout" {
     wait ms 5000;
     start cmd "c3_no_rollout";
     start cmd "driver";
+}
+
+# Choose the cube's start: with only the visualizer running, move its
+# "cube x/y (mm)" and "cube roll/pitch/yaw (deg)" sliders (the cube's height
+# locks to rest on the palm; the fingers move clear), then run
+# start_c3_no_rollout (or start_c3_rollout): it (re)starts the OSC and the sim,
+# which starts from the sliders' pose (wuji_sim --start_pose_from_visualizer),
+# then C3 and the driver. The visualizer's "save cube pose as default" button
+# keeps the sliders' pose for its next start (parameters/cube_pose_default.yaml). start_test_* do the same. start_sim runs only the
+# sim and the OSC (the sliders then move the sim's cube at once). The driver's
+# subgoal is the cube's pose when it starts, turned 45 deg about the world z axis.
+script "start_sim" {
+    stop cmd "driver";
+    stop cmd "c3_rollout";
+    stop cmd "c3_no_rollout";
+    stop cmd "wuji_osc";
+    stop cmd "wuji_sim";
+    wait ms 1000;
+    start cmd "wuji_osc";
+    start cmd "wuji_sim";
+}
+
+script "start_c3_rollout" {
+    run_script "start_test_rollout";
+}
+
+script "start_c3_no_rollout" {
+    run_script "start_test_no_rollout";
 }
 
 script "end_test" {

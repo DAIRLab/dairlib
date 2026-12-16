@@ -77,6 +77,21 @@ use_quaternion_dependent_cost: true
 q_quaternion_dependent_weight: 9500
 q_quaternion_dependent_regularizer_fraction: 0.0
 
+### Final rollout + mode-fixed QP (c3 core/c3_with_rollout.h) ###
+# After the C3 solve, roll the LCS out with C3's inputs (relinearizing each
+# step) and solve a QP with the rollout's contact mode fixed; its solution
+# replaces C3's (a failed LCP or QP falls back to the previous solution).
+# Off here; the controllers' --do_final_rollout / --rollout_slack_cost
+# override these. rollout_slack_costs: one value, applied to every contact
+# variable. The mode-fixed QP's quaternion cost mirrors C3's quaternion-
+# dependent cost (same index, weight, regularizer).
+do_final_rollout: false
+rollout_slack_costs: [1.0e+4]
+rollout_active_lambda_tolerance: 1.0e-5
+rollout_quaternion_indices: [9]  # each object's quaternion in the LCS state
+rollout_quaternion_weight: 9500  # = q_quaternion_dependent_weight
+rollout_quaternion_regularizer_fraction: 0.0  # = q_quaternion_dependent_regularizer_fraction
+
 Kp_for_ee_pd_rollout: [100, 100, 50]
 Kd_for_ee_pd_rollout: [0.5, 0.5, 0.5]
 

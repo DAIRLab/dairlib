@@ -11,16 +11,21 @@ dt: 0.001
 realtime_rate: 1
 
 # Twenty URDF joints, grouped thumb/index/middle/ring/pinky.
-q_init_wuji: [0.27366910264, -0.0819784226651, 1.2018568307, 1.5699975141, -0.372324663726, -0.225315865932, 1.80625335196, 1.30512072725, -0.230031980191, -0.177563976983, 1.27468036376, 1.20885128501, -0.273008913858, -0.442432090558, 0.758939434282, 1.05894935993, -0.255810829636, -0.531039095559, 0.740747200636, 1.57]
+# 2026-12-16: MCP flexions raised 14-20 deg so the first-link pads are level with the
+# palm pads over the MCPs (helpers/level_first_links.py); then moved clear of the
+# cube at its saved default (wuji_visualizer's finger IK): middle MCP -0.13 rad,
+# thumb up to 0.075 rad, ring MCP -0.03 rad.
+q_init_wuji: [0.198614, -0.126407, 1.274362, 1.570000, -0.017648, -0.225316, 1.806253, 1.305121, -0.078331, -0.178413, 1.274680, 1.208851, 0.006932, -0.441326, 0.758956, 1.058949, -0.017147, -0.531039, 0.740747, 1.569998]
 q_init_wuji_left: [-0.33970956883628, 0.041392550747478, 0.27842969068473, 0.18024653441444,
                    -0.1568859264799, 0.0034897736890295, 0.98778585733562, 0.68458170953755,
                    -0.035013729372489, 0.00057532750500486, 0.94355588849242, 0.66480736579722,
                    0.013237329622964, -0.0084376956823246, 0.81871573995422, 0.56584974984012,
                    -0.20874445808246, 0.14410562059376, 1.1954893077162, 0.54640131523484]
-# Fit over the finger-side edge of the gloved palm. The unloaded cube
-# clears all glove and hand collision meshes before the simulator's drop.
+# 2026-12-16: the user's saved default (wuji_visualizer "save cube pose as default",
+# parameters/cube_pose_default.yaml): x 1.0, y 103.5 mm, unturned, on the palm pads and
+# the leveled first-link pads; z = first palm touch + 0.5 mm (CubePlacer).
 # Quaternion WXYZ, then world XYZ. The left-hand loader mirrors world X.
-q_init_objects: [[1, 0, 0, 0, -0.0029, 0.108, 0.0547728]]
+q_init_objects: [[1, 0, 0, 0, 0.001, 0.1035, 0.054152]]
 
 ### Wuji command-loss behavior ###
 # Hold the measured posture when commands stop; never drive back to q_init.

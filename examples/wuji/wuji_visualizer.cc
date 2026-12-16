@@ -1,14 +1,19 @@
 #include <gflags/gflags.h>
 #include <map>
 
+#include <array>
 #include <chrono>
 #include <filesystem>
+#include <future>
+#include <optional>
 #include <map>
 #include <set>
 #include <sstream>
 
 #include "examples/sampling_c3/parameter_headers/visualizer_params.h"
+#include "examples/wuji/wuji_cube_placement.h"
 #include "examples/wuji/wuji_reduced_model.h"
+#include "examples/wuji/wuji_reposition.h"
 #include "examples/wuji/wuji_task.h"
 #include "examples/wuji/wuji_utils.h"
 #include "lcm/lcm_trajectory.h"
@@ -90,10 +95,39 @@ DEFINE_bool(cube_yaw_edit, true,
             "the world z axis while the experiment is frozen (wuji_sim moves "
             "the fingers clear); the experiment resumes from the edited state");
 
+DECLARE_string(c3_inspection_channel);  // systems/visualization/c3_inspector.cc
+DEFINE_bool(cube_pose_edit, false,
+            "Sliders for the cube's x, y (mm) and roll, pitch, yaw (deg, the "
+            "start orientation turned about the world axes); its height locks "
+            "to rest on the palm and the fingers move clear of it. While no sim "
+            "runs the visualizer draws that start itself and offers it to the "
+            "next wuji_sim --start_pose_from_visualizer (kSimStartPoseChannel); "
+            "while a sim runs, each change moves its cube at once");
+DEFINE_string(cube_pose_default_file, "",
+              "--cube_pose_edit: the sliders' saved default (Meshcat button "
+              "\"save cube pose as default\"); empty: the task's "
+              "parameters/cube_pose_default.yaml (examples/wuji/parameters/ "
+              "without --task). Loaded at startup when it exists");
+DEFINE_double(edit_drop, .0005,
+              "--cube_pose_edit: the cube's height above where it touches the "
+              "palm (m); keep it equal to wuji_sim --edit_drop");
+
 namespace dairlib::wuji {
 namespace {
 // The part of the fingertip controller's LLM limits file (JSON, read as
 // YAML) the visualizer draws: per finger, the world [lower, upper] of x, y, z.
+// --cube_pose_edit's saved slider default (cube_pose_default.yaml).
+struct CubePoseDefault {
+  double x_mm{}, y_mm{}, roll_deg{}, pitch_deg{}, yaw_deg{};
+  template <typename Archive>
+  void Serialize(Archive* a) {
+    a->Visit(DRAKE_NVP(x_mm));
+    a->Visit(DRAKE_NVP(y_mm));
+    a->Visit(DRAKE_NVP(roll_deg));
+    a->Visit(DRAKE_NVP(pitch_deg));
+    a->Visit(DRAKE_NVP(yaw_deg));
+  }
+};
 struct TipBoxFile {
   std::map<std::string, std::map<std::string, std::vector<double>>> tip_boxes;
   template <typename Archive>
@@ -210,6 +244,10 @@ int DoMain(int argc, char** argv) {
   drake::geometry::MeshcatVisualizerParams vp;
   vp.prefix = "wuji";
   vp.publish_period = 1 / vis.visualizer_publish_rate;
+  // With the C3 inspector: a "wuji α" slider fades the hand and the object,
+  // so the inspector's contact force arrows (which end at contact points,
+  // between the hand and the object) can be seen.
+  vp.enable_alpha_slider = !FLAGS_c3_inspection_channel.empty();
   drake::geometry::MeshcatVisualizer<double>::AddToBuilder(
       &builder, *scene_graph, meshcat, vp);
   auto diagram = builder.Build();
@@ -586,6 +624,198 @@ int DoMain(int argc, char** argv) {
       yaw_sent = now;
     }
   };
+  // --cube_pose_edit: the sliders' pose goes to wuji_sim whenever it changes
+  // (at most every 30 ms while dragging; the sim moves the cube at once).
+  const std::array<std::string, 5> kPoseSliders = {
+      "cube x (mm)", "cube y (mm)", "cube roll (deg)", "cube pitch (deg)", "cube yaw (deg)"};
+  std::array<double, 5> sent_pose = {1e3 * settings.initial_cube[4],
+                                     1e3 * settings.initial_cube[5], 0, 0, 0};
+  auto pose_sent = std::chrono::steady_clock::now();
+  if (FLAGS_cube_pose_edit) {
+    meshcat->AddSlider(kPoseSliders[0], -60, 60, .5, sent_pose[0]);
+    meshcat->AddSlider(kPoseSliders[1], 0, 160, .5, sent_pose[1]);
+    for (int i = 2; i < 5; ++i) meshcat->AddSlider(kPoseSliders[i], -180, 180, 1, 0);
+    // As Meshcat rounded them to the step: only a user's change is sent.
+    for (int i = 0; i < 5; ++i) sent_pose[i] = meshcat->GetSliderValue(kPoseSliders[i]);
+  }
+  // The task's start on the sliders: the sim's usual start (no start pose is
+  // offered for it).
+  const std::array<double, 5> task_sliders = sent_pose;
+  // The saved default (if any) replaces it on the sliders at startup.
+  const std::string pose_default_file =
+      !FLAGS_cube_pose_default_file.empty() ? FLAGS_cube_pose_default_file
+      : settings.task.empty()
+          ? std::string("examples/wuji/parameters/cube_pose_default.yaml")
+          : "examples/wuji/" + settings.task + "/parameters/cube_pose_default.yaml";
+  std::array<double, 5> pose_default = task_sliders;
+  constexpr char kSaveDefaultButton[] = "save cube pose as default";
+  constexpr char kResetDefaultButton[] = "reset cube pose to default";
+  int save_clicks = 0, reset_clicks = 0;
+  if (FLAGS_cube_pose_edit) {
+    if (std::filesystem::exists(pose_default_file)) {
+      const auto saved = drake::yaml::LoadYamlFile<CubePoseDefault>(pose_default_file);
+      const std::array<double, 5> values = {saved.x_mm, saved.y_mm, saved.roll_deg,
+                                            saved.pitch_deg, saved.yaw_deg};
+      for (int i = 0; i < 5; ++i) meshcat->SetSliderValue(kPoseSliders[i], values[i]);
+      for (int i = 0; i < 5; ++i) pose_default[i] = meshcat->GetSliderValue(kPoseSliders[i]);
+      // A running sim is not moved at startup: the default goes to the next one.
+      sent_pose = pose_default;
+      std::printf("[wuji_visualizer] cube pose default from %s: (%.1f, %.1f) mm, rpy (%.0f, "
+                  "%.0f, %.0f) deg\n", pose_default_file.c_str(), pose_default[0],
+                  pose_default[1], pose_default[2], pose_default[3], pose_default[4]);
+    }
+    meshcat->AddButton(kSaveDefaultButton);
+    meshcat->AddButton(kResetDefaultButton);
+  }
+  // The buttons: save the sliders as the default (to pose_default_file), or
+  // put the sliders back on it.
+  const auto poll_default_buttons = [&] {
+    const int save = meshcat->GetButtonClicks(kSaveDefaultButton);
+    if (save != save_clicks) {
+      save_clicks = save;
+      for (int i = 0; i < 5; ++i) pose_default[i] = meshcat->GetSliderValue(kPoseSliders[i]);
+      CubePoseDefault saved;
+      saved.x_mm = pose_default[0];
+      saved.y_mm = pose_default[1];
+      saved.roll_deg = pose_default[2];
+      saved.pitch_deg = pose_default[3];
+      saved.yaw_deg = pose_default[4];
+      drake::yaml::SaveYamlFile(pose_default_file, saved);
+      std::printf("[wuji_visualizer] saved the cube pose default to %s: (%.1f, %.1f) mm, rpy "
+                  "(%.0f, %.0f, %.0f) deg\n", pose_default_file.c_str(), pose_default[0],
+                  pose_default[1], pose_default[2], pose_default[3], pose_default[4]);
+      std::fflush(stdout);
+    }
+    const int reset = meshcat->GetButtonClicks(kResetDefaultButton);
+    if (reset != reset_clicks) {
+      reset_clicks = reset;
+      for (int i = 0; i < 5; ++i) meshcat->SetSliderValue(kPoseSliders[i], pose_default[i]);
+    }
+  };
+  const auto poll_pose_edit = [&] {
+    std::array<double, 5> pose;
+    for (int i = 0; i < 5; ++i) pose[i] = meshcat->GetSliderValue(kPoseSliders[i]);
+    const auto now = std::chrono::steady_clock::now();
+    if (pose == sent_pose || now - pose_sent < std::chrono::milliseconds(30)) return;
+    lcmt_c3_state request{};
+    request.utime = std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::system_clock::now().time_since_epoch())
+                        .count();
+    request.num_states = 5;
+    request.state = {static_cast<float>(pose[0] / 1e3), static_cast<float>(pose[1] / 1e3),
+                     static_cast<float>(pose[2]), static_cast<float>(pose[3]),
+                     static_cast<float>(pose[4])};
+    request.state_names = {"cube_x", "cube_y", "cube_roll_degrees", "cube_pitch_degrees",
+                           "cube_yaw_degrees"};
+    drake::lcm::Publish(&bus, kSimEditRequestChannel, request);
+    sent_pose = pose;
+    pose_sent = now;
+  };
+  // --cube_pose_edit while no sim runs (no hand state for 0.3 s): the
+  // visualizer places the cube itself (CubePlacer, as wuji_sim does) and
+  // moves the fingers clear (IK on a worker thread, 0.2 s after the sliders
+  // stop), and draws that. At any time, the sliders' start (once off the
+  // task's start) goes out at 10 Hz for the next wuji_sim
+  // --start_pose_from_visualizer.
+  std::unique_ptr<CubePlacer> placer;
+  std::unique_ptr<JointRepositionPlanner> preview_planner;
+  if (FLAGS_cube_pose_edit) {
+    placer = std::make_unique<CubePlacer>(settings);
+    preview_planner = std::make_unique<JointRepositionPlanner>(settings);
+  }
+  // Offered to the next sim (and drawn here) while off the task's start.
+  const std::array<double, 5> start_sliders = task_sliders;
+  std::array<double, 5> placed_sliders = start_sliders;
+  VectorXd preview_cube = settings.initial_cube, preview_q = settings.initial_q;
+  bool preview_valid = true, hand_done = true, preview_dirty = false;
+  std::future<JointRepositionPlanner::Clearance> ik_job;
+  VectorXd ik_cube;
+  auto slider_changed = std::chrono::steady_clock::now();
+  auto start_sent = slider_changed;
+  int64_t hand_count = 0;
+  auto hand_heard = slider_changed - std::chrono::hours(1);
+  const auto poll_preview = [&] {
+    using Clock = std::chrono::steady_clock;
+    const auto now = Clock::now();
+    if (state.count() != hand_count) {
+      hand_count = state.count();
+      hand_heard = now;
+    }
+    std::array<double, 5> sliders;
+    for (int i = 0; i < 5; ++i) sliders[i] = meshcat->GetSliderValue(kPoseSliders[i]);
+    if (sliders != placed_sliders) {
+      placed_sliders = sliders;
+      slider_changed = now;
+      preview_dirty = true;
+      if (sliders == start_sliders) {
+        preview_cube = settings.initial_cube;
+        preview_q = settings.initial_q;
+        preview_valid = hand_done = true;
+      } else {
+        const auto placed = placer->Place(1e-3 * sliders[0], 1e-3 * sliders[1], sliders[2],
+                                          sliders[3], sliders[4], FLAGS_edit_drop);
+        preview_valid = placed.has_value();
+        hand_done = false;
+        if (placed) preview_cube = *placed;
+        else
+          std::printf("[wuji_visualizer] cube (%.1f, %.1f) mm is not over the palm\n",
+                      sliders[0], sliders[1]);
+      }
+    }
+    if (ik_job.valid() && ik_job.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+      auto clear = ik_job.get();
+      if (!hand_done && preview_valid && ik_cube == preview_cube) {
+        preview_q = clear.q;
+        hand_done = preview_dirty = true;
+      }
+    }
+    if (!ik_job.valid() && !hand_done && preview_valid &&
+        now - slider_changed > std::chrono::milliseconds(200)) {
+      ik_cube = preview_cube;
+      ik_job = std::async(std::launch::async, [&planner = *preview_planner, &settings,
+                                               cube = preview_cube] {
+        return planner.ClearOfCube(settings.initial_q, settings.initial_cube, cube, .001, 2.);
+      });
+    }
+    // Draw it while no sim runs.
+    if (preview_dirty && preview_valid && now - hand_heard > std::chrono::milliseconds(300)) {
+      preview_dirty = false;
+      auto& root = simulator.get_mutable_context();
+      auto& hand_message = diagram->GetMutableSubsystemContext(*hand_sub, &root)
+                               .get_mutable_abstract_state<lcmt_robot_output>(0);
+      for (int i = 0; i < 20 && i < int(hand_message.position.size()); ++i)
+        hand_message.position[i] = preview_q[i];
+      auto& cube_message = diagram->GetMutableSubsystemContext(*cube_sub, &root)
+                               .get_mutable_abstract_state<lcmt_object_state>(0);
+      cube_message.position.assign(preview_cube.data(), preview_cube.data() + 7);
+      std::fill(cube_message.velocity.begin(), cube_message.velocity.end(), 0.);
+    }
+    if (sliders != start_sliders && preview_valid &&
+        now - start_sent > std::chrono::milliseconds(100)) {
+      start_sent = now;
+      lcmt_c3_state start{};
+      start.utime = std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::system_clock::now().time_since_epoch())
+                        .count();
+      start.state = {static_cast<float>(sliders[0] / 1e3), static_cast<float>(sliders[1] / 1e3),
+                     static_cast<float>(sliders[2]), static_cast<float>(sliders[3]),
+                     static_cast<float>(sliders[4])};
+      start.state_names = {"cube_x", "cube_y", "cube_roll_degrees", "cube_pitch_degrees",
+                           "cube_yaw_degrees"};
+      if (hand_done) {
+        for (int i = 0; i < 7; ++i) {
+          start.state.push_back(static_cast<float>(preview_cube[i]));
+          start.state_names.push_back("cube_q" + std::to_string(i));
+        }
+        for (int i = 0; i < 20; ++i) {
+          start.state.push_back(static_cast<float>(preview_q[i]));
+          start.state_names.push_back("hand_q" + std::to_string(i));
+        }
+      }
+      start.num_states = start.state.size();
+      drake::lcm::Publish(&bus, kSimStartPoseChannel, start);
+    }
+  };
   int64_t subgoal_count = 0, plan_count = 0, object_plan_count = 0,
           c3_goal_count = 0;
   int tip_knots = 0, tip_knots_created = 0;
@@ -717,37 +947,60 @@ int DoMain(int argc, char** argv) {
   };
   // C3 inspector (--c3_inspection_channel): every C3 solve's ADMM QPs, C3
   // solution, LCS rollout and mode-fixed QP. The hand at each knot is drawn
-  // as a skeleton: its bodies' origins, joined along each joint.
+  // translucent in the layer's color from decimated copies of its visual
+  // meshes (<mesh>_inspector.obj, helpers/make_inspector_meshes.py; else the
+  // mesh's convex hull): the full meshes are ~225k triangles a hand, too many
+  // to repeat per knot and layer.
   systems::C3Inspector::Config inspector_config;
   inspector_config.lcm_url = FLAGS_lcm_url;
   inspector_config.object_model_files = {object_model};
-  inspector_config.actor_radius = .003;
-  inspector_config.line_radius = .001;
-  inspector_config.force_scale = .05;
+  // The cube weighs 0.21 N: a 0.1 N contact force draws 4 cm.
+  inspector_config.force_scale = .4;
   inspector_config.force_radius = .001;
-  {
+  if (!FLAGS_c3_inspection_channel.empty()) {
     const auto bodies = plant.GetBodyIndices(hand);
-    std::map<drake::multibody::BodyIndex, int> point_of;
-    for (size_t i = 0; i < bodies.size(); ++i) point_of[bodies[i]] = i;
-    for (const auto j : plant.GetJointIndices(hand)) {
-      const auto& joint = plant.get_joint(j);
-      const auto a = point_of.find(joint.parent_body().index());
-      const auto b = point_of.find(joint.child_body().index());
-      if (a != point_of.end() && b != point_of.end())
-        inspector_config.actor_segments.emplace_back(a->second, b->second);
+    const auto& geometry = scene_graph->model_inspector();
+    for (size_t b = 0; b < bodies.size(); ++b) {
+      const auto& body = plant.get_body(bodies[b]);
+      for (const auto id : plant.GetVisualGeometriesForBody(body)) {
+        const auto* mesh = dynamic_cast<const drake::geometry::Mesh*>(&geometry.GetShape(id));
+        if (!mesh) continue;
+        systems::C3Inspector::Config::ActorMesh actor;
+        actor.body = b;
+        actor.X_BG = geometry.GetPoseInFrame(id).GetAsMatrix4();
+        const std::string source = mesh->source().path().string();
+        const std::string light = source.substr(0, source.size() - 4) + "_inspector.obj";
+        if (source.size() > 4 && std::filesystem::exists(light)) {
+          actor.mesh = std::make_shared<const drake::geometry::TriangleSurfaceMesh<double>>(
+              drake::geometry::ReadObjToTriangleSurfaceMesh(light, mesh->scale3()));
+          inspector_config.actor_meshes.push_back(std::move(actor));
+          continue;
+        }
+        const auto& hull = mesh->GetConvexHull();
+        std::vector<drake::geometry::SurfaceTriangle> triangles;
+        for (int e = 0; e < hull.num_elements(); ++e) {
+          const auto polygon = hull.element(e);
+          for (int v = 1; v + 1 < polygon.num_vertices(); ++v)
+            triangles.emplace_back(polygon.vertex(0), polygon.vertex(v), polygon.vertex(v + 1));
+        }
+        std::vector<Vector3d> vertices;
+        for (int v = 0; v < hull.num_vertices(); ++v) vertices.push_back(hull.vertex(v));
+        actor.mesh = std::make_shared<const drake::geometry::TriangleSurfaceMesh<double>>(
+            std::move(triangles), std::move(vertices));
+        inspector_config.actor_meshes.push_back(std::move(actor));
+      }
     }
     auto fk_context = std::shared_ptr<drake::systems::Context<double>>(
         plant.CreateDefaultContext());
-    inspector_config.actor_points = [&plant, hand, bodies,
-                                     fk_context](const VectorXd& q) {
-      std::vector<Vector3d> points;
-      if (q.size() != plant.num_positions(hand)) return points;
+    inspector_config.actor_body_poses = [&plant, hand, bodies,
+                                         fk_context](const VectorXd& q) {
+      std::vector<Eigen::Matrix4d> poses;
+      if (q.size() != plant.num_positions(hand)) return poses;
       plant.SetPositions(fk_context.get(), hand, q);
       for (const auto b : bodies)
-        points.push_back(
-            plant.EvalBodyPoseInWorld(*fk_context, plant.get_body(b))
-                .translation());
-      return points;
+        poses.push_back(
+            plant.EvalBodyPoseInWorld(*fk_context, plant.get_body(b)).GetAsMatrix4());
+      return poses;
     };
   }
   const auto inspector =
@@ -756,6 +1009,7 @@ int DoMain(int argc, char** argv) {
     if (inspector) inspector->Poll();
     if (figure) figure->Poll();
     if (yaw_edit) poll_yaw_edit();
+    if (FLAGS_cube_pose_edit) poll_pose_edit();
     if (tip_boxes_enabled) poll_tip_boxes();
     if (true_triad)
       true_triad->Draw(cube_context.get_abstract_state<lcmt_object_state>(0));
@@ -831,7 +1085,14 @@ int DoMain(int argc, char** argv) {
     return drake::systems::EventStatus::Succeeded();
   });
   std::cout << meshcat->web_url() << std::endl;
-  simulator.AdvanceTo(FLAGS_duration);
+  // In steps, so the cube pose preview can write the drawn state between them.
+  while (simulator.get_context().get_time() < FLAGS_duration) {
+    simulator.AdvanceTo(std::min(FLAGS_duration, simulator.get_context().get_time() + .01));
+    if (FLAGS_cube_pose_edit) {
+      poll_default_buttons();
+      poll_preview();
+    }
+  }
   return 0;
 }
 }  // namespace dairlib::wuji

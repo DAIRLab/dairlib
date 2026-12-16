@@ -91,10 +91,10 @@ bazel_dep(name = "c3")
 git_override(
     module_name = "c3",
     remote = "https://github.com/DAIRLab/c3.git",
-    commit = "e7d6c71dd5fc2731e04fc92b1ad92c6690ba7337",
+    commit = "3cf7979f4724b17b05ca83cd88289929f04738b4",
     patches = [
-        # e7d6c71 is on eric/c3_with_rollout (final rollout + mode-fixed QP,
-        # LCP failure detection in the rollout),
+        # 3cf7979 is on eric/c3_with_rollout (final rollout + mode-fixed QP,
+        # LCP failure detection in the rollout; no lambda bounds/thresholds),
         # which forked from main before the commits dairlib uses (traj_eval,
         # lcmt_generators/c3_output/contact_evaluator, the LCSFactoryOptions
         # rework, Drake 1.51 MobyLcpSolver). This merges main @ 5c08cb2 (the
@@ -123,6 +123,10 @@ git_override(
         # last_solve_failed()), instead of keeping the base C3 solution or
         # using the rollout trajectory.
         "//tools/workspace/c3:rollout_lcp_failure_fallback.patch",
+        # AddLinearConstraint(STATE) (C3's QPs and the mode-fixed rollout QP):
+        # every planned state x_1..x_N, the terminal one included (it was
+        # x_1..x_{N-1}, so the last knot could leave the joint limits).
+        "//tools/workspace/c3:terminal_state_constraints.patch",
     ],
     patch_strip = 1,
     # GNU patch: the merge patch touches files that end without a newline at

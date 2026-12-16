@@ -16,6 +16,11 @@
 #   hand pose; make_task_folders.py then keeps them.
 # Python-only (query_wuji.py validate_task_subgoal): subgoal_height_tolerance (m)
 #   about the resting height at the subgoal's attitude, subgoal_tilt_tolerance_degrees from a stable resting attitude.
+# in_hand: the object starts held in the fingers (helpers/fit_suspended_start.py,
+#   settle_suspended.py) and the task is in-hand: the final goal keeps the start's
+#   height, and a subgoal need not rest on the table (any attitude; its center within
+#   subgoal_max_step (m) of the measured one and at least subgoal_table_clearance (m)
+#   above the table). The OSC holds it between C3 plans (osc_params hold_*).
 object: cube
 scene: palm_down
 hand_xyz: [-0.00038380006174563053, 0.10003357358458853, 0.11420177310017178]  # 2026-12-09: raised 28 mm from 0.0862 (user: fingers could lie flat on the table); fingertips now reach only ~6-10 mm into the table (scratchpad table_reach.py)
@@ -30,3 +35,6 @@ cube_goal_yaw_deg: 180.0
 start_fitted: false
 subgoal_height_tolerance: 0.005
 subgoal_tilt_tolerance_degrees: 5
+in_hand: true
+subgoal_max_step: 0.02
+subgoal_table_clearance: 0.01

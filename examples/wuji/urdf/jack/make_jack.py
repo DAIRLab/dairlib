@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate jack.sdf: sampling_c3's jack (three orthogonal capsules) scaled
 for the Wuji hand: capsule radius RADIUS, cylinder length LENGTH, so each arm
-reaches LENGTH / 2 + RADIUS = 0.0342125 m from the center (6.8425 cm tip to tip).
+reaches LENGTH / 2 + RADIUS = 0.025 m from the center (5 cm tip to tip).
 One link named "cube" (the Wuji
 code's object body name, as sphere_4cm.sdf) with three capsule collisions:
 capsule_1 along body z, capsule_2 along body x, capsule_3 along body y (the
@@ -16,8 +16,8 @@ from pathlib import Path
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
-RADIUS = 0.009775
-LENGTH = 0.048875        # cylinder length; capsule ends at +-LENGTH/2
+RADIUS = 0.0071428571428571  # 2026-12-16: 5 cm tip to tip (user), was 0.009775
+LENGTH = 0.0357142857142857  # cylinder length (was 0.048875); capsule ends at +-LENGTH/2
 DENSITY = 0.02190623577605826 / 0.05**3
 MASS = 0.02190623577605826  # the cube's mass (kg); see main()
 COLORS = {"capsule_1": "0 0 1 1", "capsule_2": "1 0 0 1", "capsule_3": "0 1 0 1"}

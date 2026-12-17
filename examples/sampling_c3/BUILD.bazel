@@ -290,6 +290,7 @@ cc_binary(
         "//systems:robot_lcm_systems",
         "//systems:system_utils",
         "//systems/controllers:LLM_c3_controller",
+        "//systems/controllers:hybrid_lqr_flags",
         "//systems/framework:lcm_driven_loop",
         "@drake//:drake_shared_library",
         "@gflags",

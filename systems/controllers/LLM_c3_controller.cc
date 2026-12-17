@@ -235,6 +235,11 @@ LLMC3Controller::LLMC3Controller(
       this->DeclareVectorInputPort("sample_point", n_ee_).get_index();
   reposition_ready_input_port_ =
       this->DeclareVectorInputPort("reposition_ready", 1).get_index();
+  // Hybrid LQR mode: the LLM's predicted LCS positions (optional).
+  lqr_reference_input_port_ =
+      this->DeclareAbstractInputPort("lqr_reference",
+                                     drake::Value<dairlib::lcmt_saved_traj>{})
+          .get_index();
   DRAKE_THROW_UNLESS(sampling_c3_options_.end_effector_workspace_limits.empty() ||
       sampling_c3_options_.end_effector_workspace_limits.size() == num_end_effectors_);
 
@@ -367,6 +372,17 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
                                                         lcs_state_input_port_);
   const BasicVector<double>& sample_input =
       *this->template EvalVectorInput<BasicVector>(context, sample_input_port_);
+
+  // Hybrid LQR: the policy rollout costs about a millisecond, so plan at the
+  // LCS dt, as often as C3 would. Mode switching and progress tracking count
+  // control loops (e.g. progress_enforced_over_n_loops).
+  if (hybrid_lqr_ && lqr_last_update_ >= 0 &&
+      lcs_x_curr->get_timestamp() - lqr_last_update_ <
+          sampling_c3_options_.GetLCSFactoryOptions(crossed_cost_switching_threshold_).dt -
+              1e-6 &&
+      lcs_x_curr->get_timestamp() >= lqr_last_update_)
+    return drake::systems::EventStatus::Succeeded();
+  if (hybrid_lqr_) lqr_last_update_ = lcs_x_curr->get_timestamp();
 
   // Set the target repositioning point as the one from the input port.
   reposition_target_ = sample_input.get_value().head(n_ee_);
@@ -612,8 +628,20 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
                   << std::endl;
       }
     }
-    // Switch to repositioning if progress in C3 mode was insufficient.
-    else if (!met_minimum_progress && !force_c3_mode) {
+    // Hybrid LQR: the stage ends with the LLM's predicted horizon.
+    else if (hybrid_lqr_ && !force_c3_mode &&
+             lcs_x_curr->get_timestamp() - lqr_stage_start_ >=
+                 hybrid_lqr_options_.horizon) {
+      is_doing_c3_ = false;
+      llm_sample_is_valid_ = false;
+      mode_switch_reason_ = ModeSwitchReason::kLQRHorizonEnd;
+      if (verbose_) {
+        std::cout << "Hybrid LQR horizon ended; repositioning" << std::endl;
+      }
+    }
+    // Switch to repositioning if progress in C3 mode was insufficient (C3
+    // only: a hybrid LQR stage runs the LLM's whole predicted horizon).
+    else if (!met_minimum_progress && !force_c3_mode && !hybrid_lqr_) {
       is_doing_c3_ = false;
       llm_sample_is_valid_ = false;
       mode_switch_reason_ = ModeSwitchReason::kToReposUnproductive;
@@ -693,6 +721,7 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
   // llm_sample_is_valid_ becomes false when entering C3 mode.
   if (!prev_is_doing_c3_ && is_doing_c3_) {
     llm_sample_is_valid_ = false;
+    lqr_stage_start_ = lcs_x_curr->get_timestamp();
     if (verbose_) {
       std::cout
           << "LLMC3Controller: entered C3 mode. Setting llm_sample_is_valid_ = false."
@@ -703,6 +732,8 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
   // and sync prev_sample_input_ so old sample is not reused.
   if (prev_is_doing_c3_ && !is_doing_c3_) {
     llm_sample_is_valid_ = false;
+    // A hybrid LQR policy serves one stage; the next needs a new reference.
+    lqr_policy_valid_ = false;
     prev_sample_input_ = reposition_target_;
     if (verbose_) {
       std::cout
@@ -736,6 +767,41 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
     }
   }
 
+  if (hybrid_lqr_) {
+    record_stage(0);
+    // A new reference (or a new subgoal before the stage starts) rebuilds the
+    // policy. The policy is consumed by one stage.
+    if (get_input_port_lqr_reference().HasValue(context) && !is_doing_c3_) {
+      const auto& message =
+          get_input_port_lqr_reference().Eval<lcmt_saved_traj>(context);
+      std::vector<uint8_t> bytes(message.getEncodedSize());
+      if (!bytes.empty()) message.encode(bytes.data(), 0, bytes.size());
+      const bool new_reference =
+          message.num_trajectories > 0 && bytes != lqr_reference_bytes_;
+      const bool new_goal = lqr_policy_valid_ &&
+          (lqr_goal_.size() != n_x_ ||
+           (lqr_goal_ - x_lcs_des.get_value()).norm() > 1e-6);
+      if (new_reference || new_goal) {
+        lqr_reference_bytes_ = bytes;
+        try {
+          BuildHybridLQR(LcmTrajectory(message), x_lcs_des.get_value(),
+                         x_lcs_curr, lcs_factory_options);
+        } catch (const std::exception& e) {
+          lqr_policy_valid_ = false;
+          drake::log()->warn("LLMC3Controller: hybrid LQR reference rejected: {}",
+                             e.what());
+        }
+        UpdateModelContext(x_lcs_curr);
+      }
+    }
+    if (is_doing_c3_ && !lqr_policy_valid_)
+      EndC3StageOnFailure("no hybrid LQR policy for this stage");
+    record_stage(1);
+    ComputeHybridLQRPlan(plan_init_state, is_doing_c3_,
+                         lcs_x_curr->get_timestamp());
+    record_stage(2);
+    record_stage(3);
+  } else {
   // Create LCS for the plan initial state.
   record_stage(0);
   UpdateModelContext(plan_init_state);
@@ -793,11 +859,11 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
   }
   C3::CostMatrices c3_costmat(Q_, R_, G_, U_);
   const bool final_rollout = c3_options.do_final_rollout.value_or(false);
-  if (final_rollout && c3_options.rollout_slack_costs.has_value() &&
-      c3_options.rollout_slack_costs->size() == 1) {
-    // One slack cost for every contact variable.
-    c3_options.rollout_slack_costs = std::vector<double>(
-        n_lambda_, c3_options.rollout_slack_costs->front());
+  // One slack cost for every contact variable.
+  for (auto* costs : {&c3_options.rollout_lambda_slack_costs,
+                      &c3_options.rollout_eta_slack_costs}) {
+    if (final_rollout && costs->has_value() && (*costs)->size() == 1)
+      *costs = std::vector<double>(n_lambda_, (*costs)->front());
   }
   c3::multibody::LCSFactory* rollout_factory =
       final_rollout ? lcs_factory.get() : nullptr;
@@ -1135,6 +1201,7 @@ drake::systems::EventStatus LLMC3Controller::ComputePlan(
               << " | ms " << plan_timing_[0] << " " << plan_timing_[1] << " "
               << plan_timing_[2] << " " << plan_timing_[3] << std::endl;
   }
+  }  // C3 (not hybrid LQR)
 
   // Update execution trajectories.
   // The outgoing DiscreteValues contains this solve's timestamp; Context
@@ -1324,6 +1391,28 @@ void LLMC3Controller::CheckForWorkspaceLimitViolations(
   }
 }
 
+MatrixXd LLMC3Controller::QuaternionCostBlock(const VectorXd& quat,
+                                             const VectorXd& quat_desired) const {
+  MatrixXd Q_quaternion_dependent_cost =
+      hessian_of_squared_quaternion_angle_difference(quat, quat_desired);
+  double min_eigval =
+      Q_quaternion_dependent_cost.eigenvalues().real().minCoeff();
+  MatrixXd Q_quaternion_dependent_regularizers_part_1 =
+      std::max(0.0, -min_eigval) * MatrixXd::Identity(4, 4);
+  MatrixXd Q_quaternion_dependent_regularizers_part_2 =
+      quat_desired * quat_desired.transpose();
+  // As in iC3's UpdateQuaternionCosts: keep the block strictly positive
+  // definite, since the regularized Hessian can still be singular.
+  MatrixXd Q_quaternion_dependent_regularizers_part_3 =
+      1e-4 * MatrixXd::Identity(4, 4);
+  return sampling_c3_options_.q_quaternion_dependent_weight *
+         (Q_quaternion_dependent_cost +
+          Q_quaternion_dependent_regularizers_part_1 +
+          sampling_c3_options_.q_quaternion_dependent_regularizer_fraction *
+              Q_quaternion_dependent_regularizers_part_2 +
+          Q_quaternion_dependent_regularizers_part_3);
+}
+
 void LLMC3Controller::UpdateCostMatrices(
     const drake::VectorX<double>& x_lcs_curr,
     const BasicVector<double>& x_lcs_des, const C3Options& c3_options) const {
@@ -1348,34 +1437,11 @@ void LLMC3Controller::UpdateCostMatrices(
     for (int i = 0; i < controller_params_.num_objects; i++) {
       VectorXd quat = (x_lcs_curr.segment(n_ee_ + 7 * i, 4));
       VectorXd quat_desired = x_lcs_des.get_value().segment(n_ee_ + 7 * i, 4);
-      MatrixXd Q_quaternion_dependent_cost =
-          hessian_of_squared_quaternion_angle_difference(quat, quat_desired);
-      double min_eigval =
-          Q_quaternion_dependent_cost.eigenvalues().real().minCoeff();
-      MatrixXd Q_quaternion_dependent_regularizers_part_1 =
-          std::max(0.0, -min_eigval) * MatrixXd::Identity(4, 4);
-      MatrixXd Q_quaternion_dependent_regularizers_part_2 =
-          quat_desired * quat_desired.transpose();
-      // As in iC3's UpdateQuaternionCosts: keep the block strictly positive
-      // definite, since the regularized Hessian can still be singular.
-      MatrixXd Q_quaternion_dependent_regularizers_part_3 =
-          1e-4 * MatrixXd::Identity(4, 4);
-      DRAKE_ASSERT(Q_quaternion_dependent_cost.rows() == 4 &&
-                   Q_quaternion_dependent_cost.cols() == 4 &&
-                   Q_quaternion_dependent_regularizers_part_1.rows() == 4 &&
-                   Q_quaternion_dependent_regularizers_part_1.cols() == 4 &&
-                   Q_quaternion_dependent_regularizers_part_2.rows() == 4 &&
-                   Q_quaternion_dependent_regularizers_part_2.cols() == 4);
+      const MatrixXd block = QuaternionCostBlock(quat, quat_desired);
       double discount_factor_q = 1;
       for (int timestep_i = 0; timestep_i < N_ + 1; ++timestep_i) {
         Q_[timestep_i].block(n_ee_ + 7 * i, n_ee_ + 7 * i, 4, 4) =
-            discount_factor_q *
-            sampling_c3_options_.q_quaternion_dependent_weight *
-            (Q_quaternion_dependent_cost +
-             Q_quaternion_dependent_regularizers_part_1 +
-             sampling_c3_options_.q_quaternion_dependent_regularizer_fraction *
-                 Q_quaternion_dependent_regularizers_part_2 +
-             Q_quaternion_dependent_regularizers_part_3);
+            discount_factor_q * block;
         discount_factor_q *= sampling_c3_options_.gamma;
       }
     }
@@ -1501,8 +1567,9 @@ double LLMC3Controller::PlanarEndEffectorHeight(
 
 void LLMC3Controller::UpdateC3ExecutionTrajectory(
     const VectorXd& x_lcs, const double& t_context) const {
-  vector<VectorXd> u_sol = c3_curr_plan_->GetInputSolution();
-  vector<VectorXd> x_sol = c3_curr_plan_->GetStateSolution();
+  vector<VectorXd> u_sol = PlanInputSolution();
+  vector<VectorXd> x_sol = PlanStateSolution();
+  const double plan_dt = PlanDt();  // The plan's knot spacing.
 
   MatrixXd knots = MatrixXd::Zero(n_x_, N_);
   VectorXd timestamps = VectorXd::Zero(N_);
@@ -1518,14 +1585,14 @@ void LLMC3Controller::UpdateC3ExecutionTrajectory(
     timestamps[i] =
         t_context +
         (!predicted && (joint_space_ || measurement_clock_) ? 0. : filtered_solve_time_) +
-        i * dt_;
+        i * plan_dt;
   }
 
   if (is_doing_c3_) {
-    if (filtered_solve_time_ < (N_ - 1) * dt_) {
-      int last_passed_index = filtered_solve_time_ / dt_;
+    if (filtered_solve_time_ < (N_ - 1) * plan_dt) {
+      int last_passed_index = filtered_solve_time_ / plan_dt;
       double fraction_to_next_index =
-          (filtered_solve_time_ / dt_) - (double)last_passed_index;
+          (filtered_solve_time_ / plan_dt) - (double)last_passed_index;
       x_pred_curr_plan_ =
           knots.col(last_passed_index) +
           fraction_to_next_index *
@@ -1566,7 +1633,7 @@ void LLMC3Controller::UpdateC3ExecutionTrajectory(
       const VectorXd& next = i + 1 < N_ ? x_sol[i + 1]
           : dynamically_feasible_curr_plan_[N_];
       acceleration.datapoints.col(i) =
-          (next.segment(n_q_, n_ee_) - x_sol[i].segment(n_q_, n_ee_)) / dt_;
+          (next.segment(n_q_, n_ee_) - x_sol[i].segment(n_q_, n_ee_)) / plan_dt;
     }
     c3_execution_lcm_traj_.AddTrajectory(acceleration.traj_name, acceleration);
   }
@@ -1722,7 +1789,7 @@ void LLMC3Controller::KeepTrackOfC3ModeProgress(
   // Check C3 plan cost if available.
   if (c3_curr_plan_) {
     double c3_cost = 0;
-    auto z_sol = c3_curr_plan_->GetFullSolution();
+    auto z_sol = PlanFullSolution();
     for (int i = 0; i < N_; i++) {
       VectorXd x_err = z_sol[i].head(n_x_) - x_lcs_final_des.get_value();
       VectorXd u_val = z_sol[i].tail(n_u_);
@@ -1799,6 +1866,7 @@ void LLMC3Controller::EndC3StageOnFailure(const std::string& why) const {
       "LLMC3Controller: {}; ending the C3 stage (the hand freezes and a new "
       "proposal is requested).", why);
   is_doing_c3_ = false;
+  lqr_policy_valid_ = false;
   prev_is_doing_c3_ = false;
   llm_sample_is_valid_ = false;
   prev_sample_input_ = reposition_target_;
@@ -1893,9 +1961,9 @@ void LLMC3Controller::OutputC3SolutionCurrPlanActor(
   c3_solution->u_sol_ = MatrixXf::Zero(n_u_, N_);
   c3_solution->time_vector_ = VectorXf::Zero(N_);
 
-  auto z_sol = c3_curr_plan_->GetFullSolution();
+  auto z_sol = PlanFullSolution();
   for (int i = 0; i < N_; i++) {
-    c3_solution->time_vector_(i) = t + i * dt_;
+    c3_solution->time_vector_(i) = t + i * PlanDt();
     c3_solution->x_sol_.col(i) = z_sol[i].segment(0, n_x_).cast<float>();
     c3_solution->lambda_sol_.col(i) =
         z_sol[i].segment(n_x_, n_lambda_).cast<float>();
@@ -1945,10 +2013,10 @@ void LLMC3Controller::OutputC3SolutionCurrPlanObject(
   c3_solution->lambda_sol_ = MatrixXf::Zero(n_lambda_, N_);
   c3_solution->u_sol_ = MatrixXf::Zero(n_u_, N_);
   c3_solution->time_vector_ = VectorXf::Zero(N_);
-  auto z_sol = c3_curr_plan_->GetFullSolution();
+  auto z_sol = PlanFullSolution();
 
   for (int i = 0; i < N_; i++) {
-    c3_solution->time_vector_(i) = t + i * dt_;
+    c3_solution->time_vector_(i) = t + i * PlanDt();
     c3_solution->x_sol_.col(i) = z_sol[i].segment(0, n_x_).cast<float>();
     c3_solution->lambda_sol_.col(i) =
         z_sol[i].segment(n_x_, n_lambda_).cast<float>();
@@ -2003,9 +2071,9 @@ void LLMC3Controller::OutputC3SolutionCurrPlan(
   double t = context.get_discrete_state(plan_start_time_index_)[0] +
              (joint_space_ ? 0. : filtered_solve_time_);
 
-  auto z_sol = c3_curr_plan_->GetFullSolution();
+  auto z_sol = PlanFullSolution();
   for (int i = 0; i < N_; i++) {
-    c3_solution->time_vector_(i) = t + i * dt_;
+    c3_solution->time_vector_(i) = t + i * PlanDt();
     c3_solution->x_sol_.col(i) = z_sol[i].segment(0, n_x_).cast<float>();
     c3_solution->lambda_sol_.col(i) =
         z_sol[i].segment(n_x_, n_lambda_).cast<float>();
@@ -2019,9 +2087,12 @@ void LLMC3Controller::OutputC3IntermediatesCurrPlan(
     C3Output::C3Intermediates* c3_intermediates) const {
   double t = context.get_discrete_state(plan_start_time_index_)[0] +
              (joint_space_ ? 0. : filtered_solve_time_);
-  auto z_sol_curr_plan = c3_curr_plan_->GetFullSolution();
-  auto delta_curr_plan = c3_curr_plan_->GetDualDeltaSolution();
-  auto w_curr_plan = c3_curr_plan_->GetDualWSolution();
+  auto z_sol_curr_plan = PlanFullSolution();
+  // The hybrid LQR has no ADMM duals.
+  auto delta_curr_plan = hybrid_lqr_ ? vector<VectorXd>(N_, VectorXd::Zero(n_z_))
+                                     : c3_curr_plan_->GetDualDeltaSolution();
+  auto w_curr_plan = hybrid_lqr_ ? vector<VectorXd>(N_, VectorXd::Zero(n_z_))
+                                 : c3_curr_plan_->GetDualWSolution();
 
   for (int i = 0; i < N_; i++) {
     c3_intermediates->time_vector_(i) = t + i * dt_;
@@ -2554,6 +2625,7 @@ void LLMC3Controller::OutputC3Inspection(
     layer.admm_iteration = iteration;
     layer.ok = ok;
     layer.slack_norm = 0;
+    layer.lambda_slack_norm = 0;
     layer.n_x = n_x_;
     layer.n_lambda = n_lambda_;
     layer.n_u = n_u_;
@@ -2629,10 +2701,13 @@ void LLMC3Controller::OutputC3Inspection(
       const auto& ql = rollout->GetForceSolution();
       layer = add_layer("mode-fixed QP", 3, -1, true, qx, ql,
                         rollout->GetInputSolution());
-      double slack = 0;
-      for (const auto& e : rollout->GetSlackSolution())
-        slack += e.squaredNorm();
-      layer->slack_norm = std::sqrt(slack);
+      double eta_slack = 0, lambda_slack = 0;
+      for (const auto& e : rollout->GetEtaSlackSolution())
+        eta_slack += e.squaredNorm();
+      for (const auto& e : rollout->GetLambdaSlackSolution())
+        lambda_slack += e.squaredNorm();
+      layer->slack_norm = std::sqrt(eta_slack);
+      layer->lambda_slack_norm = std::sqrt(lambda_slack);
       for (int k = 0; k < N_; ++k) set_forces(layer, k, step[k], ql[k], qx[k]);
     }
   }
@@ -2643,6 +2718,557 @@ void LLMC3Controller::OutputC3Inspection(
       (TimestampedVector<double>*)this->EvalVectorInput(context,
                                                         lcs_state_input_port_);
   UpdateModelContext(lcs_x->get_data());
+}
+
+// ---------------------------------------------------------------------------
+// Hybrid LQR low-level controller (set_hybrid_lqr).
+
+vector<VectorXd> LLMC3Controller::PlanFullSolution() const {
+  if (!hybrid_lqr_) return c3_curr_plan_->GetFullSolution();
+  if (static_cast<int>(lqr_plan_z_.size()) != N_)
+    return vector<VectorXd>(N_, VectorXd::Zero(n_z_));
+  return lqr_plan_z_;
+}
+
+vector<VectorXd> LLMC3Controller::PlanStateSolution() const {
+  if (!hybrid_lqr_) return c3_curr_plan_->GetStateSolution();
+  vector<VectorXd> x;
+  for (const auto& z : PlanFullSolution()) x.push_back(z.head(n_x_));
+  return x;
+}
+
+vector<VectorXd> LLMC3Controller::PlanInputSolution() const {
+  if (!hybrid_lqr_) return c3_curr_plan_->GetInputSolution();
+  vector<VectorXd> u;
+  for (const auto& z : PlanFullSolution())
+    u.push_back(z.segment(n_x_ + n_lambda_, n_u_));
+  return u;
+}
+
+namespace {
+// A resolved contact pair at a reference state: signed distance, the
+// contact-frame relative velocity Jacobian (rows: normal, two tangents; the
+// velocity of the witness point on geometry A relative to the one on B), and
+// the signed distance gradient with respect to q.
+struct PairGeometry {
+  double phi;
+  MatrixXd J;
+  RowVectorXd dphi_dq;
+};
+
+PairGeometry ComputePairGeometry(const MultibodyPlant<double>& plant,
+                                 const Context<double>& context,
+                                 const SortedPair<GeometryId>& pair) {
+  const auto& query =
+      plant.get_geometry_query_input_port()
+          .Eval<drake::geometry::QueryObject<double>>(context);
+  const auto& inspector = query.inspector();
+  const auto result =
+      query.ComputeSignedDistancePairClosestPoints(pair.first(), pair.second());
+  const int n_v = plant.num_velocities(), n_q = plant.num_positions();
+  MatrixXd J_A(3, n_v), J_B(3, n_v);
+  const auto witness_jacobian = [&](GeometryId id, const Vector3d& p_GC,
+                                    MatrixXd* J) {
+    const auto& body = *plant.GetBodyFromFrameId(inspector.GetFrameId(id));
+    const Vector3d p_BoC = inspector.GetPoseInFrame(id) * p_GC;
+    plant.CalcJacobianTranslationalVelocity(
+        context, drake::multibody::JacobianWrtVariable::kV, body.body_frame(),
+        p_BoC, plant.world_frame(), plant.world_frame(), J);
+  };
+  witness_jacobian(result.id_A, result.p_ACa, &J_A);
+  witness_jacobian(result.id_B, result.p_BCb, &J_B);
+  const Vector3d n = result.nhat_BA_W;
+  // Tangent basis orthogonal to n.
+  const Vector3d seed = std::abs(n.x()) < .9 ? Vector3d::UnitX() : Vector3d::UnitY();
+  const Vector3d t1 = n.cross(seed).normalized(), t2 = n.cross(t1);
+  Eigen::Matrix3d basis;
+  basis << n.transpose(), t1.transpose(), t2.transpose();
+  PairGeometry geometry;
+  geometry.phi = result.distance;
+  geometry.J = basis * (J_A - J_B);
+  // phi_dot = n^T J_rel v and v = N+(q) qdot.
+  MatrixXd N_plus(n_v, n_q);
+  VectorXd column(n_v);
+  for (int i = 0; i < n_q; ++i) {
+    plant.MapQDotToVelocity(context, VectorXd::Unit(n_q, i), &column);
+    N_plus.col(i) = column;
+  }
+  geometry.dphi_dq = geometry.J.row(0) * N_plus;
+  return geometry;
+}
+}  // namespace
+
+void LLMC3Controller::BuildHybridLQR(const LcmTrajectory& reference,
+                                     const VectorXd& goal, const VectorXd& x_now,
+                                     const LCSFactoryOptions& lcs_factory_options) const {
+  const auto build_start = std::chrono::steady_clock::now();
+  lqr_policy_valid_ = false;
+  const auto& knots = reference.GetTrajectory("lcs_position_reference");
+  const VectorXd times = knots.time_vector;
+  const MatrixXd positions = knots.datapoints;
+  const int num_knots = times.size();
+  DRAKE_THROW_UNLESS(positions.rows() == n_q_ && positions.cols() == num_knots &&
+                     num_knots >= 2 && positions.allFinite() && times.allFinite());
+  DRAKE_THROW_UNLESS(std::abs(times[0]) < 1e-6);
+  for (int i = 1; i < num_knots; ++i) DRAKE_THROW_UNLESS(times[i] > times[i - 1]);
+  DRAKE_THROW_UNLESS(lcs_factory_options.contact_model == "anitescu");
+
+  LCSFactoryOptions options = lcs_factory_options;
+  options.N = 1;
+  const double dt = options.dt;
+  DRAKE_THROW_UNLESS(dt > 0);
+  const int K = std::max(1, static_cast<int>(std::lround(
+                                hybrid_lqr_options_.horizon / dt)));
+  const int num_objects = controller_params_.num_objects;
+  const auto quaternion = [](const VectorXd& q, int offset) {
+    return Quaterniond(q[offset], q[offset + 1], q[offset + 2], q[offset + 3])
+        .normalized();
+  };
+
+  // Knot quaternions with consistent signs, then the dense reference at dt:
+  // actor coordinates and object positions interpolated linearly, object
+  // orientations by slerp; velocities are backward differences (zero at the
+  // start, which follows a reposition), as in the LCS's semi-implicit steps.
+  MatrixXd aligned = positions;
+  for (int object = 0; object < num_objects; ++object) {
+    const int offset = n_ee_ + 7 * object;
+    for (int i = 0; i < num_knots; ++i) {
+      aligned.col(i).segment<4>(offset).normalize();
+      if (i && aligned.col(i).segment<4>(offset).dot(
+                   aligned.col(i - 1).segment<4>(offset)) < 0)
+        aligned.col(i).segment<4>(offset) *= -1;
+    }
+  }
+  vector<VectorXd> q_ref(K + 1, VectorXd::Zero(n_q_));
+  for (int k = 0; k <= K; ++k) {
+    const double tau = std::min(k * dt, times[num_knots - 1]);
+    int i = 0;
+    while (i + 2 < num_knots && times[i + 1] <= tau) ++i;
+    const double alpha =
+        std::clamp((tau - times[i]) / (times[i + 1] - times[i]), 0., 1.);
+    q_ref[k] = (1 - alpha) * aligned.col(i) + alpha * aligned.col(i + 1);
+    for (int object = 0; object < num_objects; ++object) {
+      const int offset = n_ee_ + 7 * object;
+      const Quaterniond slerp = quaternion(aligned.col(i), offset)
+                                    .slerp(alpha, quaternion(aligned.col(i + 1), offset));
+      q_ref[k].segment<4>(offset) << slerp.w(), slerp.x(), slerp.y(), slerp.z();
+    }
+  }
+  vector<VectorXd> x_ref(K + 1, VectorXd::Zero(n_x_));
+  for (int k = 0; k <= K; ++k) {
+    x_ref[k].head(n_q_) = q_ref[k];
+    if (k == 0) continue;
+    auto v = x_ref[k].segment(n_q_, n_v_);
+    v.head(n_ee_) = (q_ref[k].head(n_ee_) - q_ref[k - 1].head(n_ee_)) / dt;
+    for (int object = 0; object < num_objects; ++object) {
+      const int offset = n_ee_ + 7 * object;
+      const AngleAxisd rotation(quaternion(q_ref[k], offset) *
+                                quaternion(q_ref[k - 1], offset).inverse());
+      double angle = rotation.angle();
+      Vector3d axis = rotation.axis();
+      if (angle > M_PI) angle -= 2 * M_PI;
+      v.segment<3>(n_ee_ + 6 * object) = axis * angle / dt;
+      v.segment<3>(n_ee_ + 6 * object + 3) =
+          (q_ref[k].segment<3>(offset + 4) - q_ref[k - 1].segment<3>(offset + 4)) / dt;
+    }
+  }
+
+  // Input bounds (as C3's input constraints).
+  VectorXd u_lower(n_u_), u_upper(n_u_);
+  for (int i = 0; i < n_u_; ++i) {
+    if (joint_space_) {
+      const double effort =
+          plant_.get_joint_actuator(drake::multibody::JointActuatorIndex(i))
+              .effort_limit();
+      u_lower[i] = -effort;
+      u_upper[i] = effort;
+    } else {
+      const auto& limits = i % 3 == 2 ? sampling_c3_options_.u_vertical_limits
+                                      : sampling_c3_options_.u_horizontal_limits;
+      u_lower[i] = limits[0];
+      u_upper[i] = limits[1];
+    }
+  }
+
+  // Contact resolution and modes at every reference state; each step's LCS
+  // with its mode fixed.
+  struct StepData {
+    vector<SortedPair<GeometryId>> pairs;
+    vector<PairGeometry> geometry;
+    vector<int> offsets, counts;
+    // touching: within contact_distance (Drake signed distance); in_contact:
+    // touching and loaded (some cone edge active); sliding: loaded on some
+    // but not all of its edges.
+    vector<bool> touching, in_contact, sliding;
+    MatrixXd M;
+  };
+  vector<StepData> data(K);
+  HybridLQRProblem problem;
+  problem.x_ref = x_ref;
+  problem.steps.resize(K);
+  problem.u_ref.resize(K);
+  int min_contacts = 1 << 30, max_contacts = 0;
+  for (int k = 0; k < K; ++k) {
+    UpdateModelContext(x_ref[k]);
+    auto& step_data = data[k];
+    step_data.pairs = GetResolvedContactPairs(
+        plant_, *context_, contact_pairs_, sampling_c3_options_.resolve_contacts_to,
+        sampling_c3_options_.num_friction_directions_per_contact.value(), false);
+    LCSFactory factory(plant_, *context_, plant_ad_, *context_ad_,
+                       step_data.pairs, options);
+    const LCS lcs = factory.GenerateLCS();
+    LCSStep lcs_step{lcs.A()[0], lcs.B()[0], lcs.D()[0], lcs.E()[0],
+                     lcs.F()[0], lcs.H()[0], lcs.d()[0], lcs.c()[0]};
+    DRAKE_THROW_UNLESS(lcs_step.D.cols() == n_lambda_);
+    step_data.M.resize(n_v_, n_v_);
+    plant_.CalcMassMatrix(*context_, &step_data.M);
+    const vector<int> friction = options.ResolveNumFrictionDirections();
+    // Drake's signed distance decides which resolved pairs touch; the
+    // nonnegative contact impulses that best explain the predicted step decide
+    // which of their friction-cone edges carry load (all: sticking; some:
+    // sliding against the slip; none: touching but unloaded). Active contacts
+    // therefore only push.
+    vector<int> candidates;
+    int offset = 0;
+    for (size_t c = 0; c < step_data.pairs.size(); ++c) {
+      const int count = 2 * friction.at(c);
+      const PairGeometry geometry =
+          ComputePairGeometry(plant_, *context_, step_data.pairs[c]);
+      step_data.touching.push_back(geometry.phi <= hybrid_lqr_options_.contact_distance);
+      if (step_data.touching.back()) {
+        for (int j = 0; j < count; ++j) candidates.push_back(offset + j);
+        // A touching pair is closed at the reference: drop its gap phi/dt
+        // from the Anitescu rows (LCSFactory's c), so the mode's equality
+        // rows constrain only deviations rather than closing a predicted
+        // millimeter gap within one step.
+        lcs_step.c.segment(offset, count).array() -= geometry.phi / dt;
+      }
+      step_data.geometry.push_back(geometry);
+      step_data.offsets.push_back(offset);
+      step_data.counts.push_back(count);
+      offset += count;
+    }
+    const VectorXd impulses =
+        FitContactImpulses(lcs_step, x_ref[k], x_ref[k + 1], candidates);
+    const double load_tolerance = 1e-6 * std::max(impulses.maxCoeff(), 1e-9);
+    // The fit decides whether a touching pair carries load; the predicted
+    // motion decides how. A pair whose predicted relative motion at its
+    // witness points slips (tangential speed above slide_speed) slides: only
+    // its cone edge most opposed to the slip is active (Anitescu's sliding
+    // mode, one equality: no penetration, the slip itself free). Otherwise
+    // it sticks: every edge is active. (Loading several edges of a sliding
+    // contact makes its rows velocity equalities that, over a few supports,
+    // pin the object kinematically: no input can then move it.)
+    const MatrixXd M_D = step_data.M * lcs_step.D.bottomRows(n_v_);
+    const VectorXd& v_next = x_ref[k + 1].segment(n_q_, n_v_);
+    vector<int> active;
+    int contacts = 0;
+    for (size_t c = 0; c < step_data.pairs.size(); ++c) {
+      const int offset = step_data.offsets[c], count = step_data.counts[c];
+      bool loaded = false;
+      for (int j = 0; j < count; ++j)
+        loaded = loaded || impulses[offset + j] > load_tolerance;
+      const double slip = (step_data.geometry[c].J.bottomRows(2) * v_next).norm();
+      const bool sliding = loaded && slip > hybrid_lqr_options_.slide_speed;
+      if (sliding) {
+        // The edge with the smallest gap velocity (M D's column is the
+        // edge's Jacobian up to a positive factor).
+        int best = 0;
+        double lowest = std::numeric_limits<double>::infinity();
+        for (int j = 0; j < count; ++j) {
+          const double rate = M_D.col(offset + j).dot(v_next);
+          if (rate < lowest) {
+            lowest = rate;
+            best = j;
+          }
+        }
+        active.push_back(offset + best);
+      } else if (loaded) {
+        for (int j = 0; j < count; ++j) active.push_back(offset + j);
+      }
+      step_data.in_contact.push_back(loaded);
+      step_data.sliding.push_back(sliding);
+      contacts += loaded;
+    }
+    min_contacts = std::min(min_contacts, contacts);
+    max_contacts = std::max(max_contacts, contacts);
+    problem.steps[k] = FixContactMode(lcs_step, active);
+    // Tuning diagnostic: where the input's path to the object vanishes, at
+    // the first step whose actor contact (pair 0) is loaded.
+    static bool explained = false;
+    if (std::getenv("LQR_DEBUG") && !explained && !step_data.in_contact.empty() &&
+        step_data.in_contact[0]) {
+      explained = true;
+      const int object_v = n_q_ + n_ee_;
+      MatrixXd S = MatrixXd::Zero(active.size(), n_lambda_);
+      for (size_t i = 0; i < active.size(); ++i) S(i, active[i]) = 1;
+      const MatrixXd F_SS = S * lcs_step.F * S.transpose();
+      Eigen::JacobiSVD<MatrixXd> f_svd(F_SS);
+      std::cout << "LQRDBG explain k=" << k << " active " << active.size()
+                << " |B_obj raw| " << lcs_step.B.middleRows(object_v, 6).norm()
+                << " |H_S| " << (S * lcs_step.H).norm()
+                << " |D_S obj| " << (lcs_step.D * S.transpose()).middleRows(object_v, 6).norm()
+                << "\n  F_SS sv " << f_svd.singularValues().transpose()
+                << "\n  H_S rows " << (S * lcs_step.H).rowwise().norm().transpose()
+                << "\n  B_m obj rows (u -> object v) " << problem.steps[k].B.middleRows(object_v, 6)
+                << "\n  B raw actor rows " << lcs_step.B.middleRows(n_q_, n_ee_)
+                << "\n  D actor contact cols, actor v rows "
+                << lcs_step.D.block(n_q_, 0, n_ee_, step_data.counts[0])
+                << "\n  D actor contact cols, object v rows "
+                << lcs_step.D.block(object_v, 0, 6, step_data.counts[0]) << std::endl;
+    }
+    // Reference input: with the fitted (pushing-only) contact impulses, the
+    // input that best explains the predicted step in the full LCS, within the
+    // input bounds. (The mode-fixed step is unsuitable: its active rows move
+    // the touching bodies together whatever the input.)
+    const VectorXd residual =
+        x_ref[k + 1] - lcs_step.A * x_ref[k] - lcs_step.D * impulses - lcs_step.d;
+    MatrixXd normal = lcs_step.B.transpose() * lcs_step.B;
+    const double scale = std::max(normal.diagonal().maxCoeff(), 1e-12);
+    normal.diagonal().array() += 1e-8 * scale;
+    problem.u_ref[k] = normal.ldlt()
+                           .solve(lcs_step.B.transpose() * residual)
+                           .cwiseMax(u_lower)
+                           .cwiseMin(u_upper);
+  }
+
+  // Saltation matrices at contact transitions between consecutive steps.
+  problem.saltation.assign(K, MatrixXd::Identity(n_x_, n_x_));
+  int transitions = 0;
+  const auto flow = [&](int k) {
+    const auto& step = problem.steps[k];
+    return VectorXd((step.A * x_ref[k] + step.B * problem.u_ref[k] + step.d -
+                     x_ref[k]) / dt);
+  };
+  for (int k = 0; k + 1 < K; ++k) {
+    const auto& before = data[k];
+    const auto& after = data[k + 1];
+    // Contact changes are geometric (a pair starts or stops touching); a
+    // touching pair whose load the impulse fit shifts between cone edges or
+    // drops only changes the active rows.
+    const auto touching = [](const StepData& step_data, const SortedPair<GeometryId>& pair) {
+      for (size_t c = 0; c < step_data.pairs.size(); ++c)
+        if (step_data.pairs[c] == pair) return static_cast<bool>(step_data.touching[c]);
+      return false;
+    };
+    const VectorXd f_minus = flow(k), f_plus = flow(k + 1);
+    MatrixXd xi = MatrixXd::Identity(n_x_, n_x_);
+    bool changed = false;
+    // Contact made: plastic impact on the new contact, guard phi = 0.
+    for (size_t c = 0; c < after.pairs.size(); ++c) {
+      if (!after.in_contact[c] || touching(before, after.pairs[c])) continue;
+      const auto& geometry = after.geometry[c];
+      const MatrixXd J = after.sliding[c] ? MatrixXd(geometry.J.topRows(1))
+                                          : geometry.J;
+      MatrixXd R = MatrixXd::Identity(n_x_, n_x_);
+      R.bottomRightCorner(n_v_, n_v_) = ImpactVelocityReset(after.M, J);
+      RowVectorXd g_x = RowVectorXd::Zero(n_x_);
+      g_x.head(n_q_) = geometry.dphi_dq;
+      xi = Saltation(R, f_minus, f_plus, g_x) * xi;
+      changed = true;
+    }
+    // Contact broken: guard on the contact's normal impulse (the sum of its
+    // cone edges), no reset.
+    for (size_t c = 0; c < before.pairs.size(); ++c) {
+      if (!before.in_contact[c] || touching(after, before.pairs[c])) continue;
+      const RowVectorXd g_x = problem.steps[k]
+                                  .Lx.middleRows(before.offsets[c], before.counts[c])
+                                  .colwise()
+                                  .sum();
+      xi = Saltation(MatrixXd::Identity(n_x_, n_x_), f_minus, f_plus, g_x) * xi;
+      changed = true;
+    }
+    if (changed) {
+      problem.saltation[k] = xi;
+      ++transitions;
+      if (std::getenv("LQR_DEBUG"))
+        std::cout << "LQRDBG saltation k=" << k << " |Xi - I|="
+                  << (xi - MatrixXd::Identity(n_x_, n_x_)).norm()
+                  << " max " << (xi - MatrixXd::Identity(n_x_, n_x_)).cwiseAbs().maxCoeff()
+                  << std::endl;
+    }
+  }
+
+  // Cost: C3's Q and R toward the subgoal (and optionally the reference).
+  VectorXd target = goal;
+  for (int object = 0; object < num_objects; ++object) {
+    const int offset = n_ee_ + 7 * object;
+    target.segment<4>(offset).normalize();
+    if (target.segment<4>(offset).dot(x_ref[K].segment<4>(offset)) < 0)
+      target.segment<4>(offset) *= -1;
+  }
+  problem.x_goal = target;
+  // C3's Q and R (Q_, R_ from UpdateCostMatrices; gamma discounts C3's knots
+  // and is not applied over the LQR's steps). Each step's state cost is
+  // expanded about the reference state: quadratic terms toward the subgoal,
+  // and, with C3's quaternion-dependent cost, each object's orientation cost
+  // weight * angle(q, q_goal)^2 by its second-order expansion about the
+  // REFERENCE quaternion: gradient weight * grad f(q_ref_k) and Hessian C3's
+  // regularized weight * H(q_ref_k) (C3 evaluates H at the measured one).
+  problem.Q.assign(K + 1, Q_.front());
+  problem.Q.back() = Q_.back();
+  problem.stage_gradient.resize(K + 1);
+  const bool quaternion_cost = sampling_c3_options_.use_quaternion_dependent_cost &&
+                               crossed_cost_switching_threshold_;
+  for (int k = 0; k <= K; ++k) {
+    if (quaternion_cost)
+      for (int object = 0; object < num_objects; ++object) {
+        const int offset = n_ee_ + 7 * object;
+        problem.Q[k].block(offset, offset, 4, 4) = QuaternionCostBlock(
+            x_ref[k].segment<4>(offset), target.segment<4>(offset));
+      }
+    problem.stage_gradient[k] = problem.Q[k] * (x_ref[k] - target);
+    if (quaternion_cost)
+      for (int object = 0; object < num_objects; ++object) {
+        const int offset = n_ee_ + 7 * object;
+        problem.stage_gradient[k].segment<4>(offset) =
+            sampling_c3_options_.q_quaternion_dependent_weight *
+            gradient_of_squared_quaternion_angle_difference(
+                x_ref[k].segment<4>(offset), target.segment<4>(offset));
+      }
+  }
+  problem.Q_ref.clear();
+  for (const auto& Q : problem.Q)
+    problem.Q_ref.push_back(hybrid_lqr_options_.reference_weight * Q);
+  problem.R.assign(K, R_.front());
+
+  if (std::getenv("LQR_DEBUG")) {
+    for (int k : {0, 10, 19, 20, 21, 30, 60, K - 1}) {
+      if (k >= K) continue;
+      const auto& step = problem.steps[k];
+      const VectorXd defect = step.A * x_ref[k] + step.B * problem.u_ref[k] + step.d - x_ref[k + 1];
+      const VectorXd lambda = step.Lx * x_ref[k] + step.Lu * problem.u_ref[k] + step.lc;
+      std::cout << "LQRDBG step " << k << " |defect| " << defect.norm()
+                << " defect v " << defect.tail(n_v_).transpose()
+                << "\n  max|A| " << step.A.cwiseAbs().maxCoeff() << " max|B| "
+                << step.B.cwiseAbs().maxCoeff() << " lambda " << lambda.transpose()
+                << "\n  contacts:";
+      for (size_t c = 0; c < data[k].pairs.size(); ++c)
+        std::cout << " [phi " << data[k].geometry[c].phi << (data[k].in_contact[c] ? (data[k].sliding[c] ? " slide" : " stick") : " unloaded") << "]";
+      std::cout << std::endl;
+    }
+  }
+  if (std::getenv("LQR_DEBUG"))
+    std::cout << "LQRDBG goal " << target.transpose() << "\n  diag Q "
+              << problem.Q[0].diagonal().transpose() << "\n  diag QN "
+              << problem.Q[K].diagonal().transpose() << "\n  diag R "
+              << problem.R[0].diagonal().transpose() << "\n  x_ref K "
+              << x_ref[K].transpose() << std::endl;
+  lqr_policy_ = SolveHybridLQR(problem);
+  // Tuning diagnostic: per step, the input's reach into the object velocities
+  // (object rows of the mode-fixed B), the policy's gain on object position
+  // error, and the loaded contacts (s: sticking, l: sliding, -: unloaded or
+  // apart).
+  if (std::getenv("LQR_DEBUG")) {
+    const int object_v = n_q_ + n_ee_;
+    for (int k = 0; k < K; k += std::max(1, K / 25)) {
+      // Reach of the inputs over the next 10 steps into the object's
+      // position and velocity (rows of the 10-step controllability matrix).
+      MatrixXd reach = MatrixXd::Zero(n_x_, 0);
+      MatrixXd transition = MatrixXd::Identity(n_x_, n_x_);
+      for (int j = std::min(K - 1, k + 9); j >= k; --j) {
+        const MatrixXd B_j = problem.saltation[j] * problem.steps[j].B;
+        MatrixXd extended(n_x_, reach.cols() + n_u_);
+        extended << reach, transition * B_j;
+        reach = extended;
+        transition = transition * problem.saltation[j] * problem.steps[j].A;
+      }
+      MatrixXd object_rows(13 * num_objects, reach.cols());
+      for (int object = 0; object < num_objects; ++object) {
+        object_rows.middleRows(13 * object, 7) = reach.middleRows(n_ee_ + 7 * object, 7);
+        object_rows.middleRows(13 * object + 7, 6) = reach.middleRows(object_v + 6 * object, 6);
+      }
+      const Eigen::JacobiSVD<MatrixXd> svd(object_rows);
+      std::cout << "LQRDBG mode k=" << k << " t=" << k * dt << " |B_obj| "
+                << problem.steps[k].B.middleRows(object_v, 6).norm()
+                << " reach10 sv " << svd.singularValues().head(3).transpose()
+                << " |K_objpos| "
+                << lqr_policy_.gain[k].middleCols(n_ee_, 7 * num_objects).norm()
+                << " |K_actor| " << lqr_policy_.gain[k].leftCols(n_ee_).norm()
+                << " contacts ";
+      for (size_t c = 0; c < data[k].pairs.size(); ++c)
+        std::cout << (data[k].in_contact[c] ? (data[k].sliding[c] ? 'l' : 's') : '-');
+      std::cout << std::endl;
+    }
+  }
+  lqr_policy_valid_ = true;
+  lqr_dt_ = dt;
+  lqr_goal_ = goal;
+  UpdateModelContext(x_now);
+  const double build_ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
+                                                build_start)
+          .count();
+  drake::log()->info(
+      "LLMC3Controller: hybrid LQR over {} steps of {} s ({} reference knots): "
+      "{}-{} contacts per step, {} mode transitions, built in {:.0f} ms",
+      K, dt, num_knots, min_contacts, max_contacts, transitions, build_ms);
+}
+
+void LLMC3Controller::ComputeHybridLQRPlan(const VectorXd& x_init, bool in_stage,
+                                           double time) const {
+  lqr_plan_z_.assign(N_, VectorXd::Zero(n_z_));
+  dynamically_feasible_curr_plan_.assign(N_ + 1, x_init);
+  if (!in_stage || !lqr_policy_valid_) {
+    // Repositioning: hold the plan's initial state (the executor follows the
+    // reposition trajectory).
+    for (auto& z : lqr_plan_z_) z.head(n_x_) = x_init;
+    return;
+  }
+  const int K = lqr_policy_.num_steps();
+  const double tau = time - lqr_stage_start_;
+  const int k0 = std::clamp(static_cast<int>(std::floor(tau / lqr_dt_ + 1e-9)), 0, K - 1);
+  VectorXd x0 = x_init;
+  const auto& reference = lqr_policy_.problem.x_ref[k0];
+  for (int object = 0; object < controller_params_.num_objects; ++object) {
+    const int offset = n_ee_ + 7 * object;
+    if (x0.segment<4>(offset).dot(reference.segment<4>(offset)) < 0)
+      x0.segment<4>(offset) *= -1;
+  }
+  VectorXd u_lower(n_u_), u_upper(n_u_);
+  for (int i = 0; i < n_u_; ++i) {
+    if (joint_space_) {
+      const double effort =
+          plant_.get_joint_actuator(drake::multibody::JointActuatorIndex(i))
+              .effort_limit();
+      u_lower[i] = -effort;
+      u_upper[i] = effort;
+    } else {
+      const auto& limits = i % 3 == 2 ? sampling_c3_options_.u_vertical_limits
+                                      : sampling_c3_options_.u_horizontal_limits;
+      u_lower[i] = limits[0];
+      u_upper[i] = limits[1];
+    }
+  }
+  vector<VectorXd> x, u, lambda;
+  RolloutHybridLQR(
+      lqr_policy_, x0, k0, N_, u_lower, u_upper,
+      [this](VectorXd* state) { NormalizeObjectQuaternions(state); }, &x, &u,
+      &lambda);
+  for (int i = 0; i < N_; ++i) {
+    lqr_plan_z_[i].head(n_x_) = x[i];
+    lqr_plan_z_[i].segment(n_x_, n_lambda_) = lambda[i];
+    lqr_plan_z_[i].segment(n_x_ + n_lambda_, n_u_) = u[i];
+  }
+  for (int i = 0; i <= N_; ++i) dynamically_feasible_curr_plan_[i] = x[i];
+  // Tuning diagnostic: reference vs measured state and the plan.
+  if (std::getenv("LQR_DEBUG")) {
+    const auto& ref = lqr_policy_.problem.x_ref[k0];
+    std::cout << "LQRDBG tau=" << tau << " k0=" << k0
+              << "\n  x_ref q " << ref.head(n_q_).transpose()
+              << "\n  x_ref v " << ref.tail(n_v_).transpose()
+              << "\n  x     q " << x0.head(n_q_).transpose()
+              << "\n  x     v " << x0.tail(n_v_).transpose()
+              << "\n  u_ref " << lqr_policy_.problem.u_ref[k0].transpose()
+              << "\n  ff    " << lqr_policy_.feedforward[k0].transpose()
+              << "\n  u0    " << u[0].transpose()
+              << "\n  |K|   " << lqr_policy_.gain[k0].norm()
+              << "\n  xN  q " << x[N_].head(n_q_).transpose()
+              << "\n  x1  v " << x[1].tail(n_v_).transpose()
+              << "\n  lam0  " << lambda[0].transpose()
+              << "\n  Xi-I  " << (lqr_policy_.problem.saltation[k0] - MatrixXd::Identity(n_x_, n_x_)).norm()
+              << std::endl;
+  }
 }
 
 }  // namespace systems

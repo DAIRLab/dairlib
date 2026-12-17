@@ -136,25 +136,9 @@ struct OscParams {
   double controller_frequency;
   bool publish_debug_info;
   // wuji_osc_controller (joint OSC QP; --joint_pd: joint PD executor).
-  VectorXd JointSpaceKp, JointSpaceKd, W_posture, W_reposition;
+  VectorXd JointSpaceKp, JointSpaceKd, W_posture;
   VectorXd joint_pd_kp, joint_pd_kd;
   double joint_pd_damping_limit, joint_pd_reference_speed;
-  // Optional (in-hand tasks): while no C3 plan is tracked (start, hold,
-  // reposition), servo the reference with this implicit joint stiffness
-  // (N m/rad, ImplicitJointServo) so a posture can squeeze a held object.
-  std::optional<VectorXd> hold_joint_stiffness;
-  // Optional, with hold_joint_stiffness: that servo's damping ratio on each
-  // joint's own inertia (default 1). A finger carrying the object moves much
-  // more inertia than its own, so critical damping of the bare joint rings.
-  std::optional<double> hold_damping_ratio;
-  // Optional, with hold_joint_stiffness: while holding, each fingertip
-  // (distal link) within hold_grasp_distance (m) of the object pushes into it
-  // along its surface normal (feedforward J^T f): about hold_grasp_force (N;
-  // 0 allowed; scaled per finger so the squeezes cancel), plus, for the
-  // fingertips under the object (normal more than 0.5 down), an equal share of
-  // its weight carried by normal force. The force, not a deflection of the
-  // soft simulated contact, holds the object.
-  std::optional<double> hold_grasp_force, hold_grasp_distance;
   double joint_acceleration, joint_velocity, joint_limit_horizon,
       reposition_joint_speed, flatten_tolerance, settled_joint_velocity,
       non_tip_clearance, max_plan_age, contact_torque_compensation;
@@ -181,15 +165,10 @@ struct OscParams {
     WUJI_VISIT(JointSpaceKp);
     WUJI_VISIT(JointSpaceKd);
     WUJI_VISIT(W_posture);
-    WUJI_VISIT(W_reposition);
     WUJI_VISIT(joint_pd_kp);
     WUJI_VISIT(joint_pd_kd);
     WUJI_VISIT(joint_pd_damping_limit);
     WUJI_VISIT(joint_pd_reference_speed);
-    WUJI_VISIT(hold_joint_stiffness);
-    WUJI_VISIT(hold_damping_ratio);
-    WUJI_VISIT(hold_grasp_force);
-    WUJI_VISIT(hold_grasp_distance);
     WUJI_VISIT(joint_acceleration);
     WUJI_VISIT(joint_velocity);
     WUJI_VISIT(joint_limit_horizon);
@@ -261,6 +240,13 @@ struct Settings {
   // C3 keeps the cube center within this (m) of the palm centerline, world
   // x = 0 (CubeCenterlineConstraint); negative: no constraint.
   double cube_max_dx = -1;
+  // C3 keeps the cube center within this (m) of the C3 subgoal's cube center
+  // along world y (CubeBandConstraint): with cube_max_dx, a box that keeps
+  // the cube on the palm; negative: no constraint.
+  double cube_max_dy = -1;
+  // C3 keeps the cube center at world y >= this (m): it can't slide down the
+  // palm toward the wrist (CubeMinConstraint); NaN: no constraint.
+  double cube_min_y = std::numeric_limits<double>::quiet_NaN();
   // C3 keeps the object from going into the palm (PalmDepthConstraint): its
   // center at least the object's smallest resting depth from the palm
   // surface, less this (m) of allowed sink; negative: no constraint.
@@ -567,9 +553,6 @@ class WujiControl {
                     const MatrixXd& velocities = MatrixXd{},
                     double reference_time = -1,
                     const MatrixXd& accelerations = MatrixXd{});
-  void SetMeasuredTorques(const VectorXd& torque, double time);
-  // osc hold_grasp_force: the fingertips' feedforward hold torque at (q, cube).
-  VectorXd GraspHoldTorque(const VectorXd& q, const VectorXd& cube);
   // The sim's state was edited (figure mode): drop the reference and hold the
   // measured posture until the next one.
   void Restart() {
@@ -578,6 +561,9 @@ class WujiControl {
     have_torque_plan_ = false;
     reference_time_ = -1;
   }
+  // Sim only: the measured generalized contact torques on the hand, a fraction
+  // (osc contact_torque_compensation) of which enters the OSC dynamics.
+  void SetMeasuredTorques(const VectorXd& torque, double time);
   VectorXd Compute(const VectorXd& q, const VectorXd& v, const VectorXd& cube,
                    double t, bool repositioning = false);
   bool ready() const { return ready_; }
@@ -588,17 +574,8 @@ class WujiControl {
   const VectorXd& reference_q() const { return q_ref_; }
   const MatrixXd& cartesian_force_plan() const { return cartesian_forces_; }
   const VectorXd& cartesian_force_target() const { return force_target_; }
-  // Joint-space alternative to force tracking: the OSC is told to expect the
-  // plan's generalized contact reaction (M vdot + C - g - u_plan), so it
-  // outputs C3's planned joint torque when that contact happens, whichever
-  // links touch the object.
-  void set_torque_feedforward(bool on, double limit = 0) {
-    torque_feedforward_ = on;
-    feedforward_limit_ = limit;
-  }
   // Joint PD in place of the OSC QP: torque = Kp (q_ref - q) + Kd (v_ref - v)
-  // + C3's planned torque while tracking a plan with --torque_feedforward
-  // (it already holds gravity), else gravity compensation. Gains are torque
+  // + gravity compensation. Gains are torque
   // gains per joint (N m/rad, N m s/rad); empty: the OSC.
   // The PD reference follows q_ref at most `reference_speed` (rad/s; <= 0:
   // no limit) and the position error is clamped to +-`max_error` (rad; <= 0:
@@ -638,12 +615,8 @@ class WujiControl {
   std::unique_ptr<Context> plant_context_, osc_context_;
   std::unique_ptr<systems::controllers::OperationalSpaceControl> osc_;
   std::array<systems::controllers::JointSpaceTrackingData*, 5> tasks_{};
-  std::shared_ptr<drake::solvers::BoundingBoxConstraint> accel_bounds_;
   VectorXd q_ref_, v_ref_, sample_, last_torque_, times_;
-  VectorXd command_stiffness_;
-  MatrixXd positions_, velocities_, torques_, cartesian_forces_, reactions_;
-  bool torque_feedforward_ = false;
-  double feedforward_limit_ = 0;  // Per joint (N m); 0: unbounded.
+  MatrixXd positions_, velocities_, torques_, cartesian_forces_;
   VectorXd pd_kp_, pd_kd_, pd_reference_;
   double pd_reference_speed_ = 0, pd_max_error_ = 0, pd_plan_filter_ = 0,
          pd_damping_limit_ = 0;
@@ -673,6 +646,15 @@ void MergeBaseFingerLinksForContactResolution(
 // QP stays feasible).
 systems::LLMC3Controller::StateConstraint CubeCenterlineConstraint(
     double max_dx, const VectorXd& x, int cube_position_index);
+// C3 state constraint |x[index] - center| <= half_width on one cube center
+// coordinate (index: its entry in the state x), loosened on a side to the
+// measured value when the measured cube is already past it.
+systems::LLMC3Controller::StateConstraint CubeBandConstraint(
+    double center, double half_width, const VectorXd& x, int index);
+// C3 state constraint x[index] >= min on one cube center coordinate, loosened
+// to the measured value when the measured cube is already below it.
+systems::LLMC3Controller::StateConstraint CubeMinConstraint(
+    double min, const VectorXd& x, int index);
 // C3 state constraint keeping the object (center at x[cube_position_index])
 // out of the palm, linear along the palm normal n (world): n . center >=
 // level + (the object's smallest resting depth, any attitude) - max_penetration.
@@ -705,6 +687,10 @@ class WujiC3Controller {
               double time, bool force_c3 = false);
   systems::LLMC3Controller& controller() { return *controller_; }
   const Context& context() const { return *context_; }
+  // Hybrid LQR mode: the LLM's predicted LCS positions for the next stage.
+  void SetLQRReference(const lcmt_saved_traj& reference) {
+    controller_->get_input_port_lqr_reference().FixValue(context_.get(), reference);
+  }
 
  private:
   SamplingC3ControllerParams params_;
@@ -841,12 +827,6 @@ class WujiOscSystem final : public drake::systems::LeafSystem<double> {
   // the reposition paths (wuji_LLM_{c3,pd}_controller --controller_reposition)
   // and publish them on the same channel as C3 plans / PD playback.
   void set_controller_reposition(bool on) { controller_reposition_ = on; }
-  // See WujiControl::set_torque_feedforward (use without force tracking).
-  void set_torque_feedforward(bool on, double limit = 0) {
-    torque_feedforward_ = on;
-    feedforward_limit_ = limit;
-    control_->set_torque_feedforward(on, limit);
-  }
   // See WujiControl::set_joint_pd.
   void set_joint_pd(const VectorXd& kp, const VectorXd& kd,
                     double reference_speed = 0, double max_error = 0,
@@ -897,8 +877,6 @@ class WujiOscSystem final : public drake::systems::LeafSystem<double> {
   Settings settings_;
   bool force_tracking_, continuous_c3_, trajectory_playback_;
   bool controller_reposition_{false};
-  bool torque_feedforward_ = false;
-  double feedforward_limit_ = 0;
   drake::systems::AbstractStateIndex output_state_;
   mutable std::unique_ptr<WujiControl> control_;
 };
@@ -959,6 +937,11 @@ class WujiC3System final : public drake::systems::LeafSystem<double> {
   // Test only: once a C3 stage starts, never end it (the radio's force-C3
   // switch), so C3 keeps running on the subgoal after reaching it.
   void KeepC3AfterEntry(bool keep) { keep_c3_ = keep; }
+  // Hybrid LQR about the LLM's predicted states in place of C3 (full model,
+  // LLM mode): get_input_port_lqr_reference carries the predicted LCS
+  // positions (query_wuji_lqr.py).
+  void EnableHybridLQR(const systems::LLMC3Controller::HybridLQROptions& options);
+  const auto& get_input_port_lqr_reference() const { return get_input_port(5); }
 
  private:
   struct Output {
@@ -984,6 +967,7 @@ class WujiC3System final : public drake::systems::LeafSystem<double> {
   Settings settings_;
   bool continuous_c3_;
   bool keep_c3_{false};
+  std::optional<systems::LLMC3Controller::HybridLQROptions> hybrid_lqr_;
   bool c3_inspection_{false};
   double goal_yaw_;
   drake::systems::AbstractStateIndex output_state_;

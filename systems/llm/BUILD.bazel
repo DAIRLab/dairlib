@@ -5,6 +5,7 @@ py_library(
     srcs = [
         "query_LLM.py",
         "query_LLM_pd.py",
+        "query_LLM_lqr.py",
     ] + glob(["llm_query/*.py"]),
     deps = ["//lcmtypes:lcmtypes_robot_py"],
 )
@@ -12,4 +13,5 @@ py_library(
 exports_files([
     "query_LLM.py",
     "query_LLM_pd.py",
+    "query_LLM_lqr.py",
 ])

@@ -454,7 +454,8 @@ void C3Inspector::PrintSelection(const lcmt_c3_inspection& message) {
   std::cout << "[C3 inspector] step " << selected_ + 1 << "/"
             << message.num_layers << ": " << data.name
             << (data.ok ? "" : " (QP failed)");
-  if (data.kind == 3) std::cout << ", slack " << data.slack_norm;
+  if (data.kind == 3)
+    std::cout << ", slack eta " << data.slack_norm << " lambda " << data.lambda_slack_norm;
   std::cout << ", solve " << message.solve_count << " at "
             << message.utime * 1e-6 << " s"
             << (playback_ ? " (recorded)" : "") << ", knot "

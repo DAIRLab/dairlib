@@ -3,6 +3,14 @@
 query_wuji for wuji_LLM_c3_controller --task=<task>.
 
     wuji_cube_yaw_driver.py [--task cube/palm_up] [--yaw_deg 30] [--lcm_url URL]
+    wuji_cube_yaw_driver.py --goal=default_pose [--goal_pose_file FILE] ...
+
+--goal=default_pose: the subgoal is instead the pose the visualizer gives the
+task's saved cube default (parameters/cube_pose_default.yaml, or
+--goal_pose_file): bazel-bin/examples/wuji/wuji_cube_place prints it (the
+same placement and height as the visualizer and the sim). --yaw_deg is then
+unused. For pushing the cube from elsewhere on the palm back to that default
+(examples/c3_inspector/wuji_cube_push_up.pmd).
 
 As examples/wuji/test/palm_down_c3/trial.py does: once the cube has settled
 (--settle seconds after the first state), the subgoal is the measured cube
@@ -14,6 +22,7 @@ as new) is published, so the controller repositions trivially and C3 resumes
 on the same subgoal: C3 works in receding horizon on the one yaw goal.
 """
 import argparse
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -51,6 +60,10 @@ def main():
     parser.add_argument("--yaw_deg", type=float, default=30.0)
     parser.add_argument("--settle", type=float, default=3.0)
     parser.add_argument("--first_sample", choices=("start", "measured"), default="start")
+    parser.add_argument("--goal", choices=("yaw", "default_pose"), default="yaw")
+    parser.add_argument("--goal_pose_file", default="",
+                        help="--goal=default_pose: slider pose file (empty: the task's "
+                             "parameters/cube_pose_default.yaml)")
     parser.add_argument("--lcm_url", default="udpm://239.255.76.67:7667?ttl=0")
     args = parser.parse_args()
     parameters.use_task(args.task)
@@ -61,7 +74,17 @@ def main():
     bus.subscribe("WUJI_CUBE_STATE", lambda _, d: last.update(cube=lcmt_object_state.decode(d)))
     bus.subscribe("WUJI_STATE", lambda _, d: last.update(hand=lcmt_robot_output.decode(d)))
     bus.subscribe("WUJI_C3_DEBUG", lambda _, d: last.update(debug=lcmt_sampling_c3_debug.decode(d)))
-    print(f"[wuji yaw driver] task {args.task}, yaw {args.yaw_deg} deg", flush=True)
+    default_goal = None
+    if args.goal == "default_pose":
+        place = [str(REPO / "bazel-bin/examples/wuji/wuji_cube_place"), f"--task={args.task}"]
+        if args.goal_pose_file:
+            place.append(f"--pose_file={args.goal_pose_file}")
+        out = subprocess.run(place, cwd=REPO, capture_output=True, text=True, check=True).stdout
+        default_goal = np.array([float(v) for v in out.strip().splitlines()[-1].split()])
+        assert default_goal.size == 7, out
+        print(f"[wuji yaw driver] task {args.task}, goal: the saved default pose", flush=True)
+    else:
+        print(f"[wuji yaw driver] task {args.task}, yaw {args.yaw_deg} deg", flush=True)
     while "cube" not in last:
         bus.handle_timeout(100)
     settle_until = time.monotonic() + args.settle
@@ -75,6 +98,8 @@ def main():
     q = pose[:4] / np.linalg.norm(pose[:4])
     half = np.radians(args.yaw_deg) / 2
     goal = np.r_[qmul([np.cos(half), 0, 0, np.sin(half)], q), pose[4:7]]
+    if default_goal is not None:
+        goal = default_goal
     print(f"[wuji yaw driver] subgoal {np.round(goal, 4).tolist()}", flush=True)
     nudges, was_c3, off_since = 0, False, None
     while True:

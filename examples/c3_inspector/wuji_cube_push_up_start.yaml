@@ -1,0 +1,10 @@
+# Start of wuji_cube_push_up.pmd: the visualizer's cube sliders open here
+# (wuji_visualizer --cube_pose_default_file), so the sim starts here. The middle
+# of the palm, 33.5 mm toward the wrist from the task's saved default
+# (examples/wuji/cube/palm_up/parameters/cube_pose_default.yaml), same x and
+# turn. "save cube pose as default" in that pmd writes this file.
+x_mm: 2.0
+y_mm: 70.0
+roll_deg: 0
+pitch_deg: 1.0
+yaw_deg: 0

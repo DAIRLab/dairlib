@@ -1,0 +1,96 @@
+Workspace convention: each finger has its own XY box centered on its reference initial fingertip position, extending 0.14 m independently in X and Y (a 0.28 m square). World Z remains [0.015, 0.121445855766] m. Supplied sample bounds already include the 0.003 m inward margin. Reposition paths bypass these boxes.
+Keep the jack's model origin within 0.08 m of the workspace center (world XY [0, 0]) throughout repositioning and manipulation. Choose intermediate and final goals within 0.05 m of that center. Measure both distances as Euclidean distance in XY.
+Choose sample locations that leave at least 5 mm of clearance between each finger stalk and every object, measured between the closest points on their collision surfaces.
+
+TASK
+
+Select the next intermediate pose per configured object, simultaneous three-fingertip sample set, and predicted fingertip and object states for the hybrid LQR. Apply the initial message's completion rule, stable-target requirement, model conventions, closest-feature behavior, workspaces, clearances, reset rules, and output contract.
+
+The target is the LQR's tracking reference over the 5 s stage, and your predicted states are the motion it is linearized about. Choose samples, predicted states and target that describe a credible, physically consistent stage on a route to the labeled goal. Do not assume the previous target was reached.
+
+CURRENT INPUT
+
+Configured object count: {num_objects}
+Observed object poses: {object current poses}
+Final object poses: {object final poses}
+Completion: the jack is done once its position error is at most 0.0133 m AND its angular error is at most 0.1 rad. The experiment ends, with no further queries, as soon as the jack first meets this tolerance.
+Budget: the whole task has a budget of 15 repositions. Each proposal that is executed (the fingertips reposition to your samples and then the hybrid LQR runs) uses one; proposals that are rejected or whose repositioning times out do not count. The experiment ends after the 15th, so make each one count.
+Per-finger workspaces: {trifinger workspaces}
+Execution history: {execution history}
+
+Use accompanying measured fingertip/object states and velocities, reset status, contacts, costs, limits, elapsed execution time, solver diagnostics, and tracking/saturation data. Mark missing evidence as unknown. Use available commands and observations as history; do not assume private planning notes from previous calls persist.
+
+The hybrid LQR starts at the returned centers. It is computed once per stage from your predicted states: the configured contact pairs resolved and their modes (in contact within 1 mm; sticking or sliding) fixed at every predicted state, the dynamics linearized about them, saltation matrices at predicted contact changes, and time-varying feedback toward your target for 5 s. You choose targets, reset samples and the predicted motion, which is the contact schedule: the controller cannot add contacts or contact changes your prediction lacks. The contact model selects its closest features at each predicted state. Nearby geometry and a feasible push do not by themselves make a prediction the hand can follow.
+
+1. UPDATE THE OBSERVED ARRANGEMENT AND ATTEMPT HISTORY
+
+Compare the current state with the previous observation and intended milestone. Reconstruct changes in labeled orientation, ground support, XY position, height, motion, and accessible contact sides. Preserve actual tilt and velocity. Keep completed objects at their observed poses and undisturbed.
+
+Distinguish productive progress, a useful unexpected arrangement, and no demonstrated progress. A small pose change can reflect meaningful access improvement only if the geometry or measurements support that claim. Reduced tracking error alone does not prove the intended support/access transition occurred.
+
+Associate relevant attempts with their starting labeled arrangement and access, target, samples, measured execution, and outcome. Detect revisits or alternating between similar arrangements with unchanged access. Use supplied observation precision/uncertainty when deciding whether something changed; do not invent thresholds.
+
+2. LOCATE THE EARLIEST SUPPORTED FAILURE
+
+Check the following distinctions using available evidence:
+- Reset did not reach the samples, disturbed the object, or produced different initial states than assumed.
+- The fingertips did not acquire the predicted contacts, or acquired them later or elsewhere than predicted.
+- Physical contact differed from the modeled/intended feature, including a closest-feature switch or stalk contact.
+- Contact was established but supplied the wrong direction, insufficient useful moment, opposing forces, or an easier motion that reduced some cost while frustrating the stage.
+- Useful motion began but later lost leverage, contact access, workspace, or local incentive.
+- Solver/model predictions were not realized because of execution, modeling, or tracking discrepancies.
+
+Do not diagnose these from object pose alone. In particular, distinguish no finger motion from finger motion without useful object response. Use contact logs, controls, predicted states, solver diagnostics, and measured motion when available. A successful solver status is not evidence of useful execution, and a static object does not uniquely identify a solver failure.
+
+Tie any retry to a specific correction of the earliest plausible failure. For each proposed correction, determine what physical or optimization condition changes and why that change helps. Different coordinates, a closer quaternion, a larger error, or additional execution time are not corrections by themselves. More time is plausible for a slow productive stage; it does not by itself repair a predicted motion the hand cannot produce.
+
+Preserve a productive incomplete target if its contact mechanism and continuation remain valid. If execution evidence is ambiguous, choose a correction useful across plausible causes. Use an information-gathering proposal only if available subsequent measurements can distinguish its outcomes and it preserves a viable goal route; do not sacrifice a stage to an unobservable diagnosis.
+
+3. RECONNECT THE CURRENT STATE TO THE LABELED GOAL
+
+Compare continuing the productive route with a genuinely different way to resolve the obstruction. Reconstruct route state from retained commands and observations if no explicit route record is supplied. Work forward from the actual observation and backward from the labeled goal, checking the final transition as well as the first.
+
+Each route must connect physically meaningful arrangements through accessible contacts, feasible reactions, and workspace-compatible motion. Check that each transition enables the next. Verify ordered pose composition in a consistent frame; matching supporting features does not establish the correct labeled orientation. Do not assume any remaining translation or rotation can be corrected freely.
+
+Select a stable next milestone with an observable success condition and a concrete later action it enables. Check support geometry/height and stability without fingertip forces through withdrawal. Preserve observed tilt in the starting state; do not confuse that observation with permission to return an unstable target.
+
+Use history to downgrade failed sample-target/contact mechanisms under comparable conditions. Do not blacklist every action from a pose because one mechanism failed. Reject unchanged cycles and reversals of productive progress unless a newly identified obstruction or necessary prerequisite justifies them. Reject unchanged cycles and reversals of productive progress unless a newly identified obstruction or necessary prerequisite justifies them. Reject unchanged cycles and reversals of productive progress unless a newly identified obstruction or necessary prerequisite justifies them.
+
+4. REBUILD AND TEST THE SAMPLE-TARGET PAIR
+
+For each active finger, determine the nearest feature selected by the configured contact model, the first physical surface along plausible acquisition, the normal/compressive directions, and the useful lever arm. Check competing nearby features and whether plausible pose/tracking errors change the selected contact or its effect. Do not assume the controller will bypass the closest feature to reach a preferred one.
+
+Evaluate the full set: available combined forces/moments, ground reactions, earliest acquisition, and what happens while other contacts are absent. Designated support/idle fingers stay near their predicted states only through feedback, and the contact order is the one your predicted states contain. For tipping, check the actual support boundary, signed moment, gravity, and sliding with supplied bounds.
+
+Compute actual surface gaps with fingertip geometry, not the 0.013 m center-clearance requirement alone. Use supplied velocities, acceleration, and speed/input limits to check that your predicted acquisition and object response are feasible in their predicted times.
+
+Check that the predicted object motion is mechanically consistent with the predicted contacts (normals, lever arms, friction, ground reactions) and moves toward the INTERMEDIATE target, which the LQR's cost pulls toward; a predicted motion away from it must be brief and necessary. Use supplied costs and penalties; the completion metric is not necessarily the controller cost.
+
+Check representative later predicted states for closest-feature changes, loss of leverage, opposing contacts, or workspace limits. A successful first increment does not prove the full milestone is reachable. Every later contact maneuver the stage needs must appear in your predicted states within the 5 s.
+
+Prefer samples with useful contacts under plausible perturbations and room for corrective motion, while keeping acquisition short enough to matter. Check all articulated links/stalks when data permit. Do not equate large clearance, symmetric placement, or an arbitrary larger moment arm with robustness.
+
+If available, evaluate the actual hybrid LQR from the proposed samples, predicted states and reset-consistent object state. Inspect controls, predicted versus realized progress, constraints, contacts/features, and solver diagnostics. Keep unevaluated candidates explicitly qualitative in your assessment; do not invent evaluation results.
+
+5. SELECT AND VALIDATE
+
+Prioritize credible initiation, sustained local progress, and stable handoff. Then compare remaining execution effort, support changes, reversals, reacquisitions, and all-finger reset costs. Choose the farthest useful stable milestone your predicted states can reach within 5 s without another reset or strategic decision. If no stable target passes, revise the route or samples rather than quietly substituting a transient target.
+
+Apply all initial-message checks to rounded outputs:
+- Normalized poses, completed objects unchanged, all three samples in fixed order.
+- All nine sample coordinates within the intersected bounds; sampling margin applied once.
+- At least 0.013 m center-to-surface clearance against every object AND physical fingertip clearance.
+- All three reset legs from current measured centers when available, including waiting fingers, separating departures, separation of at least 0.020 m in the staggered schedule, ground/object collisions, articulated feasibility, and any object motion during withdrawal.
+- Closest-feature identity or safe ambiguity, first physical contact, acquisition feasibility, and useful local objective effect after rounding.
+- Plausible later contact motions within execution/robot limits; no claimed guarantee for unknown future controls.
+- Correct stable support height, viability after all-finger withdrawal, and next-contact access along the goal route.
+
+Keep every finger feasible, including nominally idle fingers. Never invent measurements, limits, cost values, validated forces, or timing guarantees. Keep route analysis and diagnosis out of the required output.
+
+OUTPUT
+
+Return one intermediate pose per configured object, including completed objects at their current observed poses, and samples for fingertip_1, fingertip_2, fingertip_3 in that order. After the predicted-states JSON block of the runtime output contract, return exactly {response line count} lines matching the format below. Include no explanation or extra fields.
+
+{subgoal output format}
+
+Output length: your whole response, including your private reasoning, is limited to 20,000 tokens. Anything past that limit is cut off, and a cut-off response cannot be used. Keep your reasoning brief and leave room to write the complete required output.

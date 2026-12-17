@@ -310,8 +310,11 @@ void TrifingerLlmController::Update(
                                                      trajectory_);
     }
     Advance(*pd_, x, time);
-  } else
+  } else {
+    if (c3_->hybrid_lqr() && lqr_reference_.num_trajectories > 0)
+      c3_->get_input_port_lqr_reference().FixValue(context_.get(), lqr_reference_);
     Advance(*c3_, x, time);
+  }
   clear_c3_sample_ = false;
   if (reposition_timed_out_ && !active_) {
     debug_.mode_switch_reason = systems::kRepositionTimeout;
@@ -454,7 +457,9 @@ VectorXd Decode(const lcmt_c3_state& m) {
 }  // namespace
 int RunController(const Settings& settings, const std::string& lcm_url,
                   int steps, bool pd, bool manual_start, bool spline,
-                  bool sampling, const std::string& inspection_channel) {
+                  bool sampling, const std::string& inspection_channel,
+                  const systems::LLMC3Controller::HybridLQROptions* lqr,
+                  const std::string& lqr_channel) {
   DRAKE_THROW_UNLESS(pd || !spline);
   DRAKE_THROW_UNLESS(!sampling || (!pd && !manual_start));
   TrifingerLlmController planner(settings, pd, spline);
@@ -462,6 +467,7 @@ int RunController(const Settings& settings, const std::string& lcm_url,
   if (sampling) sampler = std::make_unique<TrifingerSamplingC3>(settings);
   if (manual_start) planner.RequireStart();
   if (!pd) planner.set_c3_inspection_channel(inspection_channel);
+  if (lqr) planner.EnableHybridLQR(*lqr);
   RobotModel robot;
   systems::RobotOutputReceiver receiver(robot.plant);
   auto receiver_context = receiver.CreateDefaultContext();
@@ -494,6 +500,11 @@ int RunController(const Settings& settings, const std::string& lcm_url,
   int64_t radio_count = 0;
   bool radio_start = false;
   int64_t sample_count = 0, subgoal_count = 0, trajectory_count = 0;
+  std::unique_ptr<drake::lcm::Subscriber<lcmt_saved_traj>> lqr_reference;
+  if (lqr)
+    lqr_reference = std::make_unique<drake::lcm::Subscriber<lcmt_saved_traj>>(
+        &bus, lqr_channel);
+  int64_t lqr_reference_count = 0;
   double last_time = -1;
   int updates = 0;
   int published_evaluation = 0;
@@ -535,6 +546,10 @@ int RunController(const Settings& settings, const std::string& lcm_url,
     if (trajectory.count() != trajectory_count) {
       planner.SetTrajectory(trajectory.message());
       trajectory_count = trajectory.count();
+    }
+    if (lqr_reference && lqr_reference->count() != lqr_reference_count) {
+      planner.SetLQRReference(lqr_reference->message());
+      lqr_reference_count = lqr_reference->count();
     }
     // Only the latest radio message is seen each update, so a start is a
     // rising edge between updates; trifinger_manual_start holds it 0.5 s.
@@ -603,6 +618,7 @@ int RunController(const Settings& settings, const std::string& lcm_url,
 }  // namespace dairlib::trifinger_llm
 
 #ifndef DAIRLIB_TRIFINGER_NO_MAIN
+#include "systems/controllers/hybrid_lqr_flags.h"
 DEFINE_string(task, "yaw_180", "Trifinger task: yaw_180, pivot, jack or anything");
 DEFINE_string(lcm_url, "udpm://239.255.76.67:7667?ttl=0", "LCM URL");
 DEFINE_string(
@@ -626,9 +642,14 @@ DEFINE_bool(sampling, false,
 DEFINE_string(do_final_rollout, "",
               "Override C3Options::do_final_rollout (final LCS rollout + "
               "mode-fixed QP): true or false; empty keeps the YAML's");
-DEFINE_double(rollout_slack_cost, 0,
-              "Override rollout_slack_costs with this one value for every "
-              "contact variable (<= 0 keeps the YAML's)");
+DEFINE_double(rollout_lambda_slack_cost, 0,
+              "Override rollout_lambda_slack_costs (mode-fixed QP lambda-slack "
+              "cost) with this one value for every contact variable (<= 0 "
+              "keeps the YAML's)");
+DEFINE_double(rollout_eta_slack_cost, 0,
+              "Override rollout_eta_slack_costs (mode-fixed QP eta-slack "
+              "cost) with this one value for every contact variable (<= 0 "
+              "keeps the YAML's)");
 DEFINE_int32(topple_arm, -1,
              "--manual: topple over this jack arm (0-2) instead of a random "
              "one");
@@ -713,7 +734,8 @@ int main(int argc, char** argv) {
   gflags::ParseCommandLineFlags(&argc, &argv, true);
   dairlib::trifinger_llm::Settings settings(FLAGS_controller_parameters, FLAGS_task);
   settings.controller.sampling_c3_options.OverrideFinalRollout(
-      FLAGS_do_final_rollout, FLAGS_rollout_slack_cost);
+      FLAGS_do_final_rollout, FLAGS_rollout_lambda_slack_cost,
+      FLAGS_rollout_eta_slack_cost);
   const unsigned seed =
       FLAGS_goal_seed < 0 ? std::random_device{}() : FLAGS_goal_seed;
   if (FLAGS_manual) {
@@ -728,8 +750,11 @@ int main(int argc, char** argv) {
   if (FLAGS_profile_c3_steps > 0)
     return ProfileC3(settings, FLAGS_profile_c3_steps);
   DRAKE_THROW_UNLESS(!FLAGS_sampling || FLAGS_task == "jack");
+  const auto lqr = dairlib::systems::HybridLQROptionsFromFlags();
+  DRAKE_THROW_UNLESS(!FLAGS_hybrid_lqr || !FLAGS_sampling);
   return dairlib::trifinger_llm::RunController(
       settings, FLAGS_lcm_url, FLAGS_steps, false, FLAGS_manual, false,
-      FLAGS_sampling, FLAGS_c3_inspection_channel);
+      FLAGS_sampling, FLAGS_c3_inspection_channel,
+      FLAGS_hybrid_lqr ? &lqr : nullptr, FLAGS_lqr_reference_channel);
 }
 #endif

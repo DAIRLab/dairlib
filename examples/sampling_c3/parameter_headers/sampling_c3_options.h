@@ -329,11 +329,12 @@ struct SamplingC3Options : C3Options, LCSFactoryOptions {
 
   // Command-line override of the final rollout + mode-fixed QP
   // (c3/core/c3_with_rollout.h) in both tracking modes: do_final_rollout
-  // "true" or "false" ("" keeps the YAML's), and slack_cost > 0 sets
-  // rollout_slack_costs to that one value (the controller applies it to
+  // "true" or "false" ("" keeps the YAML's), and lambda_slack_cost > 0 /
+  // eta_slack_cost > 0 set rollout_lambda_slack_costs /
+  // rollout_eta_slack_costs to that one value (the controller applies it to
   // every contact variable).
   void OverrideFinalRollout(const std::string& do_final_rollout,
-                            double slack_cost) {
+                            double lambda_slack_cost, double eta_slack_cost) {
     if (!do_final_rollout.empty() && do_final_rollout != "true" &&
         do_final_rollout != "false")
       throw std::runtime_error(
@@ -342,8 +343,10 @@ struct SamplingC3Options : C3Options, LCSFactoryOptions {
     for (C3Options* options : {&c3_options_pose, &c3_options_position}) {
       if (!do_final_rollout.empty())
         options->do_final_rollout = do_final_rollout == "true";
-      if (slack_cost > 0)
-        options->rollout_slack_costs = std::vector<double>{slack_cost};
+      if (lambda_slack_cost > 0)
+        options->rollout_lambda_slack_costs = std::vector<double>{lambda_slack_cost};
+      if (eta_slack_cost > 0)
+        options->rollout_eta_slack_costs = std::vector<double>{eta_slack_cost};
     }
   }
 
@@ -452,10 +455,11 @@ struct SamplingC3Options : C3Options, LCSFactoryOptions {
     c3_options->final_augmented_cost_contact_indices =
         final_augmented_cost_contact_indices;
     // Final rollout + mode-fixed QP (c3/core/c3_with_rollout.h). The
-    // controller expands a single rollout_slack_costs entry to every contact
-    // variable (LLMC3Controller).
+    // controller expands a single rollout_lambda_slack_costs /
+    // rollout_eta_slack_costs entry to every contact variable (LLMC3Controller).
     c3_options->do_final_rollout = do_final_rollout;
-    c3_options->rollout_slack_costs = rollout_slack_costs;
+    c3_options->rollout_lambda_slack_costs = rollout_lambda_slack_costs;
+    c3_options->rollout_eta_slack_costs = rollout_eta_slack_costs;
     c3_options->rollout_active_lambda_tolerance =
         rollout_active_lambda_tolerance;
     c3_options->rollout_quaternion_indices = rollout_quaternion_indices;

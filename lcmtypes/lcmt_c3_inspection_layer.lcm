@@ -16,7 +16,8 @@ struct lcmt_c3_inspection_layer
   int8_t kind;             // see lcmt_c3_inspection
   int32_t admm_iteration;  // kind 0: the ADMM iteration (admm_iter: final QP)
   boolean ok;              // the QP solved (false: C3 / the rollout QP fell back)
-  float slack_norm;        // kind 3: |mode constraint slack|, else 0
+  float slack_norm;        // kind 3: |eta-slack ε_η| of the mode constraints, else 0
+  float lambda_slack_norm; // kind 3: |lambda-slack ε_λ| of the mode constraints, else 0
 
   int32_t num_states;      // N + 1
   int32_t num_steps;       // N

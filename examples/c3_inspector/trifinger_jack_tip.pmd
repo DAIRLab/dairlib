@@ -23,7 +23,7 @@ group "controllers" {
         host = "localhost";
     }
     cmd "c3_rollout" {
-        exec = "bazel-bin/examples/trifinger_LLM/trifinger_LLM_c3_controller --task=jack --manual --topple_arm=1 --goal_seed=0 --c3_inspection_channel=C3_INSPECTION --do_final_rollout=true --rollout_slack_cost=1e4";
+        exec = "bazel-bin/examples/trifinger_LLM/trifinger_LLM_c3_controller --task=jack --manual --topple_arm=1 --goal_seed=0 --c3_inspection_channel=C3_INSPECTION --do_final_rollout=true";
         host = "localhost";
     }
     cmd "c3_no_rollout" {

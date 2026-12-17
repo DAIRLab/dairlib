@@ -22,6 +22,7 @@
 #include "goal_generator.h"
 #include "multibody/multibody_utils.h"
 #include "systems/controllers/LLM_c3_controller.h"
+#include "systems/controllers/hybrid_lqr_flags.h"
 #include "systems/controllers/c3_inspection_publisher.h"
 #include "systems/framework/lcm_driven_loop.h"
 #include "systems/franka_kinematics.h"
@@ -70,9 +71,14 @@ DEFINE_string(demo_name, "jacktoy",
 DEFINE_string(do_final_rollout, "",
               "Override C3Options::do_final_rollout (final LCS rollout + "
               "mode-fixed QP): true or false; empty keeps the YAML's");
-DEFINE_double(rollout_slack_cost, 0,
-              "Override rollout_slack_costs with this one value for every "
-              "contact variable (<= 0 keeps the YAML's)");
+DEFINE_double(rollout_lambda_slack_cost, 0,
+              "Override rollout_lambda_slack_costs (mode-fixed QP lambda-slack "
+              "cost) with this one value for every contact variable (<= 0 "
+              "keeps the YAML's)");
+DEFINE_double(rollout_eta_slack_cost, 0,
+              "Override rollout_eta_slack_costs (mode-fixed QP eta-slack "
+              "cost) with this one value for every contact variable (<= 0 "
+              "keeps the YAML's)");
 DEFINE_string(c3_inspection_channel, "",
               "Publish every C3 solve's ADMM QPs, LCS rollout and mode-fixed "
               "QP (lcmt_c3_inspection) on this channel for the C3 inspector "
@@ -140,7 +146,8 @@ int DoMain(int argc, char* argv[]) {
   SamplingC3LcmChannels lcm_channel_params =
       drake::yaml::LoadYamlFile<SamplingC3LcmChannels>(lcm_channels_file);
   controller_params.sampling_c3_options.OverrideFinalRollout(
-      FLAGS_do_final_rollout, FLAGS_rollout_slack_cost);
+      FLAGS_do_final_rollout, FLAGS_rollout_lambda_slack_cost,
+      FLAGS_rollout_eta_slack_cost);
   SamplingC3Options sampling_c3_options = controller_params.sampling_c3_options;
 
   // Create a Franka-only plant (no need to add walls to this).
@@ -595,6 +602,15 @@ int DoMain(int argc, char* argv[]) {
   }
   if (is_block_ramp_demo) {
     controller->set_tilt_footprint(BlockRampTiltFootprint());
+  }
+  if (FLAGS_hybrid_lqr) {
+    // Hybrid LQR about the LLM's predicted states (query_LLM_lqr.py).
+    controller->set_hybrid_lqr(systems::HybridLQROptionsFromFlags());
+    auto reference_sub =
+        builder.AddSystem(LcmSubscriberSystem::Make<dairlib::lcmt_saved_traj>(
+            FLAGS_lqr_reference_channel, &lcm));
+    builder.Connect(reference_sub->get_output_port(),
+                    controller->get_input_port_lqr_reference());
   }
   if (!FLAGS_c3_inspection_channel.empty()) {
     controller->set_c3_inspection(true);

@@ -21,11 +21,14 @@ q_init_wuji_left: [-0.33970956883628, 0.041392550747478, 0.27842969068473, 0.180
                    -0.035013729372489, 0.00057532750500486, 0.94355588849242, 0.66480736579722,
                    0.013237329622964, -0.0084376956823246, 0.81871573995422, 0.56584974984012,
                    -0.20874445808246, 0.14410562059376, 1.1954893077162, 0.54640131523484]
-# 2026-12-16: the user's saved default (wuji_visualizer "save cube pose as default",
-# parameters/cube_pose_default.yaml): x 1.0, y 103.5 mm, unturned, on the palm pads and
-# the leveled first-link pads; z = first palm touch + 0.5 mm (CubePlacer).
+# 2026-12-16: the cube at rest on q_init_wuji (cube_pose_default.yaml: x -5.9, y 97.7 mm,
+# pitch 1.3 deg), on the palm pads and the leveled first-link pads. The previous default
+# (x 1.0, y 103.5 mm, unturned, dropped 2 mm) tipped 6.7 deg toward the fingers: the ring
+# finger starts overlapping the middle finger, springs off it and pushes the cube. This is
+# where the cube settled when dropped at (-6, 97.5) mm (the still region is about x -7..-4,
+# y 95.5..99.5 mm); started here with no drop it moves < 0.2 mm, turns < 0.01 deg in 15 s.
 # Quaternion WXYZ, then world XYZ. The left-hand loader mirrors world X.
-q_init_objects: [[1, 0, 0, 0, 0.001, 0.1035, 0.054152]]
+q_init_objects: [[0.999931, -0.000699, 0.011718, -0.000625, -0.005853, 0.097731, 0.053946]]
 
 ### Wuji command-loss behavior ###
 # Hold the measured posture when commands stop; never drive back to q_init.

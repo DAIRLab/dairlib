@@ -171,7 +171,7 @@ int Main() {
                        plant.GetVelocities(pc, robot_instance), object);
   };
   // As trifinger_LLM_c3_controller: noise on the jack pose (velocity kept),
-  // independent per measurement time.
+  // Gauss-Markov (tau = 0.3 s) per measurement time.
   const bool noisy = FLAGS_pos_noise > 0 || FLAGS_ang_noise_deg > 0;
   systems::ObjectPoseNoise pose_noise(
       noisy, FLAGS_noise_seed, Vector3d::Constant(FLAGS_pos_noise),

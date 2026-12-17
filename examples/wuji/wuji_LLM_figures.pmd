@@ -61,7 +61,7 @@ group "operator" {
 
 group "controllers" {
     cmd "wuji_osc" {
-        exec = "bazel-bin/examples/wuji/wuji_osc_controller --glove_covers --hand=right --yaw_grasp --force_tracking=false --grasp=shelf_user_yaw0 --torque_feedforward --controller_reposition --controller_frequency=1000";
+        exec = "bazel-bin/examples/wuji/wuji_osc_controller --glove_covers --hand=right --yaw_grasp --force_tracking=false --grasp=shelf_user_yaw0 --controller_reposition --controller_frequency=1000";
         host = "localhost";
     }
     cmd "wuji_LLM_c3" {

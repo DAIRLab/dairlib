@@ -96,12 +96,16 @@ q_quaternion_dependent_regularizer_fraction: 0
 # After the C3 solve, roll the LCS out with C3's inputs (relinearizing each
 # step) and solve a QP with the rollout's contact mode fixed; its solution
 # replaces C3's (a failed LCP or QP falls back to the previous solution).
-# Off here; the controllers' --do_final_rollout / --rollout_slack_cost
-# override these. rollout_slack_costs: one value, applied to every contact
-# variable. The mode-fixed QP's quaternion cost mirrors C3's quaternion-
-# dependent cost (same index, weight, regularizer).
-do_final_rollout: false
-rollout_slack_costs: [1.0e+4]
+# On by default; the controllers' --do_final_rollout /
+# --rollout_lambda_slack_cost / --rollout_eta_slack_cost
+# override these. The mode constraints' slack costs: rollout_lambda_slack_costs
+# (lambda-slack) and rollout_eta_slack_costs (eta-slack), one value each, applied
+# to every contact variable; the lambda-slack is priced far higher, so the QP
+# does not use lambda values the rollout's contact mode forbids. The mode-fixed QP's quaternion cost mirrors
+# C3's quaternion-dependent cost (same index, weight, regularizer).
+do_final_rollout: true
+rollout_lambda_slack_costs: [1.0e+8]
+rollout_eta_slack_costs: [1.0e+4]
 rollout_active_lambda_tolerance: 1.0e-5
 rollout_quaternion_indices: [20]  # each object's quaternion in the LCS state
 rollout_quaternion_weight: 300000  # = q_quaternion_dependent_weight

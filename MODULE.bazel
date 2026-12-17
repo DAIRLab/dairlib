@@ -91,47 +91,11 @@ bazel_dep(name = "c3")
 git_override(
     module_name = "c3",
     remote = "https://github.com/DAIRLab/c3.git",
-    commit = "3cf7979f4724b17b05ca83cd88289929f04738b4",
-    patches = [
-        # 3cf7979 is on eric/c3_with_rollout (final rollout + mode-fixed QP,
-        # LCP failure detection in the rollout; no lambda bounds/thresholds),
-        # which forked from main before the commits dairlib uses (traj_eval,
-        # lcmt_generators/c3_output/contact_evaluator, the LCSFactoryOptions
-        # rework, Drake 1.51 MobyLcpSolver). This merges main @ 5c08cb2 (the
-        # previous pin) into it; the patches below are rebased onto the merge.
-        "//tools/workspace/c3:main_into_c3_with_rollout.patch",
-        "//tools/workspace/c3:stage_constraints.patch",
-        # Test penalize_input_change's value, not whether it is set.
-        "//tools/workspace/c3:penalize_input_change.patch",
-        # C3::AddAccelerationCost: allow a leading sub-block of the velocities
-        # (n_q + n_v <= n_x; dairlib passes acceleration_cost_num_v).
-        "//tools/workspace/c3:acceleration_cost.patch",
-        # GeomGeomCollider: normalize contact normals; fall back to world +z
-        # when Drake returns a NaN/zero normal at degenerate configurations.
-        "//tools/workspace/c3:contact_normal_fallback.patch",
-        # C3::SetFallbackSolution: hold x0 with the previous solve's inputs
-        # (not zero inputs) when the QP fails.
-        "//tools/workspace/c3:fallback_previous_inputs.patch",
-        # C3::last_solve_failed(): true when the last Solve used the fallback
-        # (a QP failed); LLMC3Controller then ends the C3 stage.
-        "//tools/workspace/c3:solve_failure_flag.patch",
-        # C3::SetRecordIterates: keep every ADMM QP solution and the solution
-        # before the final rollout replaces it (C3 inspector visualization).
-        "//tools/workspace/c3:record_iterates.patch",
-        # Final rollout: an LCP or mode-fixed QP failure falls back as a
-        # failed C3 QP does (hold x0 with the previous solve's inputs,
-        # last_solve_failed()), instead of keeping the base C3 solution or
-        # using the rollout trajectory.
-        "//tools/workspace/c3:rollout_lcp_failure_fallback.patch",
-        # AddLinearConstraint(STATE) (C3's QPs and the mode-fixed rollout QP):
-        # every planned state x_1..x_N, the terminal one included (it was
-        # x_1..x_{N-1}, so the last knot could leave the joint limits).
-        "//tools/workspace/c3:terminal_state_constraints.patch",
-    ],
-    patch_strip = 1,
-    # GNU patch: the merge patch touches files that end without a newline at
-    # e7d6c71, and Bazel's built-in patcher rejects "\ No newline" markers.
-    patch_tool = "patch",
+    # eric/c3_with_rollout: final rollout + mode-fixed QP, with main merged in
+    # and the changes dairlib used to patch in (stage constraints, fallbacks,
+    # recorded iterates, terminal state constraints, separate λ/η mode slacks,
+    # elastic state constraints in the mode-fixed QP).
+    commit = "e6b210e7f93414a7d2d708ca741d4431d497c60c",
 )
 
 

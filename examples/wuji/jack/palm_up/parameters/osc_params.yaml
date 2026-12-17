@@ -44,27 +44,22 @@ JointSpaceKd: [22, 22, 22, 22,
                22, 22, 22, 22,
                22, 22, 22, 22,
                22, 22, 22, 22]
-# Posture task weights while tracking C3 (W_posture) and repositioning
-# (W_reposition). Keep the posture task strong in C3; dropping it by 100x
-# excites the fingers' redundant joint motion when changing from repositioning.
+# Joint posture task weights (one weight in every mode, as the Franka OSC).
 W_posture: [1, 1, 1, 1,
             1, 1, 1, 1,
             1, 1, 1, 1,
             1, 1, 1, 1,
             1, 1, 1, 1]
-W_reposition: [1, 1, 1, 1,
-               1, 1, 1, 1,
-               1, 1, 1, 1,
-               1, 1, 1, 1,
-               1, 1, 1, 1]
 force_tracking: false
-# Partial sampled reaction compensation preserves finite contact impedance.
-# Full cancellation winds up force against obstructed C3 position targets.
+# Sim only (the sim's measured joint contact torques): this fraction of the
+# measured generalized contact torques enters the OSC dynamics as a known
+# external force, while force tracking is off. Full cancellation winds up force
+# against obstructed C3 position targets.
 contact_torque_compensation: 0.5
 
 ### wuji_osc_controller --joint_pd: joint PD executor for joint-space C3 ###
 # No OSC QP: torque = joint_pd_kp (q_plan - q) + joint_pd_kd (v_plan - v)
-# + C3's planned torque (--torque_feedforward), on the latest plan's
+# + gravity compensation, on the latest plan's
 # first-order hold; N m/rad and N m s/rad (torque gains, unlike JointSpaceKp/Kd
 # above, which are acceleration gains for the QP). Tuned on C3-shaped dummy
 # plans (test/fingertip_c3/dummy_trial.sh, jitter_score.py): Kp barely changes

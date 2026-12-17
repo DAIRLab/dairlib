@@ -23,6 +23,10 @@ struct TaskParams {
   std::string lcs_palm, lcs_object_palm;
   bool lcs_cube_edge_spheres{false};
   double cube_max_dx{-1}, palm_contact_spread_distance{-1};
+  // Settings::cube_max_dy; absent: -1 (off).
+  std::optional<double> cube_max_dy;
+  // Settings::cube_min_y (world, m); absent: off.
+  std::optional<double> cube_min_y;
   // Rod: world XY displacement from the start pose (m).
   double rod_goal_dx{0};
   std::optional<double> rod_goal_dy;
@@ -45,6 +49,8 @@ struct TaskParams {
     a->Visit(DRAKE_NVP(lcs_object_palm));
     a->Visit(DRAKE_NVP(lcs_cube_edge_spheres));
     a->Visit(DRAKE_NVP(cube_max_dx));
+    a->Visit(DRAKE_NVP(cube_max_dy));
+    a->Visit(DRAKE_NVP(cube_min_y));
     a->Visit(DRAKE_NVP(palm_contact_spread_distance));
     a->Visit(DRAKE_NVP(rod_goal_dx));
     a->Visit(DRAKE_NVP(rod_goal_dy));

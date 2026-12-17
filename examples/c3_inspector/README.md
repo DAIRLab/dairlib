@@ -9,11 +9,12 @@ tasks, with no LLM, and draw every solution of every solve.
 | --- | --- | --- |
 | `trifinger_jack_tip.pmd` | TriFinger topples the jack over arm 1 | `trifinger_LLM_c3_controller --manual --topple_arm=1` |
 | `wuji_cube_yaw30.pmd` | Wuji turns the cube 45° in hand (`cube/palm_up`) | `wuji_LLM_c3_controller --task=cube/palm_up` |
+| `wuji_cube_push_up.pmd` | Wuji pushes the cube from mid-palm (y 70 mm, `wuji_cube_push_up_start.yaml`) back up to the task's saved default pose (`cube_pose_default.yaml`) | `wuji_LLM_c3_controller --task=cube/palm_up` |
 | `push_t.pmd` | Franka pushes the T 5 cm in +x | `franka_LLM_c3_controller --demo_name=push_t` |
 
 Each pmd has the scripts `start_test_rollout` (`--do_final_rollout=true`),
 `start_test_no_rollout` (`--do_final_rollout=false`) and `end_test`. Start the
-`visualizer` once and leave it running. `wuji_cube_yaw30.pmd` can also choose where the cube starts:
+`visualizer` once and leave it running. The Wuji pmds can also choose where the cube starts:
 with only the `visualizer` running, move its `cube x (mm)`, `cube y (mm)` and
 `cube roll/pitch/yaw (deg)` sliders (`wuji_visualizer --cube_pose_edit`). The
 visualizer draws the cube at that x, y and orientation (the start orientation
@@ -44,11 +45,15 @@ a C3 stage ends, so C3 keeps working on the same goal.
 ## Turning the rollout on
 
 - **From the command line:** pass `--do_final_rollout=true|false` (empty keeps the YAML)
-  and `--rollout_slack_cost=<c>` (one slack cost for every contact variable) to
-  any of the three controllers.
-- **In YAML:** set `do_final_rollout: true` and `rollout_slack_costs: [c]` (one
-  entry, or one per contact variable) in the task's sampling C3 options. The
-  other knobs are `rollout_active_lambda_tolerance` and
+  to any of the three controllers. `--rollout_lambda_slack_cost=<c>` and
+  `--rollout_eta_slack_cost=<c>` override the mode constraints' lambda-slack and
+  eta-slack costs (one value for every contact variable).
+- **In YAML:** set `do_final_rollout: true`, `rollout_lambda_slack_costs: [c]`
+  (lambda-slack ε_λ) and `rollout_eta_slack_costs: [c]` (eta-slack ε_η), each
+  one entry or one per contact variable, in the task's sampling C3 options. The
+  repo's YAMLs use 1e8 and 1e4: the lambda-slack is priced far higher, so the QP
+  doesn't use lambda values the rollout's contact mode forbids. The other knobs
+  are `rollout_active_lambda_tolerance` and
   `rollout_quaternion_indices/weight/regularizer_fraction`.
 
 The mode-fixed QP uses the same OSQP settings as C3's QPs.

@@ -56,4 +56,33 @@ TEST(QuaternionErrorHessianTest, NearAlignmentAndQuaternionSignAreContinuous) {
 }
 
 }  // namespace
+TEST(QuaternionErrorHessianTest, ValueGradientAndHessianAgree) {
+  const Eigen::Vector4d target = Eigen::Vector4d(1, 2, -3, 4).normalized();
+  for (const Eigen::Vector4d& q :
+       {Eigen::Vector4d(0.9, 0.3, -0.2, 0.25), Eigen::Vector4d(-0.2, 0.5, 0.7, 0.4),
+        Eigen::Vector4d(1.3, 2.2, -2.9, 4.4)}) {
+    // Value: the squared rotation angle between the normalized quaternions.
+    const Eigen::Vector4d unit = q.normalized();
+    const double angle = 2 * std::acos(std::min(1., std::abs(unit.dot(target))));
+    EXPECT_NEAR(squared_quaternion_angle_difference(q, target), angle * angle, 1e-10);
+    const Eigen::VectorXd gradient =
+        gradient_of_squared_quaternion_angle_difference(q, target);
+    const Eigen::MatrixXd hessian =
+        hessian_of_squared_quaternion_angle_difference(q, target);
+    const double h = 1e-6;
+    for (int i = 0; i < 4; ++i) {
+      const Eigen::Vector4d e = h * Eigen::Vector4d::Unit(i);
+      EXPECT_NEAR(gradient[i],
+                  (squared_quaternion_angle_difference(q + e, target) -
+                   squared_quaternion_angle_difference(q - e, target)) / (2 * h),
+                  1e-6);
+      const Eigen::VectorXd column =
+          (gradient_of_squared_quaternion_angle_difference(q + e, target) -
+           gradient_of_squared_quaternion_angle_difference(q - e, target)) / (2 * h);
+      EXPECT_TRUE(column.isApprox(hessian.col(i), 1e-5));
+    }
+  }
+  EXPECT_TRUE(gradient_of_squared_quaternion_angle_difference(target, target).isZero());
+}
+
 }  // namespace dairlib::systems

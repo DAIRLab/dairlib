@@ -42,7 +42,7 @@ JACK_REST = 0.0178571428571429 / 3**.5 + 0.0071428571428571  # center height on 
 TASKS = {
     "cube/palm_up": dict(
         resolve=[1, 2, 2, 2, 2, 4], lcs_palm="tiles", lcs_object_palm="mesh",
-        lcs_cube_edge_spheres=True, cube_max_dx=0.02,
+        lcs_cube_edge_spheres=True, cube_max_dx=0.02, cube_max_dy=0.02, cube_min_y=0.073,
         start=dict(q=SHELF["joint_positions"], object=[1, 0, 0, 0, *SHELF["cube_center"]])),
     "cube/palm_down": dict(
         resolve=[1, 1, 1, 1, 1, 4], lcs_palm="table", lcs_object_palm="spheres", cube_max_dx=0.02,
@@ -173,6 +173,10 @@ def make(task):
         "rod_goal_dx": spec.get("rod_goal_dx", 0.0),
         "start_fitted": fitted,
     }
+    if "cube_max_dy" in spec:
+        params["cube_max_dy"] = spec["cube_max_dy"]
+    if "cube_min_y" in spec:
+        params["cube_min_y"] = spec["cube_min_y"]
     if "goal_xy" in spec:
         params["goal_xy"] = spec["goal_xy"]
     if "rod_goal_dy" in spec:
@@ -188,6 +192,13 @@ def make(task):
 #   object's contact spheres: cube corners, jack capsule ends, rod corners (palm down) or
 #   rod 3 cm section corners (palm up)).
 # cube_max_dx: C3 keeps the object center within this of world x = 0 (negative: off).
+# cube_max_dy: C3 keeps the object center within this of the subgoal's center along
+#   world y (absent or negative: off); with cube_max_dx, a box on the palm. Both
+#   bounds hold at every C3 knot and in the final rollout's mode-fixed QP.
+# cube_min_y: C3 keeps the object center at world y >= this (m), so it can't slide down
+#   the palm toward the wrist (absent: off). cube/palm_up: 0.073 keeps at least a quarter
+#   of the 40 mm cube (10 mm) over the palm pads over the MCP joints, whose tops start at
+#   y 83 mm (middle pad; ring 80, index 78): 83 + 10 - 20 = 73 mm.
 # palm_contact_spread_distance: >= 0, the environment group's contacts are spread out
 #   when more spheres than it resolves lie within this signed distance (m).
 # rod_goal_dx / rod_goal_dy: rod, goal displacement along world x and y (m).

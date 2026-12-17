@@ -280,6 +280,15 @@ class TrifingerLlmController {
   bool SetManualGoal(const VectorXd&);
   const VectorXd& final_goal() const { return settings_.final; }
   bool SetTrajectory(const lcmt_saved_traj&);
+  // C3 only: the hybrid LQR low-level controller in place of C3, about the
+  // LLM's predicted LCS positions (SetLQRReference, from query_LLM_lqr.py).
+  void EnableHybridLQR(const systems::LLMC3Controller::HybridLQROptions& options) {
+    DRAKE_THROW_UNLESS(c3_ != nullptr);
+    c3_->set_hybrid_lqr(options);
+  }
+  void SetLQRReference(const lcmt_saved_traj& reference) {
+    lqr_reference_ = reference;
+  }
   // With a manual start, C3 begins only after Start() once the fingertips
   // have settled on the sample; leaving C3 requires another Start().
   void RequireStart() { require_start_ = true; }
@@ -344,6 +353,7 @@ class TrifingerLlmController {
   bool have_sample_{false}, new_sample_{false}, ready_{false},
       active_{false}, require_start_{false}, start_requested_{false};
   lcmt_saved_traj trajectory_{};
+  lcmt_saved_traj lqr_reference_{};
   lcmt_timestamped_saved_traj tracking_{}, mode_message_{}, reposition_{};
   lcmt_sampling_c3_debug debug_{};
   bool clear_c3_sample_{false};
@@ -373,5 +383,7 @@ namespace dairlib::trifinger_llm {
 int RunController(const Settings&, const std::string& lcm_url, int steps,
                   bool pd, bool manual_start = false, bool spline = false,
                   bool sampling = false,
-                  const std::string& inspection_channel = "");
+                  const std::string& inspection_channel = "",
+                  const systems::LLMC3Controller::HybridLQROptions* lqr = nullptr,
+                  const std::string& lqr_channel = "");
 }

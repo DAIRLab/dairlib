@@ -55,8 +55,7 @@ Settings::Settings(const std::string& side, const std::string& root) : hand(side
                      osc.joint_pd_kd.size() == 20 &&
                      osc.joint_pd_damping_limit >= 0 &&
                      osc.joint_pd_reference_speed >= 0);
-  DRAKE_THROW_UNLESS(osc.W_posture.size() == 20 &&
-                     osc.W_reposition.size() == 20);
+  DRAKE_THROW_UNLESS(osc.W_posture.size() == 20);
   DRAKE_THROW_UNLESS(osc.max_plan_age > 0);
   DRAKE_THROW_UNLESS(osc.contact_torque_compensation >= 0 &&
                      osc.contact_torque_compensation < 1);
@@ -68,8 +67,7 @@ Settings::Settings(const std::string& side, const std::string& root) : hand(side
   DRAKE_THROW_UNLESS(osc.w_elbow >= 0 && osc.elbow_kp >= 0 &&
                      osc.elbow_kd >= 0);
   DRAKE_THROW_UNLESS(
-      osc.W_posture.allFinite() && (osc.W_posture.array() >= 0).all() &&
-      osc.W_reposition.allFinite() && (osc.W_reposition.array() >= 0).all());
+      osc.W_posture.allFinite() && (osc.W_posture.array() >= 0).all());
 }
 std::vector<FingerContactSphere> FittedFingerContacts(const std::string& side) {
   // With the glove (SetGloveCovers), the covered links' balls are inscribed
@@ -1076,11 +1074,23 @@ void MergeBaseFingerLinksForContactResolution(
 namespace dairlib::wuji {
 systems::LLMC3Controller::StateConstraint CubeCenterlineConstraint(
     double max_dx, const VectorXd& x, int cube_position_index) {
-  DRAKE_THROW_UNLESS(max_dx >= 0 && cube_position_index < x.size());
+  return CubeBandConstraint(0, max_dx, x, cube_position_index);
+}
+systems::LLMC3Controller::StateConstraint CubeMinConstraint(
+    double min, const VectorXd& x, int index) {
+  DRAKE_THROW_UNLESS(std::isfinite(min) && index >= 0 && index < x.size());
   Eigen::RowVectorXd row = Eigen::RowVectorXd::Zero(x.size());
-  row[cube_position_index] = 1;
-  const double now = x[cube_position_index];
-  return {row, std::min(-max_dx, now), std::max(max_dx, now)};
+  row[index] = 1;
+  return {row, std::min(min, x[index]), 1e3};
+}
+systems::LLMC3Controller::StateConstraint CubeBandConstraint(
+    double center, double half_width, const VectorXd& x, int index) {
+  DRAKE_THROW_UNLESS(half_width >= 0 && index >= 0 && index < x.size());
+  Eigen::RowVectorXd row = Eigen::RowVectorXd::Zero(x.size());
+  row[index] = 1;
+  const double now = x[index];
+  return {row, std::min(center - half_width, now),
+          std::max(center + half_width, now)};
 }
 double SupportDepth(const std::string& object, const Eigen::Matrix3d& R_WB) {
   const Vector3d up = R_WB.row(2).transpose().cwiseAbs();  // world z, body frame

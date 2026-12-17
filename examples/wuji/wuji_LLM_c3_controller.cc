@@ -94,11 +94,21 @@ void WujiC3Controller::Update(const VectorXd& measured, const VectorXd& sample,
   radio.channel[12] = force_c3 ? 1 : 0;
   controller.get_input_port_radio().FixValue(context, radio);
   controller.get_input_port_lcs_state().FixValue(context, state);
-  // Cube near the palm centerline and out of the palm (state: cube position
-  // at 24-26).
+  // Cube near the palm centerline, near the subgoal's cube center along y
+  // (together: on the palm) and out of the palm (state: cube position at
+  // 24-26). C3 adds these at every knot, and to the final rollout's
+  // mode-fixed QP.
   std::vector<systems::LLMC3Controller::StateConstraint> constraints;
   if (cube_max_dx_ >= 0)
     constraints.push_back(CubeCenterlineConstraint(cube_max_dx_, measured, 24));
+  if (settings_.cube_max_dy >= 0) {
+    // Before the first subgoal (zero quaternion): about the measured cube.
+    const bool has_subgoal = subgoal.size() > 25 && subgoal.segment<4>(20).norm() > .5;
+    constraints.push_back(CubeBandConstraint(has_subgoal ? subgoal[25] : measured[25],
+                                             settings_.cube_max_dy, measured, 25));
+  }
+  if (std::isfinite(settings_.cube_min_y))
+    constraints.push_back(CubeMinConstraint(settings_.cube_min_y, measured, 25));
   if (settings_.palm_max_penetration >= 0)
     constraints.push_back(PalmDepthConstraint(settings_, measured, 24, &support_level_));
   if (!constraints.empty()) controller.set_extra_state_constraints(constraints);
@@ -208,6 +218,7 @@ WujiC3System::WujiC3System(const Settings& settings, bool continuous,
   DeclareVectorInputPort("lcs_state", systems::TimestampedVector<double>(53));
   for (const std::string name : {"sample", "subgoal", "reposition_ready", "sim_edit"})
     DeclareAbstractInputPort(name, drake::Value<lcmt_c3_state>{});
+  DeclareAbstractInputPort("lqr_reference", drake::Value<lcmt_saved_traj>{});
   Output initial;
   initial.goal.head(20) = settings.initial_q;
   initial.goal.segment<4>(20) =
@@ -257,6 +268,12 @@ void WujiC3System::EnableC3Inspection(bool on) {
   c3_inspection_ = on;
   if (planner_) planner_->controller().set_c3_inspection(on);
 }
+void WujiC3System::EnableHybridLQR(
+    const systems::LLMC3Controller::HybridLQROptions& options) {
+  DRAKE_THROW_UNLESS(!continuous_c3_ && !reduced_model_ && planner_);
+  hybrid_lqr_ = options;
+  planner_->controller().set_hybrid_lqr(options);
+}
 void WujiC3System::EnableReposition(const RepositionParams& params) {
   DRAKE_THROW_UNLESS(!continuous_c3_ && !reduced_model_);
   reposition_params_ = std::make_shared<RepositionParams>(params);
@@ -284,6 +301,7 @@ drake::systems::EventStatus WujiC3System::Update(
     else
       planner_ = std::make_unique<WujiC3Controller>(settings_);
     if (planner_) planner_->controller().set_c3_inspection(c3_inspection_);
+    if (planner_ && hybrid_lqr_) planner_->controller().set_hybrid_lqr(*hybrid_lqr_);
     if (repositioner_) {
       repositioner_ = std::make_shared<JointRepositioner>(settings_, *reposition_params_);
       planner_->controller().set_reposition_ready_decides(true);
@@ -396,6 +414,9 @@ drake::systems::EventStatus WujiC3System::Update(
     reposition_ready = repositioner_->ready();
     if (repositioner_->aborted()) request.setZero();
   }
+  if (hybrid_lqr_ && get_input_port_lqr_reference().HasValue(context))
+    planner_->SetLQRReference(
+        get_input_port_lqr_reference().Eval<lcmt_saved_traj>(context));
   planner_->Update(measured, request, target, out.goal, reposition_ready, t,
                    continuous_c3_ || (keep_c3_ && out.c3_entered));
   auto& controller = planner_->controller();
@@ -442,6 +463,7 @@ drake::systems::EventStatus WujiC3System::Update(
 }  // namespace dairlib::wuji
 
 #ifndef DAIRLIB_WUJI_NO_MAIN
+#include "systems/controllers/hybrid_lqr_flags.h"
 namespace dairlib::wuji {
 namespace {
 // Publishes an lcmt_c3_state input only when its utime changes (forced
@@ -530,9 +552,14 @@ DEFINE_bool(controller_reposition, false,
 DEFINE_string(do_final_rollout, "",
               "Override C3Options::do_final_rollout (final LCS rollout + "
               "mode-fixed QP): true or false; empty keeps the YAML's");
-DEFINE_double(rollout_slack_cost, 0,
-              "Override rollout_slack_costs with this one value for every "
-              "contact variable (<= 0 keeps the YAML's)");
+DEFINE_double(rollout_lambda_slack_cost, 0,
+              "Override rollout_lambda_slack_costs (mode-fixed QP lambda-slack "
+              "cost) with this one value for every contact variable (<= 0 "
+              "keeps the YAML's)");
+DEFINE_double(rollout_eta_slack_cost, 0,
+              "Override rollout_eta_slack_costs (mode-fixed QP eta-slack "
+              "cost) with this one value for every contact variable (<= 0 "
+              "keeps the YAML's)");
 DEFINE_string(c3_inspection_channel, "",
               "Publish every C3 solve's ADMM QPs, LCS rollout and mode-fixed "
               "QP (lcmt_c3_inspection) on this channel for the C3 inspector "
@@ -649,7 +676,8 @@ int DoMain(int argc, char** argv) {
     SetTaskFinalGoal(&settings, FLAGS_goal_seed);
   }
   settings.controller.sampling_c3_options.OverrideFinalRollout(
-      FLAGS_do_final_rollout, FLAGS_rollout_slack_cost);
+      FLAGS_do_final_rollout, FLAGS_rollout_lambda_slack_cost,
+      FLAGS_rollout_eta_slack_cost);
   if (FLAGS_palm_skirt_inset > -1.5) settings.palm_skirt_inset = FLAGS_palm_skirt_inset;
   if (FLAGS_palm_skirt_angle_deg >= 0) settings.palm_skirt_angle_deg = FLAGS_palm_skirt_angle_deg;
   if (FLAGS_steps > 0) return Synthetic(settings);
@@ -692,6 +720,14 @@ int DoMain(int argc, char** argv) {
     controller->EnableReposition(reposition);
   }
   controller->KeepC3AfterEntry(FLAGS_keep_c3);
+  if (FLAGS_hybrid_lqr) {
+    // Hybrid LQR about the LLM's predicted states (query_wuji_lqr).
+    controller->EnableHybridLQR(systems::HybridLQROptionsFromFlags());
+    auto* reference_sub = builder.AddSystem(
+        LcmSubscriberSystem::Make<lcmt_saved_traj>(FLAGS_lqr_reference_channel, &lcm));
+    builder.Connect(reference_sub->get_output_port(),
+                    controller->get_input_port_lqr_reference());
+  }
   if (!FLAGS_c3_inspection_channel.empty()) {
     controller->EnableC3Inspection(true);
     auto* inspection_pub = builder.AddSystem<systems::C3InspectionPublisher>(

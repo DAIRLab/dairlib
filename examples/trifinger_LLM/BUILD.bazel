@@ -75,6 +75,7 @@ cc_binary(
     name = "trifinger_LLM_c3_controller",
     srcs = ["trifinger_LLM_c3_controller.cc"],
     deps = [
+        "//systems/controllers:hybrid_lqr_flags",
         "//systems/primitives:object_pose_noise",
         ":trifinger_utils",
         "//systems:robot_lcm_systems",

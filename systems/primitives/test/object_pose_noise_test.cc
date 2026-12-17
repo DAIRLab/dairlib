@@ -1,5 +1,7 @@
 #include "systems/primitives/object_pose_noise.h"
 
+#include <cmath>
+
 #include <gtest/gtest.h>
 
 namespace dairlib::systems {
@@ -36,20 +38,26 @@ TEST(ObjectPoseNoiseTest, StableMeasurementAndPreservedMetadata) {
   auto context = noise.CreateDefaultContext();
   const auto input = Measurement();
   noise.get_input_port().FixValue(context.get(), input);
+  // The process starts at zero: the first measurement is noise-free.
+  EXPECT_EQ(noise.get_output_port().Eval<lcmt_object_state>(*context).position,
+            input.position);
+  auto second = input;
+  second.utime += 100'000;
+  noise.get_input_port().FixValue(context.get(), second);
   const auto first = noise.get_output_port().Eval<lcmt_object_state>(*context);
   EXPECT_NE(first.position, input.position);
   EXPECT_EQ(first.velocity, input.velocity);
-  EXPECT_EQ(first.utime, input.utime);
+  EXPECT_EQ(first.utime, second.utime);
   EXPECT_EQ(first.object_name, input.object_name);
   EXPECT_EQ(first.position_names, input.position_names);
   EXPECT_EQ(first.num_positions, input.num_positions);
   EXPECT_EQ(first.num_velocities, input.num_velocities);
   // Re-fixing the input and changing context time invalidates output caches.
   context->SetTime(10);
-  noise.get_input_port().FixValue(context.get(), input);
+  noise.get_input_port().FixValue(context.get(), second);
   EXPECT_EQ(noise.get_output_port().Eval<lcmt_object_state>(*context).position,
             first.position);
-  auto next = input;
+  auto next = second;
   ++next.utime;
   noise.get_input_port().FixValue(context.get(), next);
   EXPECT_NE(noise.get_output_port().Eval<lcmt_object_state>(*context).position,
@@ -64,7 +72,9 @@ TEST(ObjectPoseNoiseTest, GaussianStatisticsAndUnitQuaternions) {
   Eigen::Matrix<double, 6, 6> products = Eigen::Matrix<double, 6, 6>::Zero();
   constexpr int kSamples = 10000;
   for (int i = 0; i < kSamples; ++i) {
-    input.utime = i;
+    // Stamps 2 s apart (>> tau = 0.3 s), so samples are nearly independent
+    // draws from the stationary distribution.
+    input.utime = 2'000'000LL * (i + 1);
     noise.get_input_port().FixValue(context.get(), input);
     const auto& p = noise.get_output_port()
                         .Eval<lcmt_object_state>(*context).position;
@@ -87,5 +97,25 @@ TEST(ObjectPoseNoiseTest, GaussianStatisticsAndUnitQuaternions) {
       EXPECT_NEAR(covariance(i, j), i == j ? 1.0 : 0.0, .06);
   }
 }
+TEST(ObjectPoseNoiseTest, GaussMarkovCorrelation) {
+  // With dt = tau the lag-one autocorrelation of each channel is exp(-1).
+  ObjectPoseNoise noise(true, 7, Eigen::Vector3d::Constant(.01), .05, .3);
+  auto context = noise.CreateDefaultContext();
+  auto input = Measurement();
+  constexpr int kSamples = 40000;
+  double prev = 0, sum_xx = 0, sum_xy = 0;
+  for (int i = 0; i < kSamples; ++i) {
+    input.utime = 300'000LL * (i + 1);
+    noise.get_input_port().FixValue(context.get(), input);
+    const double x = (noise.get_output_port()
+                          .Eval<lcmt_object_state>(*context).position[4] - .1);
+    if (i > 0) sum_xy += x * prev;
+    sum_xx += x * x;
+    prev = x;
+  }
+  EXPECT_NEAR(std::sqrt(sum_xx / kSamples), .01, .0005);
+  EXPECT_NEAR(sum_xy / sum_xx, std::exp(-1.0), .02);
+}
+
 }  // namespace
 }  // namespace dairlib::systems

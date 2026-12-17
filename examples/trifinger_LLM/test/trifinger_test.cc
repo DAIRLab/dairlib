@@ -1013,7 +1013,8 @@ TEST(Trifinger, C3InspectionReportsAdmmIteratesRolloutAndModeFixedQP) {
     for (auto* options : {&s.controller.sampling_c3_options.c3_options_pose,
                           &s.controller.sampling_c3_options.c3_options_position}) {
       options->do_final_rollout = rollout;
-      options->rollout_slack_costs = std::vector<double>{1e3};
+      options->rollout_lambda_slack_costs = std::vector<double>{1e3};
+      options->rollout_eta_slack_costs = std::vector<double>{1e3};
       // Unscaled, so C3's LCS D multiplies the published lambda directly.
       options->scale_lcs = false;
     }

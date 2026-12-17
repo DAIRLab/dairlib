@@ -231,6 +231,7 @@ cc_library(
     srcs = ["wuji_LLM_c3_controller.cc"],
     local_defines = ["DAIRLIB_WUJI_NO_MAIN"],
     deps = [
+        "//systems/controllers:hybrid_lqr_flags",
         "//systems/controllers:c3_inspection_publisher",
         "//systems/primitives:object_pose_noise",
         ":wuji_reduced_model",
@@ -364,6 +365,19 @@ cc_binary(
 )
 
 cc_binary(
+    name = "wuji_cube_place",
+    srcs = ["wuji_cube_place.cc"],
+    deps = [
+        ":wuji_cube_placement",
+        ":wuji_reduced_model",
+        ":wuji_utils",
+        "@drake//:drake_shared_library",
+        "@gflags",
+    ],
+    data = [":assets"],
+)
+
+cc_binary(
     name = "wuji_osc_controller",
     srcs = ["wuji_osc_controller.cc"],
     deps = [
@@ -386,6 +400,7 @@ cc_binary(
     name = "wuji_LLM_c3_controller",
     srcs = ["wuji_LLM_c3_controller.cc"],
     deps = [
+        "//systems/controllers:hybrid_lqr_flags",
         "//systems/controllers:c3_inspection_publisher",
         "//systems/primitives:object_pose_noise",
         ":wuji_reduced_model",
@@ -447,6 +462,7 @@ py_library(
         "hand_context.py",
         "query_wuji.py",
         "query_wuji_pd.py",
+        "query_wuji_lqr.py",
     ],
     deps = [":model", "//systems/llm:query_support", "@drake//bindings/pydrake"],
 )
@@ -460,6 +476,12 @@ py_binary(
 py_binary(
     name = "query_wuji_pd",
     srcs = ["query_wuji_pd.py"],
+    deps = [":query_support"],
+)
+
+py_binary(
+    name = "query_wuji_lqr",
+    srcs = ["query_wuji_lqr.py"],
     deps = [":query_support"],
 )
 
@@ -479,7 +501,8 @@ py_library(
         "//common:update_context.cc",
         "//common:update_context.h",
     ],
-    deps = [":model", "//lcmtypes:lcmtypes_robot_py"],
+    deps = [
+        "//systems/controllers:hybrid_lqr_flags",":model", "//lcmtypes:lcmtypes_robot_py"],
 )
 
 py_test(
@@ -558,6 +581,7 @@ cc_test(
     args = ["--steps=2", "--lcm_url=memq://"],
     data = [":assets"],
     deps = [
+        "//systems/controllers:hybrid_lqr_flags",
         "//systems/controllers:c3_inspection_publisher",
         "//systems/primitives:object_pose_noise",
         ":wuji_reduced_model",
@@ -581,6 +605,7 @@ cc_test(
     args = ["--steps=2", "--hand=left", "--lcm_url=memq://"],
     data = [":assets"],
     deps = [
+        "//systems/controllers:hybrid_lqr_flags",
         "//systems/controllers:c3_inspection_publisher",
         "//systems/primitives:object_pose_noise",
         ":wuji_reduced_model",

@@ -2,11 +2,54 @@
 
 #include <iostream>
 
+#include "drake/common/autodiff.h"
+
 using Eigen::MatrixXd;
 using Eigen::VectorXd;
 
 namespace dairlib {
 namespace systems {
+
+namespace {
+template <typename T>
+T SquaredAngle(const Eigen::Matrix<T, 4, 1>& q, const Eigen::Vector4d& r) {
+  using std::atan2;
+  using std::sqrt;
+  // vec(conj(r) q) and the scalar part r . q.
+  const T v_x = q(0) * r(1) - q(1) * r(0) + q(2) * r(3) - q(3) * r(2);
+  const T v_y = q(0) * r(2) - q(1) * r(3) - q(2) * r(0) + q(3) * r(1);
+  const T v_z = q(0) * r(3) + q(1) * r(2) - q(2) * r(1) - q(3) * r(0);
+  const T s = q(0) * r(0) + q(1) * r(1) + q(2) * r(2) + q(3) * r(3);
+  const T angle = 2. * atan2(sqrt(v_x * v_x + v_y * v_y + v_z * v_z), s);
+  return angle * angle;
+}
+Eigen::Vector4d ClosestRepresentative(const Eigen::VectorXd& quat,
+                                      const Eigen::VectorXd& quat_desired) {
+  DRAKE_DEMAND(quat.size() == 4 && quat_desired.size() == 4);
+  DRAKE_DEMAND(quat.allFinite() && quat.squaredNorm() > 0);
+  DRAKE_DEMAND(quat_desired.allFinite() && quat_desired.squaredNorm() > 0);
+  return quat.dot(quat_desired) < 0 ? Eigen::Vector4d(-quat_desired)
+                                    : Eigen::Vector4d(quat_desired);
+}
+}  // namespace
+
+double squared_quaternion_angle_difference(const Eigen::VectorXd& quat,
+                                           const Eigen::VectorXd& quat_desired) {
+  const Eigen::Vector4d r = ClosestRepresentative(quat, quat_desired);
+  return SquaredAngle<double>(Eigen::Vector4d(quat), r);
+}
+
+Eigen::VectorXd gradient_of_squared_quaternion_angle_difference(
+    const Eigen::VectorXd& quat, const Eigen::VectorXd& quat_desired) {
+  const Eigen::Vector4d r = ClosestRepresentative(quat, quat_desired);
+  const Eigen::Vector4d q_unit = quat.normalized(), r_unit = r.normalized();
+  // At zero error the angle's sqrt is not differentiable; f has a minimum
+  // there, so its gradient is zero.
+  if ((q_unit - r_unit).squaredNorm() < 1e-12) return Eigen::VectorXd::Zero(4);
+  Eigen::Matrix<drake::AutoDiffXd, 4, 1> q;
+  for (int i = 0; i < 4; ++i) q(i) = drake::AutoDiffXd(quat(i), Eigen::VectorXd::Unit(4, i));
+  return SquaredAngle<drake::AutoDiffXd>(q, r).derivatives();
+}
 
 Eigen::MatrixXd hessian_of_squared_quaternion_angle_difference(
     const Eigen::VectorXd& quat, const Eigen::VectorXd& quat_desired) {

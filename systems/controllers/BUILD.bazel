@@ -101,11 +101,39 @@ cc_library(
 )
 
 cc_library(
+    name = "hybrid_lqr",
+    srcs = ["hybrid_lqr.cc"],
+    hdrs = ["hybrid_lqr.h"],
+    deps = ["@drake//:drake_shared_library"],
+)
+
+cc_library(
+    name = "hybrid_lqr_flags",
+    hdrs = ["hybrid_lqr_flags.h"],
+    deps = [
+        ":LLM_c3_controller",
+        "@gflags",
+    ],
+)
+
+cc_test(
+    name = "hybrid_lqr_test",
+    size = "small",
+    srcs = ["test/hybrid_lqr_test.cc"],
+    deps = [
+        ":hybrid_lqr",
+        "@drake//:drake_shared_library",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_library(
     name = "LLM_c3_controller",
     srcs = ["LLM_c3_controller.cc"],
     hdrs = ["LLM_c3_controller.h"],
     deps = [
         ":contact_pair_selection",
+        ":hybrid_lqr",
         ":end_effector_tilt",
         "//common:quaternion_error_hessian",
         "//common:update_context",

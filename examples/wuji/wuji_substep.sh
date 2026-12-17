@@ -32,7 +32,7 @@ case $ROLE in
       --cube_yaw_degrees=$YAW --realtime_rate=1 --meshcat --meshcat_port=7000 "$@" ;;
   osc)
     exec $B/wuji_osc_controller --hand=right --yaw_mpc --force_tracking=false \
-      --grasp=$GRASP --torque_feedforward "$@" ;;
+      --grasp=$GRASP "$@" ;;
   c3)
     exec $B/fingertips/wuji_fingertip_c3_controller --hand=right --yaw_mpc \
       --yaw_degrees=$GOAL_DEG --tip_standoff=0.005 --object=cube \

@@ -46,6 +46,9 @@ void UseTask(const std::string& task, Settings* settings) {
   settings->lcs_cube_palm = params.lcs_object_palm;
   settings->lcs_cube_edge_spheres = params.lcs_cube_edge_spheres;
   settings->cube_max_dx = params.cube_max_dx;
+  settings->cube_max_dy = params.cube_max_dy.value_or(-1);
+  settings->cube_min_y =
+      params.cube_min_y.value_or(std::numeric_limits<double>::quiet_NaN());
   settings->palm_contact_spread_distance = params.palm_contact_spread_distance;
   settings->palm_skirt_inset = params.palm_skirt_inset.value_or(-1);
   if (params.palm_skirt_angle_deg) settings->palm_skirt_angle_deg = *params.palm_skirt_angle_deg;

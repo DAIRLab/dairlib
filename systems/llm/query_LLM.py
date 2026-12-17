@@ -11,7 +11,7 @@ DEFAULT_OPENAI_MODEL = "gpt-6.3-astra"
 DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-5"
 # Effort suffix (-low/-medium/-high/-xhigh) comes from the reasoning effort unless given.
 DEFAULT_GOOGLE_MODEL = "gemini-4-carbon"
-DEFAULT_REASONING_EFFORT = "medium"  # none, low, medium, high, xhigh, or max
+DEFAULT_REASONING_EFFORT = "low"  # none, low, medium, high, xhigh, or max
 DEFAULT_MAX_TOKENS = 20000  # Output tokens, including reasoning.
 
 # Direct scripts and the Trifinger adapter also load this file by path.

@@ -105,7 +105,7 @@ def load_osc_parameters():
     gains = load_parameters("osc_params_file")
     # Exactly the fields some Wuji controller or query reads (OscParams in
     # wuji_utils.h, plus the LLM queries' Python-only keys).
-    vectors = {"JointSpaceKp", "JointSpaceKd", "W_posture", "W_reposition", "joint_pd_kp", "joint_pd_kd"}
+    vectors = {"JointSpaceKp", "JointSpaceKd", "W_posture", "joint_pd_kp", "joint_pd_kd"}
     positive = {
         "controller_frequency", "joint_acceleration", "joint_velocity", "joint_limit_horizon",
         "reposition_joint_speed", "flatten_tolerance", "settled_joint_velocity", "max_plan_age",

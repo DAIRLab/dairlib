@@ -19,11 +19,11 @@ group "operator" {
 
 group "controllers" {
     cmd "wuji_osc" {
-        exec = "bazel-bin/examples/wuji/wuji_osc_controller --glove_covers --task=cube/palm_up --hand=right --yaw_grasp --force_tracking=false --torque_feedforward=false --controller_reposition --controller_frequency=1000";
+        exec = "bazel-bin/examples/wuji/wuji_osc_controller --glove_covers --task=cube/palm_up --hand=right --yaw_grasp --force_tracking=false --controller_reposition --controller_frequency=1000";
         host = "localhost";
     }
     cmd "c3_rollout" {
-        exec = "bazel-bin/examples/wuji/wuji_LLM_c3_controller --glove_covers --task=cube/palm_up --hand=right --yaw_grasp --osqp_settings_file=examples/wuji/cube/palm_up/parameters/osqp_options_joint_c3.yaml --controller_reposition --goal_seed=0 --c3_inspection_channel=C3_INSPECTION --do_final_rollout=true --rollout_slack_cost=1e4";
+        exec = "bazel-bin/examples/wuji/wuji_LLM_c3_controller --glove_covers --task=cube/palm_up --hand=right --yaw_grasp --osqp_settings_file=examples/wuji/cube/palm_up/parameters/osqp_options_joint_c3.yaml --controller_reposition --goal_seed=0 --c3_inspection_channel=C3_INSPECTION --do_final_rollout=true";
         host = "localhost";
     }
     cmd "c3_no_rollout" {

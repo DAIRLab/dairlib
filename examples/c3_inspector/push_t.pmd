@@ -23,7 +23,7 @@ group "controllers" {
         host = "localhost";
     }
     cmd "c3_rollout" {
-        exec = "bazel-bin/examples/sampling_c3/franka_LLM_c3_controller --is_simulation=true --demo_name=push_t --c3_inspection_channel=C3_INSPECTION --do_final_rollout=true --rollout_slack_cost=1e4";
+        exec = "bazel-bin/examples/sampling_c3/franka_LLM_c3_controller --is_simulation=true --demo_name=push_t --c3_inspection_channel=C3_INSPECTION --do_final_rollout=true";
         host = "localhost";
     }
     cmd "c3_no_rollout" {

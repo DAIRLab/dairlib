@@ -22,5 +22,5 @@ base_names: [cube]
 include_end_effector_orientation: false
 control_loop_delay_ms: 0
 
-# Controller measurement noise: std 5 mm xy, 2 mm z, 3 deg RPY (Gaussian).
+# Controller measurement noise: std 5 mm xy, 2 mm z, 3 deg RPY (Gauss-Markov, tau 0.3 s; stds are steady-state).
 enable_object_pose_noise: false

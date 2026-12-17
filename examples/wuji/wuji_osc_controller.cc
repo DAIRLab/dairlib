@@ -132,13 +132,6 @@ WujiControl::WujiControl(const Settings& settings, bool force_tracking)
           settings.controller.osc_qp_settings_file)
           .GetAsSolverOptions(drake::solvers::OsqpSolver::id()));
   osc_->Build();
-  auto& qp = osc_->get_mutable_inverse_dynamics_qp();
-  accel_bounds_ =
-      qp.get_mutable_prog()
-          .AddBoundingBoxConstraint(
-              VectorXd::Constant(20, -gains.joint_acceleration),
-              VectorXd::Constant(20, gains.joint_acceleration), qp.dv())
-          .evaluator();
   osc_context_ = osc_->CreateDefaultContext();
 }
 void WujiControl::SetMode(bool c3) {
@@ -150,80 +143,6 @@ void WujiControl::SetMode(bool c3) {
     flatten_ = true;
     have_sample_ = false;
   }
-}
-VectorXd WujiControl::GraspHoldTorque(const VectorXd& q, const VectorXd& cube) {
-  VectorXd torque = VectorXd::Zero(20);
-  const auto& gains = settings_.osc;
-  if (!gains.hold_grasp_force || *gains.hold_grasp_force < 0) return torque;
-  const double reach = gains.hold_grasp_distance.value_or(.002);
-  model.SetState(q);
-  model.SetCube(cube);
-  const auto& plant = *model.plant;
-  const auto& query = model.scene_graph->get_query_output_port()
-                          .Eval<drake::geometry::QueryObject<double>>(
-                              model.scene_graph->GetMyContextFromRoot(*model.context));
-  const auto& object = plant.GetBodyByName("cube", model.cube_index);
-  const auto object_ids = plant.GetCollisionGeometriesForBody(object);
-  static const char* const kFingers[5] = {"thumb", "index_finger", "middle_finger",
-                                          "ring_finger", "pinky"};
-  struct Touch {
-    const drake::multibody::RigidBody<double>* body;
-    Vector3d p_W, n_W;  // contact point on the finger, object outward normal
-  };
-  std::vector<Touch> touches;
-  for (const char* finger : kFingers) {
-    const auto& body = plant.GetBodyByName(
-        settings_.hand.substr(0, 1) + "_" + finger + "_distal", model.hand_index);
-    std::optional<drake::geometry::SignedDistancePair<double>> best;
-    drake::geometry::GeometryId best_id;
-    for (const auto id : plant.GetCollisionGeometriesForBody(body))
-      for (const auto other : object_ids) {
-        const auto pair = query.ComputeSignedDistancePairClosestPoints(id, other);
-        if (!best || pair.distance < best->distance) {
-          best = pair;
-          best_id = id;
-        }
-      }
-    if (!best || best->distance > reach) continue;
-    // A = the finger geometry, B = the object: nhat_BA_W points out of the
-    // object toward the finger.
-    touches.push_back({&body, query.GetPoseInWorld(best_id) * best->p_ACa, best->nhat_BA_W});
-  }
-  if (touches.empty()) return torque;
-  // Squeeze weights w (one per touch, about 1) whose normal forces cancel,
-  // sum_i w_i n_i ~ 0 (e.g. a thumb against two fingers pushes twice as
-  // hard): (N^T N + l I) w = l 1, then at least 0.2.
-  const int k = touches.size();
-  MatrixXd normals(3, k);
-  for (int i = 0; i < k; ++i) normals.col(i) = touches[i].n_W;
-  const double regularization = .05;
-  VectorXd weights = (normals.transpose() * normals +
-                      regularization * MatrixXd::Identity(k, k))
-                         .ldlt()
-                         .solve(regularization * VectorXd::Ones(k));
-  weights *= k / std::max(weights.sum(), 1e-9);
-  weights = weights.cwiseMax(.2);
-  // The weight rests on the touches under the object (outward normal more
-  // than 0.5 down): each pushes along its inward normal, by normal force, enough
-  // to carry an equal share vertically. Side touches only squeeze.
-  int supports = 0;
-  for (const auto& touch : touches) supports += touch.n_W.z() < -.5;
-  const double share = supports ? object.default_mass() * 9.81 / supports : 0.;
-  const int v0 = plant.get_joint(plant.GetJointIndices(model.hand_index).front()).velocity_start();
-  for (int i = 0; i < k; ++i) {
-    const auto& touch = touches[i];
-    // The force the finger applies to the object: in along the normal.
-    double push = *gains.hold_grasp_force * weights[i];
-    if (touch.n_W.z() < -.5) push += share / -touch.n_W.z();
-    const Vector3d force = -push * touch.n_W;
-    const Vector3d p_B = touch.body->EvalPoseInWorld(*model.pc).inverse() * touch.p_W;
-    MatrixXd jacobian(3, plant.num_velocities());
-    plant.CalcJacobianTranslationalVelocity(
-        *model.pc, drake::multibody::JacobianWrtVariable::kV, touch.body->body_frame(), p_B,
-        plant.world_frame(), plant.world_frame(), &jacobian);
-    torque += jacobian.middleCols(v0, 20).transpose() * force;
-  }
-  return torque;
 }
 bool WujiControl::SetSample(const VectorXd& sample) {
   if (sample.size() != 20 || !sample.allFinite()) return false;
@@ -257,26 +176,8 @@ bool WujiControl::SetTrajectory(const lcmt_timestamped_saved_traj& message) {
       return false;
     *data = block.datapoints;
   }
-  VectorXd stiffness;
-  if (saved.HasTrajectory("joint_stiffness")) {
-    const auto& block = saved.GetTrajectory("joint_stiffness");
-    if (block.datapoints.rows() != 20 ||
-        block.datapoints.cols() != q.time_vector.size() ||
-        !block.time_vector.isApprox(q.time_vector) ||
-        !block.datapoints.allFinite() ||
-        (block.datapoints.array() <= 0).any() ||
-        (block.datapoints.array() > 100).any())
-      return false;
-    stiffness = block.datapoints.col(0);
-    if (!block.datapoints.isApprox(
-            stiffness.replicate(1, block.datapoints.cols())))
-      return false;
-  }
-  if (!SetReference(q.time_vector, q.datapoints, torque, v,
-                    message.utime * 1e-6, acceleration))
-    return false;
-  command_stiffness_ = stiffness;
-  return true;
+  return SetReference(q.time_vector, q.datapoints, torque, v,
+                      message.utime * 1e-6, acceleration);
 }
 bool WujiControl::SetReference(const VectorXd& times, const MatrixXd& q,
                                const MatrixXd& torque, const MatrixXd& velocity,
@@ -308,8 +209,7 @@ bool WujiControl::SetReference(const VectorXd& times, const MatrixXd& q,
   torques_ = torque;
   have_torque_plan_ = torque.size() != 0;
   cartesian_forces_ = MatrixXd::Zero(15, times.size());
-  reactions_ = MatrixXd::Zero(20, times.size());
-  if ((force_tracking_ || torque_feedforward_) && have_torque_plan_) {
+  if (force_tracking_ && have_torque_plan_) {
     for (int k = 0; k < times.size(); ++k) {
       osc_plant_.SetPositions(plant_context_.get(), positions_.col(k));
       osc_plant_.SetVelocities(plant_context_.get(), velocities_.col(k));
@@ -326,26 +226,11 @@ bool WujiControl::SetReference(const VectorXd& times, const MatrixXd& q,
       // reaction ON the hand: J^T f = M*vdot + C - gravity - u_plan.
       const VectorXd reaction = mass * acceleration + bias -
           osc_plant_.CalcGravityGeneralizedForces(*plant_context_) - torques_.col(k);
-      reactions_.col(k) = reaction;
-      if (!force_tracking_) continue;
       cartesian_forces_.col(k) = JointTorquesToCartesianForces(
           model.Jacobian(positions_.col(k)), reaction);
-      // Tuning diagnostic only: planned reaction torque vs the torque the
-      // fingertip force reproduces (J^T F), first knot.
-      if (std::getenv("OSC_DEBUG_FORCES") && k == 0) {
-        const MatrixXd jacobian = model.Jacobian(positions_.col(k));
-        VectorXd reproduced(20);
-        for (int i = 0; i < kFingers; ++i)
-          reproduced.segment<4>(4 * i) =
-              jacobian.block<3, 4>(3 * i, 4 * i).transpose() *
-              cartesian_forces_.col(k).segment<3>(3 * i);
-        std::cout << "OSCTAU reaction " << reaction.transpose()
-                  << " | reproduced " << reproduced.transpose() << std::endl;
-      }
     }
   }
   reference_time_ = stamp;
-  command_stiffness_.resize(0);
   return true;
 }
 void WujiControl::SetMeasuredTorques(const VectorXd& torque, double time) {
@@ -424,27 +309,9 @@ VectorXd WujiControl::Compute(const VectorXd& q, const VectorXd& v,
     initialized_ = true;
     changed_ = false;
   }
-  const bool fresh =
-      times_.size() > 1 &&
-      time - std::max(reference_time_, times_[0]) < gains.max_plan_age &&
-      time - times_[times_.size() - 1] < .02 &&
-      times_[0] - time < gains.max_plan_age;
-  force_target_.setZero();
-  if (mode_c3_ && command_stiffness_.size()) {
-    // The quasidynamic input is the spring's rest angle, not the predicted
-    // contact-deflected joint angle. Use the same finite stiffness as C3.
-    if (fresh) q_ref_ = Interpolate(positions_, time);
-    last_torque_ = ImplicitJointServo(osc_plant_, plant_context_.get(), q, v,
-                                      q_ref_, command_stiffness_, dt);
-    last_time_ = time;
-    debug_.utime = std::llround(time * 1e6);
-    debug_.fsm_state = 1;
-    return last_torque_;
-  }
-  VectorXd desired_velocity;
-  // As in sampling_c3, the latest C3 plan is tracked directly as a first-order
-  // hold of its joint-position knots. Past the final knot, the trajectory
-  // clamps to that knot rather than being discarded as stale.
+  // As in sampling_c3, the latest plan is tracked directly as a first-order
+  // hold of its joint-position knots (clamped past either end). Without a
+  // plan, the reference holds or moves toward the flat/sample posture.
   const bool track_plan = mode_c3_ && times_.size() > 1;
   if (track_plan) {
     ready_ = false;
@@ -469,42 +336,15 @@ VectorXd WujiControl::Compute(const VectorXd& q, const VectorXd& v,
                v.cwiseAbs().maxCoeff() < gains.settled_joint_velocity;
     }
   }
-  if (!track_plan && gains.hold_joint_stiffness) {
-    // In-hand tasks: a stiff servo of the hold/reposition reference, so the
-    // posture keeps squeezing the held object (the acceleration OSC and the
-    // joint PD are too soft at the distal joints to carry it).
-    DRAKE_THROW_UNLESS(gains.hold_joint_stiffness->size() == 20);
-    last_torque_ = ImplicitJointServo(osc_plant_, plant_context_.get(), q, v,
-                                      q_ref_, *gains.hold_joint_stiffness, dt,
-                                      .8, gains.hold_damping_ratio.value_or(1.)) +
-                   GraspHoldTorque(q, cube);
-    for (int j = 0; j < 20; ++j)
-      last_torque_[j] = std::clamp(last_torque_[j], -model.effort_limits[j],
-                                   model.effort_limits[j]);
-    last_time_ = time;
-    debug_.utime = std::llround(time * 1e6);
-    debug_.fsm_state = mode_c3_ ? 1 : 0;
-    return last_torque_;
-  }
-  if (!desired_velocity.size()) desired_velocity = v_ref_;
-  const VectorXd velocity_cap =
-      model.velocity_limits.cwiseMin(gains.joint_velocity);
-  desired_velocity =
-      desired_velocity.cwiseMax(-velocity_cap).cwiseMin(velocity_cap);
   if (pd_kp_.size()) {
     // Joint PD: no OSC QP. The plan's FOH (or the hold/reposition reference)
-    // is tracked directly; a load on one link loads only the joints it
-    // acts on.
-    const bool feedforward = torque_feedforward_ && track_plan && have_torque_plan_;
-    VectorXd base;
-    if (feedforward) {
-      base = Interpolate(torques_, time);
-      if (feedforward_limit_ > 0)
-        base = base.cwiseMax(-feedforward_limit_).cwiseMin(feedforward_limit_);
-    } else {
-      osc_plant_.SetPositions(plant_context_.get(), q);
-      base = -osc_plant_.CalcGravityGeneralizedForces(*plant_context_);
-    }
+    // is tracked directly with gravity compensation.
+    const VectorXd velocity_cap =
+        model.velocity_limits.cwiseMin(gains.joint_velocity);
+    const VectorXd desired_velocity =
+        v_ref_.cwiseMax(-velocity_cap).cwiseMin(velocity_cap);
+    osc_plant_.SetPositions(plant_context_.get(), q);
+    const VectorXd base = -osc_plant_.CalcGravityGeneralizedForces(*plant_context_);
     // Slew-limited reference (restarted at the measured posture), clamped
     // position error.
     if (pd_reference_.size() != 20) pd_reference_ = q;
@@ -531,7 +371,6 @@ VectorXd WujiControl::Compute(const VectorXd& q, const VectorXd& v,
       error = error.cwiseMax(-pd_max_error_).cwiseMin(pd_max_error_);
     VectorXd kd = pd_kd_;
     if (pd_damping_limit_ > 0) {
-      osc_plant_.SetPositions(plant_context_.get(), q);
       MatrixXd mass(20, 20);
       osc_plant_.CalcMassMatrix(*plant_context_, &mass);
       for (int f = 0; f < 5; ++f) {
@@ -558,6 +397,9 @@ VectorXd WujiControl::Compute(const VectorXd& q, const VectorXd& v,
     last_time_ = time;
     return last_torque_;
   }
+  // OSC, as franka_osc_controller: PD tracking of the reference (joint-space
+  // tasks, one per finger) and, optionally, tracking of the plan's contact
+  // forces.
   systems::OutputVector<double> output(q, v, VectorXd::Zero(20));
   output.SetIMUAccelerations(Vector3d::Zero());
   output.set_timestamp(time);
@@ -574,10 +416,6 @@ VectorXd WujiControl::Compute(const VectorXd& q, const VectorXd& v,
     window_size = std::min(n, segment + 3) - window_start;
   }
   for (int finger = 0; finger < 5; ++finger) {
-    tasks_[finger]->SetWeightMatrix(
-        (mode_c3_ ? gains.W_posture : gains.W_reposition)
-            .segment<4>(4 * finger)
-            .asDiagonal());
     if (track_plan) {
       // The plan's first-order hold, built only from the knots around the
       // current time: the same value and slope as the whole plan's (clamped
@@ -594,68 +432,32 @@ VectorXd WujiControl::Compute(const VectorXd& q, const VectorXd& v,
     } else {
       FixTrajectory(osc_->get_input_port_tracking_data(Task(finger)),
                     osc_context_.get(), q_ref_.segment<4>(4 * finger),
-                    desired_velocity.segment<4>(4 * finger), time);
+                    v_ref_.segment<4>(4 * finger), time);
     }
   }
-  VectorXd lower = VectorXd::Constant(20, -gains.joint_acceleration),
-           upper = -lower;
-  const double horizon = gains.joint_limit_horizon;
-  for (int i = 0; i < 20; ++i) {
-    lower[i] = std::max(
-        {lower[i],
-         2 * (model.lower[i] - q[i] - horizon * v[i]) / (horizon * horizon),
-         (-velocity_cap[i] - v[i]) / horizon});
-    upper[i] = std::min(
-        {upper[i],
-         2 * (model.upper[i] - q[i] - horizon * v[i]) / (horizon * horizon),
-         (velocity_cap[i] - v[i]) / horizon});
-    if (v[i] > velocity_cap[i])
-      lower[i] = std::min(lower[i], (-velocity_cap[i] - v[i]) / horizon);
-    if (v[i] < -velocity_cap[i])
-      upper[i] = std::max(upper[i], (velocity_cap[i] - v[i]) / horizon);
-    if (lower[i] > upper[i])
-      lower[i] = upper[i] = -gains.JointSpaceKd[i] * v[i];
-  }
-  accel_bounds_->UpdateLowerBound(lower);
-  accel_bounds_->UpdateUpperBound(upper);
-  auto& qp = osc_->get_mutable_inverse_dynamics_qp();
+  const bool track_forces = force_tracking_ && track_plan && have_torque_plan_;
+  force_target_ =
+      track_forces ? Interpolate(cartesian_forces_, time) : VectorXd::Zero(15);
+  // Sim only: a fixed fraction of the measured generalized contact torques
+  // enters the OSC dynamics as a known external force (not with force
+  // tracking, whose force variables already account for contact). Full
+  // cancellation winds up force against an obstructed position target.
   const VectorXd measured =
       std::abs(time - measured_torque_time_) <= 4 / gains.controller_frequency
           ? measured_torque_
           : VectorXd::Zero(20);
-  const bool track_forces = force_tracking_ && track_plan && have_torque_plan_;
-  // Full cancellation of sampled contact reactions integrates force against
-  // an obstructed position target: each update adds the requested acceleration
-  // torque to the previous contact load. Retain finite contact impedance.
-  force_target_ = track_forces ? Interpolate(cartesian_forces_, time) : VectorXd::Zero(15);
-  // Tuning diagnostic only: per-finger force target norms (N).
-  if (std::getenv("OSC_DEBUG_FORCES") && track_forces) {
-    std::cout << "OSCDBG t=" << time;
-    for (int finger = 0; finger < kFingers; ++finger)
-      std::cout << " " << force_target_.segment<3>(3 * finger).norm();
-    std::cout << std::endl;
-  }
-  // Cartesian force variables already account for the contact reaction in
-  // dynamics. Do not also inject the same measured reaction as a disturbance.
-  const bool feedforward = torque_feedforward_ && track_plan && have_torque_plan_;
-  VectorXd compensated =
-      track_forces ? VectorXd::Zero(20)
-      : feedforward
-          ? (feedforward_limit_ > 0
-                 ? VectorXd(Interpolate(reactions_, time)
-                                .cwiseMax(-feedforward_limit_)
-                                .cwiseMin(feedforward_limit_))
-                 : Interpolate(reactions_, time))
-                    : VectorXd(gains.contact_torque_compensation * measured);
-  if (repositioning && !track_forces && !feedforward &&
-      gains.contact_torque_compensation > 0 && !measured.isZero(1e-6)) {
+  VectorXd compensated = track_forces
+                             ? VectorXd::Zero(20)
+                             : VectorXd(gains.contact_torque_compensation * measured);
+  if (repositioning && !track_forces && gains.contact_torque_compensation > 0 &&
+      !measured.isZero(1e-6)) {
     osc_plant_.SetPositions(plant_context_.get(), q);
     MatrixXd mass(20, 20);
     osc_plant_.CalcMassMatrix(*plant_context_, &mass);
     compensated = RepositionContactCompensation(
         mass, measured, gains.contact_torque_compensation);
   }
-  qp.SetExternalGeneralizedForces(compensated);
+  osc_->get_mutable_inverse_dynamics_qp().SetExternalGeneralizedForces(compensated);
   osc_->SetForceTrackingEnabled(track_forces);
   if (force_tracking_) {
     for (int finger = 0; finger < kFingers; ++finger)
@@ -669,24 +471,8 @@ VectorXd WujiControl::Compute(const VectorXd& q, const VectorXd& v,
   debug_ =
       osc_->get_output_port_osc_debug().Eval<lcmt_osc_output>(*osc_context_);
   debug_.fsm_state = mode_c3_ ? 1 : 0;
-  if (!osc_->last_solution_success() || !last_torque_.allFinite()) {
-    ++failures_;
-    osc_plant_.SetPositions(plant_context_.get(), q);
-    osc_plant_.SetVelocities(plant_context_.get(), v);
-    MatrixXd mass(20, 20);
-    osc_plant_.CalcMassMatrix(*plant_context_, &mass);
-    VectorXd bias(20);
-    osc_plant_.CalcBiasTerm(*plant_context_, &bias);
-    const VectorXd acceleration =
-        (gains.JointSpaceKp.array() * (q_ref_ - q).array() -
-         gains.JointSpaceKd.array() * v.array())
-            .matrix()
-            .cwiseMax(-gains.joint_acceleration)
-            .cwiseMin(gains.joint_acceleration);
-    last_torque_ = mass * acceleration + bias -
-                   osc_plant_.CalcGravityGeneralizedForces(*plant_context_) -
-                   compensated;
-  }
+  // On a failed solve the OSC repeats its previous solution.
+  if (!osc_->last_solution_success()) ++failures_;
   last_torque_ =
       last_torque_.cwiseMax(-model.effort_limits).cwiseMin(model.effort_limits);
   last_time_ = time;
@@ -810,7 +596,6 @@ drake::systems::EventStatus WujiOscSystem::Update(
   auto& out = state->get_mutable_abstract_state<Output>(output_state_);
   if (t < old.stamp) {
     control_ = std::make_unique<WujiControl>(settings_, force_tracking_);
-    control_->set_torque_feedforward(torque_feedforward_, feedforward_limit_);
     out = Output{};
   }
   if (get_input_port_sim_edit().HasValue(context)) {
@@ -847,10 +632,7 @@ drake::systems::EventStatus WujiOscSystem::Update(
   if (message.saved_traj.num_trajectories &&
       message.utime != out.trajectory_stamp && message.utime > out.edit_utime) {
     const LcmTrajectory saved(message.saved_traj);
-    if (saved.HasTrajectory("joint_stiffness")) {
-      if (control_->SetTrajectory(message))
-        out.trajectory_stamp = message.utime;
-    } else if (saved.HasTrajectory("joint_position_target")) {
+    if (saved.HasTrajectory("joint_position_target")) {
       const auto& times =
           saved.GetTrajectory("joint_position_target").time_vector;
       MatrixXd positions(20, times.size()), forces,
@@ -944,12 +726,6 @@ DEFINE_bool(yaw_grasp, false,
             "move to LLM samples, then track C3 (not continuous)");
 DEFINE_string(grasp, "designed",
               "Starting grasp (as wuji_sim --grasp): designed or shelf");
-DEFINE_bool(torque_feedforward, false,
-            "With force tracking off: expect the plan's generalized contact "
-            "reaction, so the OSC outputs C3's planned joint torques when the "
-            "planned contact happens (any links)");
-DEFINE_double(torque_feedforward_limit, 0.,
-              "Per-joint bound (N m) on the torque feedforward (0: none)");
 DEFINE_double(controller_frequency, 0.,
               "OSC rate (Hz; 0 = osc_params). The sim must publish states at "
               "least this fast (wuji_sim --publish_rate)");
@@ -961,8 +737,7 @@ DEFINE_double(joint_acceleration, -1,
               "Joint acceleration bound (rad/s^2; negative = osc_params)");
 DEFINE_bool(joint_pd, false,
             "Joint PD in place of the OSC QP (joint-space C3): torque = Kp "
-            "(q_plan - q) + Kd (v_plan - v) + C3's planned torque "
-            "(--torque_feedforward) or gravity compensation");
+            "(q_plan - q) + Kd (v_plan - v) + gravity compensation");
 DEFINE_string(pd_kp, "",
               "--joint_pd stiffness (N m/rad) per finger joint: MCP flex "
               "(thumb CMC flex), abduction, PIP (thumb MCP), DIP (thumb IP); "
@@ -988,12 +763,6 @@ DEFINE_double(pd_max_error, 0.,
               "--joint_pd: position error clamp (rad; 0: none). With Kp/Kd "
               "~100/s the light distal joints otherwise whip at ~100 rad/s per "
               "rad of error");
-DEFINE_double(joint_limit_horizon, -1,
-              "Horizon (s) of the joint position/velocity limit acceleration "
-              "bounds (negative = osc_params). The velocity bound caps |a| at "
-              "joint_velocity / horizon near rest: with the cube's weight on "
-              "the shelf grasp's first links, 0.05 s leaves the light PIP/DIP "
-              "too little torque, so they fold (use 0.01)");
 
 DEFINE_string(task, "",
               "Object/scene task folder (wuji_task.h), e.g. jack/palm_up: its "
@@ -1020,8 +789,6 @@ int DoMain(int argc, char** argv) {
   if (FLAGS_joint_kd >= 0) settings.osc.JointSpaceKd.setConstant(FLAGS_joint_kd);
   if (FLAGS_joint_acceleration >= 0)
     settings.osc.joint_acceleration = FLAGS_joint_acceleration;
-  if (FLAGS_joint_limit_horizon > 0)
-    settings.osc.joint_limit_horizon = FLAGS_joint_limit_horizon;
   DRAKE_THROW_UNLESS(!(FLAGS_trajectory_playback &&
                        (FLAGS_optuna_scenario || FLAGS_reduced_model)));
   const bool forces =
@@ -1071,10 +838,7 @@ int DoMain(int argc, char** argv) {
       FLAGS_optuna_scenario || FLAGS_reduced_model || FLAGS_yaw_mpc ||
           FLAGS_roll_mpc,
       FLAGS_trajectory_playback);
-  DRAKE_THROW_UNLESS(!(forces && FLAGS_torque_feedforward));
   osc->set_controller_reposition(FLAGS_controller_reposition);
-  osc->set_torque_feedforward(FLAGS_torque_feedforward,
-                              FLAGS_torque_feedforward_limit);
   if (FLAGS_joint_pd) {
     const auto gains = [](const std::string& text) {
       std::vector<double> values;

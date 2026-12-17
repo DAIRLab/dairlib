@@ -10,6 +10,7 @@
 
 #include "c3/core/c3.h"
 #include "systems/controllers/end_effector_tilt.h"
+#include "systems/controllers/hybrid_lqr.h"
 #include "c3/core/c3_options.h"
 #include "c3/core/lcs.h"
 #include "c3/core/solver_options_io.h"
@@ -61,7 +62,10 @@ enum ModeSwitchReason {
   // The C3 stage ended because its solve failed (a QP fell back, the plan was
   // not finite, or the measured joints left their limits): the hand freezes
   // and the query is asked for a new proposal.
-  kC3SolveFailure
+  kC3SolveFailure,
+  // Hybrid LQR low-level controller: the stage ran its whole horizon (the
+  // LLM's predicted trajectory) and returns to the LLM.
+  kLQRHorizonEnd
 };
 
 enum PursuedTargetSource { kNoTarget, kPrevious, kNewSample, kFromBuffer };
@@ -246,6 +250,48 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
     extra_state_constraints_ = std::move(constraints);
   }
 
+  // Hybrid LQR low-level controller in place of C3. The LLM predicts the
+  // LCS positions (actor coordinates, then each object's [quaternion,
+  // position]) over the stage at a few knot times (get_input_port_lqr_reference:
+  // an lcmt_saved_traj with trajectory "lcs_position_reference", times in
+  // seconds from the stage start). The reference is interpolated at the LCS
+  // dt; at each reference state, Drake signed-distance queries resolve the
+  // contact pairs (as C3 does) and which of them touch (within
+  // contact_distance); the nonnegative contact impulses that best explain the
+  // predicted step decide which touching pairs carry load, and the predicted
+  // slip at a loaded pair decides its mode (above slide_speed: sliding, only
+  // the cone edge most opposed to the slip active; else sticking, every edge
+  // active). Each step's
+  // LCS, with its mode fixed,
+  // is affine; mode transitions (contact made: plastic impact reset with the
+  // signed-distance guard; contact broken: the normal impulse guard) map state
+  // variations through saltation matrices. A time-varying LQR toward the
+  // subgoal (C3's Q and R) about the reference runs for `horizon` seconds
+  // from the stage start, then the stage ends (kLQRHorizonEnd). Each update
+  // rolls the LQR policy out N steps from the measured state for the executor,
+  // exactly where C3's plan would go.
+  struct HybridLQROptions {
+    double horizon = 5.0;            // s
+    double contact_distance = 0.001; // m
+    // A loaded contact slides (one cone edge active) when the predicted
+    // tangential speed at its witness points exceeds this; otherwise it sticks.
+    double slide_speed = 0.002;      // m/s
+    // Weight on |x - x_ref|^2_Q (times C3's Q) in addition to the subgoal cost.
+    double reference_weight = 0.0;
+  };
+  void set_hybrid_lqr(const HybridLQROptions& options) {
+    hybrid_lqr_ = true;
+    hybrid_lqr_options_ = options;
+  }
+  bool hybrid_lqr() const { return hybrid_lqr_; }
+  // The latest hybrid LQR policy (nullptr before the first reference).
+  const HybridLQRPolicy* hybrid_lqr_policy() const {
+    return lqr_policy_valid_ ? &lqr_policy_ : nullptr;
+  }
+  const drake::systems::InputPort<double>& get_input_port_lqr_reference() const {
+    return this->get_input_port(lqr_reference_input_port_);
+  }
+
   // C3 inspector (systems/visualization/c3_inspector.h): record every ADMM
   // QP solution, the C3 solution before the final rollout, the rollout and
   // the mode-fixed QP of each solve for get_output_port_c3_inspection. Costs
@@ -383,6 +429,11 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
   void CheckForWorkspaceLimitViolations(
       const TimestampedVector<double>* lcs_x_curr) const;
 
+  // C3's quaternion-dependent cost block (use_quaternion_dependent_cost): the
+  // weighted, regularized Hessian of the squared angle between quat and
+  // quat_desired.
+  Eigen::MatrixXd QuaternionCostBlock(const Eigen::VectorXd& quat,
+                                      const Eigen::VectorXd& quat_desired) const;
   void UpdateCostMatrices(const drake::VectorX<double>& x_lcs_curr,
                           const BasicVector<double>& x_lcs_des,
                           const C3Options& c3_options) const;
@@ -408,6 +459,18 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
       const bool& print_current_pos_and_rot_cost) const;
 
   void ResetProgressMetrics() const;
+  // Hybrid LQR mode.
+  void BuildHybridLQR(const LcmTrajectory& reference, const Eigen::VectorXd& goal,
+                      const Eigen::VectorXd& x_now,
+                      const LCSFactoryOptions& lcs_factory_options) const;
+  void ComputeHybridLQRPlan(const Eigen::VectorXd& x_init, bool in_stage,
+                            double time) const;
+  // The current plan (C3's solution, or the hybrid LQR rollout): N_ knots of
+  // z = [x; lambda; u; 0...], and their x and u parts.
+  std::vector<Eigen::VectorXd> PlanFullSolution() const;
+  std::vector<Eigen::VectorXd> PlanStateSolution() const;
+  std::vector<Eigen::VectorXd> PlanInputSolution() const;
+  double PlanDt() const { return hybrid_lqr_ ? lqr_dt_ : dt_; }
   // Ends the running C3 stage after a failed solve (kC3SolveFailure).
   void EndC3StageOnFailure(const std::string& why) const;
 
@@ -462,6 +525,7 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
   drake::systems::InputPortIndex lcs_state_input_port_;
   drake::systems::InputPortIndex sample_input_port_;
   drake::systems::InputPortIndex reposition_ready_input_port_;
+  drake::systems::InputPortIndex lqr_reference_input_port_;
 
   // Current plan output port indices
   drake::systems::OutputPortIndex c3_solution_curr_plan_port_;
@@ -626,6 +690,18 @@ class LLMC3Controller : public drake::systems::LeafSystem<double> {
   mutable bool prev_radio_13_valid_ = false;
 
   mutable ModeSwitchReason mode_switch_reason_ = kNoSwitch;
+
+  // Hybrid LQR mode (set_hybrid_lqr).
+  bool hybrid_lqr_ = false;
+  HybridLQROptions hybrid_lqr_options_;
+  mutable HybridLQRPolicy lqr_policy_;
+  mutable bool lqr_policy_valid_ = false;
+  mutable double lqr_dt_ = 0;
+  mutable double lqr_stage_start_ = 0;
+  mutable double lqr_last_update_ = -1;
+  mutable std::vector<uint8_t> lqr_reference_bytes_;
+  mutable Eigen::VectorXd lqr_goal_;
+  mutable std::vector<Eigen::VectorXd> lqr_plan_z_;
   mutable PursuedTargetSource pursued_target_source_ = kNoTarget;
 };
 

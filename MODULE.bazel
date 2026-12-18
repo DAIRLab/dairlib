@@ -88,11 +88,15 @@ archive_override(
 )
 
 bazel_dep(name = "c3")
+# Use the below whenever possible so that the state of c3 is version-controlled.
 git_override(
     module_name = "c3",
     remote = "https://github.com/DAIRLab/c3.git",
     commit = "74a704adbcb2b8cd78352127068c90d8d4055e65"
 )
+# Use the below when testing local changes.  Once the local changes to c3 are
+# verified, commit them, then switch to using the above with the proper c3
+# commit hash.
 # local_path_override(
 #     module_name = "c3",
 #     path = "/home/bibit/c3",

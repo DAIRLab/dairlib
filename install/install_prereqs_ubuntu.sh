@@ -18,4 +18,7 @@ rm -rf ./drake-${DRAKE_VERSION}/
 rm v${DRAKE_VERSION}.tar.gz
 
 # In addition to drake, install lcm and libbot2
-sudo apt install lcm libbot2
+sudo apt install liblcm-dev
+sudo apt install python3-lcm
+
+#sudo apt install lcm libbot2  --> broken

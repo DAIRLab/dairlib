@@ -4,7 +4,7 @@
 # duration.
 #
 # Usage (from anywhere; run inside tmux, since runs take minutes):
-#   examples/deform/run_sim_headless.sh <wall_seconds> [--visualizer] [--lockstep <dt>] [--note "<text>"]
+#   examples/deform/run_sim_headless.sh <wall_seconds> [--visualizer] [--lockstep <dt>] [--c3-params <yaml>] [--note "<text>"]
 #
 # --lockstep <dt>: the simulator pauses every <dt> simulated seconds until the
 # sampling C3 controller has published its update for that time, so results do
@@ -25,11 +25,13 @@ NOTE=""
 # every frame (about 15 KB each).
 SIM_ARGS="--write_files=false"
 C3_ARGS=""
+C3_PARAMS=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --visualizer) VISUALIZER=1 ;;
     --note) NOTE="$2"; shift ;;
-    --lockstep) SIM_ARGS="$SIM_ARGS --lockstep_dt=$2"; C3_ARGS="--lockstep"; shift ;;
+    --lockstep) SIM_ARGS="$SIM_ARGS --lockstep_dt=$2"; C3_ARGS="$C3_ARGS --lockstep"; shift ;;
+    --c3-params) C3_PARAMS="$2"; C3_ARGS="$C3_ARGS --controller_params=$2"; shift ;;
     *) echo "unknown argument $1"; exit 2 ;;
   esac
   shift
@@ -72,7 +74,15 @@ echo "[run_sim_headless] run directory: $RUNDIR"
   echo "wall_seconds: $WALL_SECONDS"
   echo "note: $NOTE"
   echo "sim_args: $SIM_ARGS"
+  echo "c3_args: $C3_ARGS"
 } >"$RUNDIR/run_info.txt"
+
+# start_logging.py copied the default parameter files; also keep the override's
+# directory (the override yaml and the files it points to).
+if [[ -n $C3_PARAMS ]]; then
+  mkdir -p "$RUNDIR/c3_params_override"
+  cp "$(dirname "$C3_PARAMS")"/*.yaml "$RUNDIR/c3_params_override/"
+fi
 
 start() {  # start <name> <command...>: run in its own process group
   local name=$1; shift

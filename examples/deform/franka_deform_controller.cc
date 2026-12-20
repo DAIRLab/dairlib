@@ -65,6 +65,9 @@ using multibody::MakeNameToVelocitiesMap;
 using std::vector;
 
 DEFINE_bool(is_simulation, true, "True for simulation, false for hardware");
+DEFINE_string(controller_params,
+              "examples/deform/parameters/deform_controller_params.yaml",
+              "Main controller parameter file (it names the other files).");
 DEFINE_bool(lockstep, false,
             "Drive the controller from <robot_state_channel>_LOCKSTEP, which "
             "the MPM simulator publishes only at its lockstep boundaries.");
@@ -79,7 +82,7 @@ int DoMain(int argc, char* argv[]) {
   std::cout << "Loading deform controller params from YAML..." << std::endl;
   DeformControllerParams deform_controller_params =
       drake::yaml::LoadYamlFile<DeformControllerParams>(
-          "examples/deform/parameters/deform_controller_params.yaml");
+          FLAGS_controller_params);
   std::cout << "Finished loading deform controller params." << std::endl;
   std::cout << "-> deform_controller_params.sampling_c3_controller_params."
                "sampling_c3_options.lcs_dt_resolution: "

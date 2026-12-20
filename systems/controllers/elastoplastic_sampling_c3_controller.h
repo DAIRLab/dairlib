@@ -135,14 +135,15 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   const int n_hex_nodes_;
   std::vector<drake::geometry::GeometryId> hex_contact_geometries_;
   std::optional<NinthVertexTopology> ninth_vertex_topology_;
-  // Axis-aligned box of the fixed hex node targets; p's target is the point
-  // of its surface closest to the sample's EE.
+  // Axis-aligned box of the fixed hex node targets.  p's target is the point
+  // of shape_target_'s surface (this box, or target_mesh_file) closest to the
+  // sample's EE.
   Eigen::Vector3d target_box_lo_;
   Eigen::Vector3d target_box_hi_;
 
   // T-008: full-shape sample-ranking cost (shape_ranking_cost_scale > 0).
   double shape_ranking_cost_scale_{0};
-  std::optional<BoxShapeTarget> shape_target_;
+  std::optional<ShapeTarget> shape_target_;
   // Sum over plan steps of scale * n_hex * Q_node(t) * E(S(x_t), target).
   double ShapeRankingCost(const std::vector<Eigen::VectorXd>& XX,
                           const std::vector<Eigen::MatrixXd>& Q_cost) const;

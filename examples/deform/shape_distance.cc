@@ -2,8 +2,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <limits>
 #include <set>
+#include <sstream>
+#include <stdexcept>
+
+#include "drake/common/drake_throw.h"
 
 namespace dairlib {
 namespace systems {
@@ -60,34 +65,34 @@ void TriangleQuadrature(const vector<Matrix3d>& triangles, Matrix3Xd* points,
   }
 }
 
-double PointTriangleDistance(const Vector3d& x, const Matrix3d& triangle) {
+Vector3d ClosestPointOnTriangle(const Vector3d& x, const Matrix3d& triangle) {
   // Ericson, Real-Time Collision Detection, 5.1.5.
   const Vector3d a = triangle.col(0), b = triangle.col(1), c = triangle.col(2);
   const Vector3d ab = b - a, ac = c - a, ap = x - a;
   const double d1 = ab.dot(ap), d2 = ac.dot(ap);
-  if (d1 <= 0 && d2 <= 0) return ap.norm();
+  if (d1 <= 0 && d2 <= 0) return a;
   const Vector3d bp = x - b;
   const double d3 = ab.dot(bp), d4 = ac.dot(bp);
-  if (d3 >= 0 && d4 <= d3) return bp.norm();
+  if (d3 >= 0 && d4 <= d3) return b;
   const double vc = d1 * d4 - d3 * d2;
-  if (vc <= 0 && d1 >= 0 && d3 <= 0) {
-    return (x - (a + d1 / (d1 - d3) * ab)).norm();
-  }
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) return a + d1 / (d1 - d3) * ab;
   const Vector3d cp = x - c;
   const double d5 = ab.dot(cp), d6 = ac.dot(cp);
-  if (d6 >= 0 && d5 <= d6) return cp.norm();
+  if (d6 >= 0 && d5 <= d6) return c;
   const double vb = d5 * d2 - d1 * d6;
-  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
-    return (x - (a + d2 / (d2 - d6) * ac)).norm();
-  }
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) return a + d2 / (d2 - d6) * ac;
   const double va = d3 * d6 - d5 * d4;
   if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) {
     const double w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-    return (x - (b + w * (c - b))).norm();
+    return b + w * (c - b);
   }
   const double denom = 1.0 / (va + vb + vc);
   const double v = vb * denom, w = vc * denom;
-  return (x - (a + ab * v + ac * w)).norm();
+  return a + ab * v + ac * w;
+}
+
+double PointTriangleDistance(const Vector3d& x, const Matrix3d& triangle) {
+  return (x - ClosestPointOnTriangle(x, triangle)).norm();
 }
 
 double BoxSignedDistance(const Vector3d& x, const Vector3d& lo,
@@ -96,13 +101,97 @@ double BoxSignedDistance(const Vector3d& x, const Vector3d& lo,
   return q.cwiseMax(0.0).norm() + std::min(q.maxCoeff(), 0.0);
 }
 
-BoxShapeTarget::BoxShapeTarget(const Matrix3Xd& points)
-    : lo_(points.rowwise().minCoeff()), hi_(points.rowwise().maxCoeff()) {
-  TriangleQuadrature(BoxTriangles(lo_, hi_), &surface_points_,
-                     &surface_weights_);
+ShapeTarget::ShapeTarget(const Matrix3Xd& points) {
+  const Vector3d lo = points.rowwise().minCoeff();
+  const Vector3d hi = points.rowwise().maxCoeff();
+  Init(BoxTriangles(lo, hi));
+  is_box_ = true;
 }
 
-double BoxShapeTarget::ShapeDistance(const vector<Matrix3d>& triangles) const {
+ShapeTarget ShapeTarget::FromTriangles(vector<Matrix3d> triangles) {
+  DRAKE_THROW_UNLESS(!triangles.empty());
+  ShapeTarget target;
+  target.Init(std::move(triangles));
+  target.is_box_ = false;
+  return target;
+}
+
+ShapeTarget ShapeTarget::FromObjFile(const std::string& path,
+                                     const Vector3d& offset) {
+  std::ifstream file(path);
+  if (!file) throw std::runtime_error("ShapeTarget: cannot open " + path);
+  vector<Vector3d> vertices;
+  vector<Matrix3d> triangles;
+  std::string line;
+  while (std::getline(file, line)) {
+    std::istringstream in(line);
+    std::string tag;
+    in >> tag;
+    if (tag == "v") {
+      Vector3d v;
+      in >> v(0) >> v(1) >> v(2);
+      vertices.push_back(v + offset);
+    } else if (tag == "f") {
+      vector<int> face;
+      std::string token;
+      while (in >> token) {
+        int index = std::stoi(token.substr(0, token.find('/')));
+        // OBJ indices are 1-based; negative ones count from the end.
+        index = index > 0 ? index - 1 : static_cast<int>(vertices.size()) + index;
+        if (index < 0 || index >= static_cast<int>(vertices.size())) {
+          throw std::runtime_error("ShapeTarget: bad face in " + path);
+        }
+        face.push_back(index);
+      }
+      for (size_t k = 2; k < face.size(); k++) {
+        Matrix3d t;
+        t << vertices[face[0]], vertices[face[k - 1]], vertices[face[k]];
+        triangles.push_back(t);
+      }
+    }
+  }
+  if (triangles.empty()) {
+    throw std::runtime_error("ShapeTarget: no triangles in " + path);
+  }
+  return FromTriangles(std::move(triangles));
+}
+
+void ShapeTarget::Init(vector<Matrix3d> triangles) {
+  triangles_ = std::move(triangles);
+  lo_ = triangles_[0].col(0);
+  hi_ = lo_;
+  for (const Matrix3d& t : triangles_) {
+    lo_ = lo_.cwiseMin(t.rowwise().minCoeff());
+    hi_ = hi_.cwiseMax(t.rowwise().maxCoeff());
+  }
+  TriangleQuadrature(triangles_, &surface_points_, &surface_weights_);
+}
+
+double ShapeTarget::SurfaceDistance(const Vector3d& x) const {
+  if (is_box_) return std::abs(BoxSignedDistance(x, lo_, hi_));
+  double d = std::numeric_limits<double>::infinity();
+  for (const Matrix3d& t : triangles_) {
+    d = std::min(d, PointTriangleDistance(x, t));
+  }
+  return d;
+}
+
+Vector3d ShapeTarget::ClosestSurfacePoint(const Vector3d& q) const {
+  if (is_box_) return ClosestPointOnBoxSurface(lo_, hi_, q);
+  Vector3d best = triangles_[0].col(0);
+  double best_d = std::numeric_limits<double>::infinity();
+  for (const Matrix3d& t : triangles_) {
+    const Vector3d c = ClosestPointOnTriangle(q, t);
+    const double d = (q - c).squaredNorm();
+    if (d < best_d) {
+      best_d = d;
+      best = c;
+    }
+  }
+  return best;
+}
+
+double ShapeTarget::ShapeDistance(const vector<Matrix3d>& triangles) const {
   // Target surface -> shape surface.
   double target_term = 0;
   for (int k = 0; k < surface_points_.cols(); k++) {
@@ -119,7 +208,7 @@ double BoxShapeTarget::ShapeDistance(const vector<Matrix3d>& triangles) const {
   TriangleQuadrature(triangles, &points, &weights);
   double shape_term = 0;
   for (int k = 0; k < points.cols(); k++) {
-    const double d = BoxSignedDistance(points.col(k), lo_, hi_);
+    const double d = SurfaceDistance(points.col(k));
     shape_term += weights(k) * d * d;
   }
   const double total_weight = weights.sum();

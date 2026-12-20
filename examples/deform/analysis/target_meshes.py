@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""T-009: target shapes as closed triangle meshes (Wavefront OBJ, meters).
+
+The controller reads one through elastoplastic_sc3_options.target_mesh_file;
+shape_distance.py --target-mesh scores runs against it.  The dough is
+plastic and nearly incompressible (its particle hull keeps ~195-200 cm^3
+over a run), so each target is sized to a given volume: the block's height
+is solved so that block minus dent has `--volume` cm^3.
+
+Shapes (all on the table, centered at --center-xy):
+  box       rectangular block (the 8-node model can represent it)
+  pyramid   block with an inverted pyramid pushed into the top face, apex
+            --depth below it: exactly the 9th node's tent, so reachable
+  dimple    block with a spherical-cap dimple of the EE sphere (radius
+            --radius) pressed --depth into the top face at --dent-xy
+
+Usage:
+  python3 examples/deform/analysis/target_meshes.py dimple --out \
+      examples/deform/targets/dimple.obj [--size 0.06 0.06] [--volume 200]
+      [--depth 0.015] [--dent-xy 0 0] [--z0 0.1]
+Prints the volume, the bounding box and the 8 hex node targets for
+goal_params.yaml (bounding-box corners, in the controller's node order).
+"""
+
+import argparse
+
+import numpy as np
+
+# Node order of reduced_model_params.yaml's support directions.
+DIRECTIONS = np.array([[1, 1, 1], [-1, 1, 1], [-1, -1, 1], [1, -1, 1],
+                       [1, 1, -1], [-1, 1, -1], [-1, -1, -1], [1, -1, -1]])
+EE_RADIUS = 0.0195
+
+
+def mesh_volume(vertices, faces):
+    v = vertices[faces]
+    return np.einsum("ij,ij->i", v[:, 0], np.cross(v[:, 1], v[:, 2])).sum() / 6
+
+
+def block_with_top(lo, hi, top_z, xs, ys, split_toward):
+    """Closed block whose top face is the grid xs x ys (from lo to hi) with
+    heights top_z(x, y) (equal to hi[2] on the boundary).  Each grid cell is
+    split along the diagonal through its corner nearest `split_toward`.
+    Faces outward."""
+    n = len(xs) - 1
+    assert len(ys) == n + 1
+    verts, index = [], {}
+
+    def vid(key, p):
+        if key not in index:
+            index[key] = len(verts)
+            verts.append(p)
+        return index[key]
+
+    faces = []
+    for i in range(n + 1):
+        for j in range(n + 1):
+            vid(("t", i, j), (xs[i], ys[j], top_z(xs[i], ys[j])))
+    for i in range(n):
+        for j in range(n):
+            a, b = index[("t", i, j)], index[("t", i + 1, j)]
+            c, d = index[("t", i + 1, j + 1)], index[("t", i, j + 1)]
+            near = min((a, b, c, d), key=lambda k: np.hypot(
+                verts[k][0] - split_toward[0], verts[k][1] - split_toward[1]))
+            if near in (a, c):
+                faces += [(a, b, c), (a, c, d)]
+            else:
+                faces += [(a, b, d), (b, c, d)]
+    corners = {}
+    for cx, x in ((0, lo[0]), (1, hi[0])):
+        for cy, y in ((0, lo[1]), (1, hi[1])):
+            corners[cx, cy] = vid(("b", cx, cy), (x, y, lo[2]))
+    faces += [(corners[0, 0], corners[0, 1], corners[1, 1]),
+              (corners[0, 0], corners[1, 1], corners[1, 0])]  # bottom
+    # Sides: the top edge's grid points fanned to a bottom corner.
+    sides = [  # (top edge keys in order, bottom corner start, end)
+        ([("t", i, 0) for i in range(n + 1)], (0, 0), (1, 0)),        # y = lo
+        ([("t", n, j) for j in range(n + 1)], (1, 0), (1, 1)),        # x = hi
+        ([("t", i, n) for i in range(n, -1, -1)], (1, 1), (0, 1)),    # y = hi
+        ([("t", 0, j) for j in range(n, -1, -1)], (0, 1), (0, 0)),    # x = lo
+    ]
+    for keys, b0, b1 in sides:
+        top = [index[k] for k in keys]
+        for k in range(n):
+            faces.append((corners[b0], top[k + 1], top[k]))
+        faces.append((corners[b0], corners[b1], top[n]))
+    verts, faces = np.array(verts, float), np.array(faces)
+    if mesh_volume(verts, faces) < 0:
+        faces = faces[:, ::-1]
+    return verts, faces
+
+
+def make(shape, size, volume, depth, dent_xy, center_xy, z0, radius, n):
+    cx, cy = center_xy
+    lo_xy = np.array([cx - size[0] / 2, cy - size[1] / 2])
+    hi_xy = lo_xy + size
+    dx, dy = cx + dent_xy[0], cy + dent_xy[1]
+
+    def lo_xy_hi(m):
+        return (np.linspace(lo_xy[0], hi_xy[0], m + 1),
+                np.linspace(lo_xy[1], hi_xy[1], m + 1))
+
+    def build(height):
+        lo = np.array([*lo_xy, z0])
+        hi = np.array([*hi_xy, z0 + height])
+        top = hi[2]
+        if shape == "box":
+            f = lambda x, y: top
+            xs, ys = lo_xy_hi(1)
+        elif shape == "pyramid":
+            # Linear in the max-norm distance to the dent point, scaled so it
+            # reaches the face edge: four planes meeting at the apex.
+            def f(x, y):
+                u = (x - dx) / ((hi_xy[0] - dx) if x >= dx else (dx - lo_xy[0]))
+                v = (y - dy) / ((hi_xy[1] - dy) if y >= dy else (dy - lo_xy[1]))
+                return top - depth * (1 - max(abs(u), abs(v)))
+            # Grid lines through the apex; cells split along the ridges.
+            xs, ys = [lo_xy[0], dx, hi_xy[0]], [lo_xy[1], dy, hi_xy[1]]
+        elif shape == "dimple":
+            # Sphere of the EE's radius, its lowest point `depth` below top.
+            zc = top - depth + radius
+            def f(x, y):
+                r2 = (x - dx) ** 2 + (y - dy) ** 2
+                return min(top, zc - np.sqrt(max(radius ** 2 - r2, 0.0))
+                           if r2 < radius ** 2 else top)
+            # Fine grid lines across the dimple only; flat cells outside.
+            a = np.sqrt(max(radius ** 2 - (radius - depth) ** 2, 0.0))
+            xs = np.unique(np.clip(np.r_[lo_xy[0], hi_xy[0], np.linspace(
+                dx - a, dx + a, n + 1)], lo_xy[0], hi_xy[0]))
+            ys = np.unique(np.clip(np.r_[lo_xy[1], hi_xy[1], np.linspace(
+                dy - a, dy + a, n + 1)], lo_xy[1], hi_xy[1]))
+        else:
+            raise ValueError(shape)
+        return lo, hi, block_with_top(lo, hi, f, xs, ys, (dx, dy))
+
+    # Solve the height for the volume (volume is monotone in height).
+    a, b = 1e-3, 0.2
+    for _ in range(60):
+        h = (a + b) / 2
+        _, _, (v, f) = build(h)
+        if mesh_volume(v, f) * 1e6 < volume:
+            a = h
+        else:
+            b = h
+    return build((a + b) / 2)
+
+
+def write_obj(path, vertices, faces, comment):
+    with open(path, "w") as out:
+        for line in comment.splitlines():
+            out.write(f"# {line}\n")
+        for v in vertices:
+            out.write(f"v {v[0]:.6f} {v[1]:.6f} {v[2]:.6f}\n")
+        for f in faces:
+            out.write(f"f {f[0] + 1} {f[1] + 1} {f[2] + 1}\n")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("shape", choices=["box", "pyramid", "dimple"])
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--size", type=float, nargs=2, default=[0.06, 0.06])
+    parser.add_argument("--volume", type=float, default=200.0,
+                        help="cm^3 (the dough's particle hull: ~195-200)")
+    parser.add_argument("--depth", type=float, default=0.015)
+    parser.add_argument("--dent-xy", type=float, nargs=2, default=[0, 0])
+    parser.add_argument("--center-xy", type=float, nargs=2,
+                        default=[0.38, 0.25])
+    parser.add_argument("--z0", type=float, default=0.10,
+                        help="table height under the dough")
+    parser.add_argument("--radius", type=float, default=EE_RADIUS)
+    parser.add_argument("--grid", type=int, default=8,
+                        help="cells across the dimple")
+    args = parser.parse_args()
+    lo, hi, (v, f) = make(args.shape, np.array(args.size), args.volume,
+                          args.depth, args.dent_xy, args.center_xy, args.z0,
+                          args.radius, args.grid)
+    vol = mesh_volume(v, f) * 1e6
+    nodes = (lo + hi) / 2 + DIRECTIONS * (hi - lo) / 2
+    comment = (f"target_meshes.py {args.shape}: {len(f)} triangles, "
+               f"{vol:.1f} cm^3, depth {args.depth} m, dent at "
+               f"{args.dent_xy}\nbox {lo.round(4).tolist()} to "
+               f"{hi.round(4).tolist()}")
+    write_obj(args.out, v, f, comment)
+    print(comment)
+    print("fixed_node_targets_vector: [" + ",\n                            ".join(
+        "[" + ", ".join(f"{c:.4f}" for c in node) + "]" for node in nodes)
+          + "]")
+
+
+if __name__ == "__main__":
+    main()

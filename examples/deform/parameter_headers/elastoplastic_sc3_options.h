@@ -1,6 +1,7 @@
 #pragma once
 
 #include <optional>
+#include <string>
 
 #include <drake/common/yaml/yaml_io.h>
 
@@ -40,6 +41,14 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // do.  Unset or 0: node position terms, as before.
   std::optional<double> shape_ranking_cost_scale;
 
+  // T-009: if set, the target shape for the full-shape cost and for the 9th
+  // node's C3 target is this closed triangle mesh (Wavefront OBJ, meters,
+  // path relative to the working directory, e.g. examples/deform/targets/
+  // dent.obj) instead of the box spanned by the fixed node targets.  The hex
+  // node targets still come from goal_params (use the mesh's bounding box
+  // corners).  See examples/deform/analysis/target_meshes.py.
+  std::optional<std::string> target_mesh_file;
+
   int num_internal_contacts;  // resolved from g_internal_slack.size()
   ElastoPlasticLCSFactoryOptions ep_lcs_factory_options;
 
@@ -57,6 +66,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(u_eta_internal_slack));
     a->Visit(DRAKE_NVP(u_eta_internal_sigma));
     a->Visit(DRAKE_NVP(shape_ranking_cost_scale));
+    a->Visit(DRAKE_NVP(target_mesh_file));
 
     num_internal_contacts = g_internal_slack.size();
 

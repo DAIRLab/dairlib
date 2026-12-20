@@ -30,6 +30,16 @@ OTHER_REPOS = {
 }
 SIM_PARAMS_DIR = op.join(OTHER_REPOS["elastoplastic_drake"], "examples",
                          "multibody", "deformable", "parameters")
+# In a sweep snapshot (see snapshot_sweep.py) DAIR_PATH is the snapshot's
+# dairlib mirror: record the code state frozen at snapshot time, and the
+# simulator parameters the snapshot's simulator reads.
+SNAPSHOT_GIT_STATE = op.join(DAIR_PATH, "snapshot_git_state.txt")
+SNAPSHOT_ENV = op.join(DAIR_PATH, "snapshot_env.sh")
+if op.isfile(SNAPSHOT_ENV):
+    with open(SNAPSHOT_ENV) as f:
+        for line in f:
+            if line.startswith("SIM_PARAMS_DIR="):
+                SIM_PARAMS_DIR = line.split("=", 1)[1].strip()
 
 
 def git_state(repo_path):
@@ -78,15 +88,21 @@ def main(log_type, folder_path):
 
     # Record the code state.  commit_tag_<NNNNNN> (dairlib only, beside the run
     # directory) is kept for compatibility with older logs.
-    dairlib_state = git_state(DAIR_PATH)
+    if op.isfile(SNAPSHOT_GIT_STATE):
+        with open(SNAPSHOT_GIT_STATE) as f:
+            full_state = f.read()
+        dairlib_state = full_state
+    else:
+        dairlib_state = git_state(DAIR_PATH)
+        full_state = f"=== dairlib ({DAIR_PATH})\n{dairlib_state}\n\n"
+        for name, path in OTHER_REPOS.items():
+            full_state += f"=== {name} ({path})\n{git_state(path)}\n\n"
     with open(f"commit_tag_{log_num}", "w") as f:
         f.write(dairlib_state)
 
     os.chdir(log_num)
     with open("git_state.txt", "w") as f:
-        f.write(f"=== dairlib ({DAIR_PATH})\n{dairlib_state}\n\n")
-        for name, path in OTHER_REPOS.items():
-            f.write(f"=== {name} ({path})\n{git_state(path)}\n\n")
+        f.write(full_state)
 
     # Copy parameter files:  the controller's main file, every file it points
     # to, and the simulator's parameter files.

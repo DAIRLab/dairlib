@@ -83,7 +83,23 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
     for (int i = 0; i < n_hex_nodes_; i++) {
       node_targets.col(i) = goal_params_.fixed_node_targets_vector[i];
     }
-    shape_target_.emplace(node_targets);
+    if (elastoplastic_sc3_options_.target_mesh_file.has_value()) {
+      shape_target_.emplace(ShapeTarget::FromObjFile(
+          *elastoplastic_sc3_options_.target_mesh_file));
+      std::cout << "Target shape: mesh "
+                << *elastoplastic_sc3_options_.target_mesh_file << " ("
+                << shape_target_->triangles().size() << " triangles, box "
+                << shape_target_->lo().transpose() << " to "
+                << shape_target_->hi().transpose() << ")" << std::endl;
+      if (!shape_target_->lo().isApprox(target_box_lo_, 1e-3) ||
+          !shape_target_->hi().isApprox(target_box_hi_, 1e-3)) {
+        std::cout << "  warning: the hex node targets span "
+                  << target_box_lo_.transpose() << " to "
+                  << target_box_hi_.transpose() << std::endl;
+      }
+    } else {
+      shape_target_.emplace(node_targets);
+    }
     if (shape_ranking_cost_scale_ > 0) {
       std::cout << "Ranking samples by the full-shape distance, scale "
                 << shape_ranking_cost_scale_ << std::endl;
@@ -1232,7 +1248,7 @@ void ElastoPlasticSC3Controller::AttachNinthVertexToSamples(
     }
     ninth_vertex_masses->at(s) = connections.mass;
     ninth_vertex_targets->at(s) =
-        ClosestPointOnBoxSurface(target_box_lo_, target_box_hi_, ee);
+        shape_target_->ClosestSurfacePoint(ee);
   }
 }
 

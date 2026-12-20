@@ -19,7 +19,7 @@ shape error, so a run log shows how well each reduced error tracks it.
 
 Usage:
   python3 examples/deform/analysis/shape_distance.py <run_dir> [<run_dir> ...]
-      [--stride N] [--csv out.csv]
+      [--stride N] [--csv out.csv] [--target-mesh target.obj]
 Prints, per run, the correlation over time of the true shape error with (a)
 the 8-node error used today and (b) the reduced shape distance.
 """
@@ -216,6 +216,75 @@ class Target:
                 np.mean(depth ** 2))
 
 
+def load_obj(path):
+    """Triangles (K x 3 x 3) of a Wavefront OBJ (polygons fanned)."""
+    verts, tris = [], []
+    with open(path) as f:
+        for line in f:
+            parts = line.split()
+            if not parts:
+                continue
+            if parts[0] == "v":
+                verts.append([float(x) for x in parts[1:4]])
+            elif parts[0] == "f":
+                idx = [int(tok.split("/")[0]) for tok in parts[1:]]
+                idx = [i - 1 if i > 0 else len(verts) + i for i in idx]
+                for k in range(2, len(idx)):
+                    tris.append([verts[idx[0]], verts[idx[k - 1]],
+                                 verts[idx[k]]])
+    if not tris:
+        raise ValueError(f"no triangles in {path}")
+    return np.array(tris, float)
+
+
+def winding_number(points, tris):
+    """Generalized winding number of a closed oriented mesh at each point
+    (1 inside, 0 outside; Van Oosterom-Strackee solid angles)."""
+    w = np.zeros(len(points))
+    for a, b, c in tris:
+        ra, rb, rc = a - points, b - points, c - points
+        la, lb, lc = (np.linalg.norm(r, axis=1) for r in (ra, rb, rc))
+        num = np.einsum("ij,ij->i", ra, np.cross(rb, rc))
+        den = (la * lb * lc + np.einsum("ij,ij->i", ra, rb) * lc +
+               np.einsum("ij,ij->i", rb, rc) * la +
+               np.einsum("ij,ij->i", rc, ra) * lb)
+        w += 2 * np.arctan2(num, den)
+    return w / (4 * np.pi)
+
+
+class MeshTarget:
+    """T-009: a closed triangle-mesh target (see target_meshes.py), with
+    the same interface as Target.  Unsigned distances for the shape terms;
+    the particle depth outside uses the winding number."""
+
+    def __init__(self, tris):
+        self.tris = tris
+        self.lo = tris.reshape(-1, 3).min(axis=0)
+        self.hi = tris.reshape(-1, 3).max(axis=0)
+        self.points, self.weights = sample_triangles(tris)
+        # Orient outward (positive volume) for the winding number.
+        a, b, c = tris[:, 0], tris[:, 1], tris[:, 2]
+        if np.einsum("ij,ij->i", a, np.cross(b, c)).sum() < 0:
+            self.tris = tris[:, ::-1]
+
+    def shape_distance(self, tris):
+        d_t = point_triangle_distance(self.points, tris)
+        z, w = sample_triangles(tris)
+        d_s = point_triangle_distance(z, self.tris)
+        return (np.average(d_t ** 2, weights=self.weights) +
+                np.average(d_s ** 2, weights=w))
+
+    def particle_distance(self, particles):
+        d_t, _ = cKDTree(particles).query(self.points)
+        outside = winding_number(particles, self.tris) < 0.5
+        depth = np.zeros(len(particles))
+        if outside.any():
+            depth[outside] = point_triangle_distance(particles[outside],
+                                                     self.tris)
+        return (np.average(d_t ** 2, weights=self.weights) +
+                np.mean(depth ** 2))
+
+
 def read_states(log_path, stride):
     """(t, hex nodes 8x3, p or None, particles) at node-message times."""
     log = lcm.EventLog(log_path, "r")
@@ -241,10 +310,11 @@ def read_states(log_path, stride):
     return out
 
 
-def analyze(run_dir, stride):
+def analyze(run_dir, stride, target_mesh=None):
     log_path = analyze_run.find_log(run_dir)
     node_targets, _ = analyze_run.load_goal(op.dirname(log_path))
-    target = Target(node_targets)
+    target = (MeshTarget(load_obj(target_mesh)) if target_mesh else
+              Target(node_targets))
     rows = []
     for t, hex_nodes, p, pts in read_states(log_path, stride):
         node_err = np.linalg.norm(hex_nodes - node_targets, axis=1).mean()
@@ -261,12 +331,14 @@ def main():
     parser.add_argument("runs", nargs="+")
     parser.add_argument("--stride", type=int, default=4)
     parser.add_argument("--csv")
+    parser.add_argument("--target-mesh",
+                        help="OBJ target (T-009) instead of the node box")
     args = parser.parse_args()
     all_rows = []
     print(f"{'run':>7} {'n':>4} {'true_i':>6} {'true_f':>6} "
           f"{'r(node)':>7} {'r(S8)':>6} {'r(S9)':>6}   (shape errors: RMS mm)")
     for run in args.runs:
-        rows = analyze(run, args.stride)
+        rows = analyze(run, args.stride, args.target_mesh)
         if len(rows) < 3:
             continue
         name = op.basename(op.normpath(run))

@@ -1,6 +1,10 @@
 #include "examples/deform/shape_distance.h"
 
 #include <cmath>
+#include <cstdlib>
+#include <fstream>
+#include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -72,6 +76,98 @@ TEST_F(ShapeDistanceTest, MatchesThePythonPrototype) {
   EXPECT_NEAR(RmsMm(nodes_, &dent), 2.3217, 0.05);
   Matrix3Xd shifted = nodes_.colwise() + Vector3d(0.005, 0, 0);
   EXPECT_NEAR(RmsMm(shifted), 3.8433, 0.08);
+}
+
+// T-009: mesh targets.  The dented target is the hex with p's tent pushed
+// 1 cm into its top face: an inverted pyramid, so non-convex, and exactly
+// representable with the 9th node.
+class MeshTargetTest : public ShapeDistanceTest {
+ protected:
+  MeshTargetTest()
+      : dent_p_(center_ + Vector3d(0.002, -0.001, 0.02)),
+        dented_(ShapeTarget::FromTriangles(
+            ReducedSurfaceTriangles(topo_, nodes_, &dent_p_))) {}
+  double RmsMm(const ShapeTarget& target, const Matrix3Xd& nodes,
+               const Vector3d* p = nullptr) const {
+    return 1e3 * std::sqrt(
+                     target.ShapeDistance(ReducedSurfaceTriangles(topo_, nodes, p)));
+  }
+  Vector3d dent_p_;
+  ShapeTarget dented_;
+};
+
+TEST_F(MeshTargetTest, BoxMeshMatchesTheBox) {
+  const ShapeTarget mesh = ShapeTarget::FromTriangles(
+      ReducedSurfaceTriangles(topo_, nodes_));
+  EXPECT_FALSE(mesh.is_box());
+  EXPECT_TRUE(target_.is_box());
+  Matrix3Xd shifted = nodes_.colwise() + Vector3d(0.005, -0.002, 0.001);
+  const Vector3d bulge = center_ + Vector3d(0, 0.01, 0.04);
+  // Same surface, different triangulation and quadrature points.
+  EXPECT_NEAR(RmsMm(mesh, shifted), RmsMm(target_, shifted), 0.05);
+  EXPECT_NEAR(RmsMm(mesh, nodes_, &bulge), RmsMm(target_, nodes_, &bulge),
+              0.05);
+  for (const Vector3d& q : {Vector3d(0.40, 0.26, 0.20), Vector3d(0.39, 0.25, 0.14),
+                            Vector3d(0.30, 0.20, 0.10)}) {
+    EXPECT_TRUE(mesh.ClosestSurfacePoint(q).isApprox(
+        target_.ClosestSurfacePoint(q), 1e-9));
+  }
+  EXPECT_TRUE(mesh.lo().isApprox(target_.lo()));
+  EXPECT_TRUE(mesh.hi().isApprox(target_.hi()));
+}
+
+TEST_F(MeshTargetTest, DentNeedsTheNinthNode) {
+  // With p at the dent's apex the reduced shape is the target.
+  EXPECT_NEAR(RmsMm(dented_, nodes_, &dent_p_), 0, 1e-6);
+  // Without p (or with p on the face) the 8-node shape misses the dent.
+  const double without = RmsMm(dented_, nodes_);
+  EXPECT_GT(without, 1.0);
+  const Vector3d on_face = center_ + Vector3d(0.002, -0.001, 0.03);
+  // (equal up to quadrature: the face is triangulated differently)
+  EXPECT_NEAR(RmsMm(dented_, nodes_, &on_face), without, 0.1);
+  // Pushing the hex's top down does not make up for it.
+  for (double dz : {0.002, 0.004, 0.006}) {
+    Matrix3Xd lowered = nodes_;
+    for (int i = 0; i < 4; i++) lowered(2, i) -= dz;
+    EXPECT_GT(RmsMm(dented_, lowered), 0.5 * without);
+  }
+  // p partway to the apex is in between.
+  const Vector3d half = center_ + Vector3d(0.002, -0.001, 0.025);
+  const double partway = RmsMm(dented_, nodes_, &half);
+  EXPECT_GT(partway, 0.1);
+  EXPECT_LT(partway, without);
+  // p's C3 target from an EE just above the apex is on the dent's sloped
+  // faces (closer than the apex itself), well below the top face.
+  const Vector3d q = dent_p_ + Vector3d(0, 0, 0.002);
+  const Vector3d c = dented_.ClosestSurfacePoint(q);
+  EXPECT_LT((c - q).norm(), 0.002);
+  EXPECT_NEAR((c - q).norm(), dented_.SurfaceDistance(q), 1e-12);
+  EXPECT_LT(c(2), center_(2) + 0.03 - 0.008);
+}
+
+TEST_F(MeshTargetTest, ObjRoundTrip) {
+  const char* tmp = std::getenv("TEST_TMPDIR");
+  const std::string path =
+      std::string(tmp != nullptr ? tmp : "/tmp") + "/dented_target.obj";
+  {
+    std::ofstream obj(path);
+    obj << "# dented hex\n";
+    const auto& tris = dented_.triangles();
+    for (const auto& t : tris) {
+      for (int c = 0; c < 3; c++) {
+        obj << "v " << t(0, c) - 0.1 << " " << t(1, c) << " " << t(2, c) << "\n";
+      }
+    }
+    for (size_t k = 0; k < tris.size(); k++) {
+      obj << "f " << 3 * k + 1 << "/1 " << 3 * k + 2 << " " << 3 * k + 3 << "\n";
+    }
+  }
+  const ShapeTarget loaded =
+      ShapeTarget::FromObjFile(path, Vector3d(0.1, 0, 0));
+  ASSERT_EQ(loaded.triangles().size(), dented_.triangles().size());
+  EXPECT_NEAR(RmsMm(loaded, nodes_, &dent_p_), 0, 1e-6);
+  EXPECT_NEAR(RmsMm(loaded, nodes_), RmsMm(dented_, nodes_), 1e-6);
+  EXPECT_THROW(ShapeTarget::FromObjFile(path + ".missing"), std::runtime_error);
 }
 
 TEST(PointTriangleDistanceTest, RegionsAndBox) {

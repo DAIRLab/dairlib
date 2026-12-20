@@ -1,5 +1,6 @@
 #pragma once
 
+#include <string>
 #include <vector>
 
 #include <Eigen/Dense>
@@ -20,23 +21,53 @@ namespace systems {
 /// on the shape only, not on node labels or on which face p is on.
 /// Python twin: examples/deform/analysis/shape_distance.py.
 
-/// Axis-aligned box target with quadrature points on its surface.
-class BoxShapeTarget {
+/// The target shape T with quadrature points on its surface: an axis-aligned
+/// box, or (T-009, non-convex targets) a closed triangle mesh.
+class ShapeTarget {
  public:
   /// The box spanned by `points` (3 x N), e.g. the fixed node targets.
-  explicit BoxShapeTarget(const Eigen::Matrix3Xd& points);
+  explicit ShapeTarget(const Eigen::Matrix3Xd& points);
+
+  /// A closed triangle mesh (corners as columns).  Orientation is not used:
+  /// both terms of the distance use unsigned distances.
+  static ShapeTarget FromTriangles(std::vector<Eigen::Matrix3d> triangles);
+
+  /// A triangle mesh from a Wavefront OBJ file ("v x y z" and "f a b c"
+  /// lines; polygons are fanned, "a/b/c" indices accepted), in meters,
+  /// translated by `offset`.  Throws if the file has no triangles.
+  static ShapeTarget FromObjFile(const std::string& path,
+                                 const Eigen::Vector3d& offset =
+                                     Eigen::Vector3d::Zero());
 
   /// Two-sided L2 surface distance of a closed triangulated shape [m^2].
   double ShapeDistance(const std::vector<Eigen::Matrix3d>& triangles) const;
 
+  /// The point of the target surface closest to q: the C3 target of the 9th
+  /// node p attached at query point q (T-007 (1)).
+  Eigen::Vector3d ClosestSurfacePoint(const Eigen::Vector3d& q) const;
+
+  /// Unsigned distance from x to the target surface.
+  double SurfaceDistance(const Eigen::Vector3d& x) const;
+
+  bool is_box() const { return is_box_; }
+  /// The bounding box.
   const Eigen::Vector3d& lo() const { return lo_; }
   const Eigen::Vector3d& hi() const { return hi_; }
+  const std::vector<Eigen::Matrix3d>& triangles() const { return triangles_; }
 
  private:
+  ShapeTarget() = default;
+  void Init(std::vector<Eigen::Matrix3d> triangles);
+
+  bool is_box_{true};
   Eigen::Vector3d lo_, hi_;
+  std::vector<Eigen::Matrix3d> triangles_;
   Eigen::Matrix3Xd surface_points_;
   Eigen::VectorXd surface_weights_;
 };
+
+/// The name used before mesh targets existed.
+using BoxShapeTarget = ShapeTarget;
 
 /// Triangles of the reduced surface (columns of each matrix are the corners,
 /// outward oriented): the 12 hex boundary triangles, or 14 with p's tent.
@@ -51,6 +82,10 @@ void TriangleQuadrature(const std::vector<Eigen::Matrix3d>& triangles,
 /// Distance from a point to a triangle (corners as columns).
 double PointTriangleDistance(const Eigen::Vector3d& x,
                              const Eigen::Matrix3d& triangle);
+
+/// The point of a triangle (corners as columns) closest to x.
+Eigen::Vector3d ClosestPointOnTriangle(const Eigen::Vector3d& x,
+                                       const Eigen::Matrix3d& triangle);
 
 /// Signed distance to an axis-aligned box (negative inside).
 double BoxSignedDistance(const Eigen::Vector3d& x, const Eigen::Vector3d& lo,

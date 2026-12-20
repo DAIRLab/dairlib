@@ -4,7 +4,19 @@
 # duration.
 #
 # Usage (from anywhere; run inside tmux, since runs take minutes):
-#   examples/deform/run_sim_headless.sh <wall_seconds> [--visualizer] [--lockstep <dt>] [--c3-params <yaml>] [--gdb-controller] [--seed <n>] [--note "<text>"]
+#   examples/deform/run_sim_headless.sh <wall_seconds> [--visualizer] [--lockstep <dt>] [--sim-end <s>] [--c3-params <yaml>] [--gdb-controller] [--seed <n>] [--lcm-port <port>] [--omp-threads <n>] [--note "<text>"]
+#
+# <wall_seconds> is a wall-clock cap.  With --sim-end <s> (lockstep only) the
+# simulator exits after <s> seconds of sim time, which ends the run early, so
+# runs sharing the machine still cover the same sim horizon.
+#
+# --omp-threads <n>: OMP_NUM_THREADS for the simulator (default: all cores).
+# Needed when runs share the machine: several 32-thread OpenMP sims
+# oversubscribe the cores and each runs ~5x slower.
+#
+# --lcm-port <port>: put every process (and the logger) on its own LCM
+# multicast port, udpm://239.255.76.67:<port>?ttl=0, so several runs can share
+# the machine (default 7667, the usual LCM URL).  See run_sweep.sh.
 #
 # --lockstep <dt>: the simulator pauses every <dt> simulated seconds until the
 # sampling C3 controller has published its update for that time, so results do
@@ -36,6 +48,8 @@ SIM_ARGS="--write_files=false"
 C3_ARGS=""
 C3_PARAMS=""
 GDB_CONTROLLER=0
+LCM_PORT=7667
+SIM_ENV=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --visualizer) VISUALIZER=1 ;;
@@ -44,6 +58,9 @@ while [[ $# -gt 0 ]]; do
     --c3-params) C3_PARAMS="$2"; C3_ARGS="$C3_ARGS --controller_params=$2"; shift ;;
     --gdb-controller) GDB_CONTROLLER=1 ;;
     --seed) C3_ARGS="$C3_ARGS --seed=$2"; shift ;;
+    --sim-end) SIM_ARGS="$SIM_ARGS --lockstep_end_time=$2"; shift ;;
+    --lcm-port) LCM_PORT="$2"; shift ;;
+    --omp-threads) SIM_ENV="OMP_NUM_THREADS=$2"; shift ;;
     *) echo "unknown argument $1"; exit 2 ;;
   esac
   shift
@@ -53,10 +70,17 @@ DAIRLIB=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 SIMREPO=${SIMREPO:-$HOME/mpm_drake/elastoplastic_drake}
 LOGROOT=${LOGROOT:-/home/bibit/logs}
 cd "$DAIRLIB"
+LCM_URL="udpm://239.255.76.67:${LCM_PORT}?ttl=0"
+# lcm-logger (and anything else using the default URL) reads LCM_DEFAULT_URL.
+export LCM_DEFAULT_URL=$LCM_URL
+LCM_ARG="--lcm_url=$LCM_URL"
 
 PIDS=()
 cleanup() {
-  echo "[run_sim_headless] stopping processes"
+  # Ignore SIGPIPE: if whatever reads our stdout is gone, an echo must not kill
+  # this handler before it has stopped the processes.
+  trap '' PIPE
+  echo "[run_sim_headless] stopping processes" 2>/dev/null
   for pid in "${PIDS[@]}"; do
     # Each process runs in its own process group (setsid); kill the group.
     kill -INT -- "-$pid" 2>/dev/null
@@ -87,6 +111,8 @@ echo "[run_sim_headless] run directory: $RUNDIR"
   echo "note: $NOTE"
   echo "sim_args: $SIM_ARGS"
   echo "c3_args: $C3_ARGS"
+  echo "lcm_url: $LCM_URL"
+  echo "sim_env: $SIM_ENV"
 } >"$RUNDIR/run_info.txt"
 
 # start_logging.py copied the default parameter files; also keep the override's
@@ -104,9 +130,9 @@ start() {  # start <name> <command...>: run in its own process group
 
 # 2. Controllers, then the simulator.
 [[ $VISUALIZER == 1 ]] && start visualizer \
-  bazel-bin/examples/deform/franka_visualizer --is_simulation=true
-start franka_osc bazel-bin/examples/deform/franka_osc_controller --is_simulation=true
-C3_CMD=(bazel-bin/examples/deform/franka_deform_controller --is_simulation=true $C3_ARGS)
+  bazel-bin/examples/deform/franka_visualizer --is_simulation=true  # LCM_DEFAULT_URL
+start franka_osc bazel-bin/examples/deform/franka_osc_controller --is_simulation=true "$LCM_ARG"
+C3_CMD=(bazel-bin/examples/deform/franka_deform_controller --is_simulation=true "$LCM_ARG" $C3_ARGS)
 if [[ $GDB_CONTROLLER == 1 ]]; then
   C3_CMD=(gdb -q -batch -ex "handle SIGPIPE nostop noprint pass" -ex run \
           -ex "thread apply all bt" --args "${C3_CMD[@]}")
@@ -122,7 +148,7 @@ sleep 0.05
 SIMBIN=$SIMREPO/bazel-bin/examples/multibody/deformable/elastoplastic
 [[ -x $SIMBIN ]] || { echo "[run_sim_headless] build $SIMBIN first"; exit 1; }
 start simulator bash -ic "conda activate mpm_drake_env && cd $SIMREPO && \
-  exec $SIMBIN $SIM_ARGS"
+  exec env $SIM_ENV $SIMBIN $SIM_ARGS '$LCM_ARG'"
 
 # 3. Wait, stopping early if a controller or the simulator dies.
 END=$((SECONDS + WALL_SECONDS))

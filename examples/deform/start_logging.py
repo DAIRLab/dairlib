@@ -62,11 +62,19 @@ def main(log_type, folder_path):
     os.makedirs(logdir, exist_ok=True)
     os.chdir(logdir)
 
-    # Determine log number.
+    # Determine log number.  os.mkdir is atomic, so two loggers started at the
+    # same time (parallel runs) never share a directory.
     directory_names = [op.basename(d) for d in glob.glob(op.join(logdir, "*"))
                        if op.isdir(d)]
     numbers = [int(name) for name in directory_names if name.isdigit()]
-    log_num = str(max(numbers) + 1 if numbers else 0).zfill(6)
+    n = max(numbers) + 1 if numbers else 0
+    while True:
+        log_num = str(n).zfill(6)
+        try:
+            os.mkdir(log_num)
+            break
+        except FileExistsError:
+            n += 1
 
     # Record the code state.  commit_tag_<NNNNNN> (dairlib only, beside the run
     # directory) is kept for compatibility with older logs.
@@ -74,7 +82,6 @@ def main(log_type, folder_path):
     with open(f"commit_tag_{log_num}", "w") as f:
         f.write(dairlib_state)
 
-    os.makedirs(log_num, exist_ok=True)
     os.chdir(log_num)
     with open("git_state.txt", "w") as f:
         f.write(f"=== dairlib ({DAIR_PATH})\n{dairlib_state}\n\n")

@@ -32,6 +32,49 @@ using std::vector;
 
 namespace systems {
 
+namespace {
+// The rejection loops in GenerateSampleStates would spin forever when no
+// candidate is acceptable, e.g. when every candidate lies outside the
+// workspace or within unsuccessful_radius of a past unsuccessful sample.  That
+// hung the deform controller in a Dec 20 lockstep run (seed 7, t = 37 s).
+// Returns true (stop retrying) once the sample is acceptable; after
+// max_attempts rejections, also when it passes the workspace check alone;
+// after 2 * max_attempts rejections, it replaces the sample with the current
+// EE location (always a valid, if uninformative, sample).
+bool SampleAcceptedOrGiveUp(VectorXd* candidate_state, const VectorXd& x_lcs,
+                            int* rejections,
+                            const SamplingParams& sampling_params,
+                            const SamplingC3Options& sampling_c3_options,
+                            const Eigen::MatrixXd& unsuccessful_samples) {
+  if (SampleIsAcceptable(*candidate_state, sampling_params,
+                         sampling_c3_options, unsuccessful_samples)) {
+    return true;
+  }
+  static int n_warnings = 0;
+  const int limit = std::max(sampling_params.max_attempts, 1);
+  ++*rejections;
+  if (*rejections >= limit &&
+      (!sampling_params.filter_samples_for_safety ||
+       IsSampleInWorkspace(*candidate_state, sampling_c3_options))) {
+    if (n_warnings++ < 20) {
+      std::cerr << "Warning: no sample avoids past unsuccessful samples after "
+                << *rejections << " tries; keeping one near them."
+                << std::endl;
+    }
+    return true;
+  }
+  if (*rejections >= 2 * limit) {
+    candidate_state->head(3) = x_lcs.head(3);
+    if (n_warnings++ < 20) {
+      std::cerr << "Warning: no acceptable sample after " << *rejections
+                << " tries; using the current EE location." << std::endl;
+    }
+    return true;
+  }
+  return false;
+}
+}  // namespace
+
 // Public call for generating samples.
 vector<VectorXd> GenerateSampleStates(
     const int& n_q, const int& n_v, const int& n_u, const VectorXd& x_lcs,
@@ -82,24 +125,26 @@ vector<VectorXd> GenerateSampleStates(
     }
   } else if (strategy == SamplingStrategy::kRandomOnCircle) {
     for (int i = 0; i < num_samples; i++) {
+      int rejections = 0;
       do {
         candidate_states[i].head(3) = RandomOnCircleSampling(
             n_q, n_v, x_lcs, sampling_params.sampling_radius,
             sampling_params.sampling_height);
-      } while (!SampleIsAcceptable(candidate_states[i], sampling_params,
-                                   sampling_c3_options,
-                                   unsuccessful_sample_buffer));
+      } while (!SampleAcceptedOrGiveUp(
+                   &candidate_states[i], x_lcs, &rejections, sampling_params,
+                   sampling_c3_options, unsuccessful_sample_buffer));
     }
   } else if (strategy == SamplingStrategy::kRandomOnSphere) {
     for (int i = 0; i < num_samples; i++) {
+      int rejections = 0;
       do {
         candidate_states[i].head(3) = RandomOnSphereSampling(
             n_q, n_v, x_lcs, sampling_params.sampling_radius,
             sampling_params.min_angle_from_vertical,
             sampling_params.max_angle_from_vertical);
-      } while (!SampleIsAcceptable(candidate_states[i], sampling_params,
-                                   sampling_c3_options,
-                                   unsuccessful_sample_buffer));
+      } while (!SampleAcceptedOrGiveUp(
+                   &candidate_states[i], x_lcs, &rejections, sampling_params,
+                   sampling_c3_options, unsuccessful_sample_buffer));
     }
   } else if (strategy == SamplingStrategy::kRandomOnSphereAroundDeformable) {
     DRAKE_DEMAND(internal_contact_geoms.size() > 0);
@@ -107,6 +152,7 @@ vector<VectorXd> GenerateSampleStates(
     double ee_radius = GetEERadius(query_object, contact_geoms);
     double node_radius = GetNodeRadius(query_object, internal_contact_geoms);
     for (int i = 0; i < num_samples; i++) {
+      int rejections = 0;
       do {
         candidate_states[i].head(3) = RandomOnSphereAroundDeformableSampling(
             n_q, n_v, x_lcs, internal_contact_geoms.size(), ee_radius,
@@ -115,9 +161,9 @@ vector<VectorXd> GenerateSampleStates(
             sampling_params.max_angle_from_vertical, object_on_target,
             sampling_params.avoid_sampling_by_nodes_near_their_goal,
             sampling_params.max_attempts);
-      } while (!SampleIsAcceptable(candidate_states[i], sampling_params,
-                                   sampling_c3_options,
-                                   unsuccessful_sample_buffer));
+      } while (!SampleAcceptedOrGiveUp(
+                   &candidate_states[i], x_lcs, &rejections, sampling_params,
+                   sampling_c3_options, unsuccessful_sample_buffer));
     }
   } else if (strategy ==
              SamplingStrategy::kRandomAroundDeformableFixedDistance) {
@@ -126,6 +172,7 @@ vector<VectorXd> GenerateSampleStates(
     double ee_radius = GetEERadius(query_object, contact_geoms);
     double node_radius = GetNodeRadius(query_object, internal_contact_geoms);
     for (int i = 0; i < num_samples; i++) {
+      int rejections = 0;
       do {
         candidate_states[i].head(3) =
             RandomAroundDeformableFixedDistanceSampling(
@@ -135,9 +182,9 @@ vector<VectorXd> GenerateSampleStates(
                 sampling_params.max_angle_from_vertical, object_on_target,
                 sampling_params.avoid_sampling_by_nodes_near_their_goal,
                 sampling_params.max_attempts);
-      } while (!SampleIsAcceptable(candidate_states[i], sampling_params,
-                                   sampling_c3_options,
-                                   unsuccessful_sample_buffer));
+      } while (!SampleAcceptedOrGiveUp(
+                   &candidate_states[i], x_lcs, &rejections, sampling_params,
+                   sampling_c3_options, unsuccessful_sample_buffer));
     }
   } else if (strategy == SamplingStrategy::kFixed) {
     if (num_samples > sampling_params.fixed_sample_locations.size()) {
@@ -159,45 +206,49 @@ vector<VectorXd> GenerateSampleStates(
     }
   } else if (strategy == SamplingStrategy::kRandomOnPerimeter) {
     for (int i = 0; i < num_samples; i++) {
+      int rejections = 0;
       do {
         candidate_states[i].head(3) = PerimeterSampling(
             n_q, n_v, n_u, x_lcs, plant, context, plant_ad, context_ad,
             query_object, contact_geoms, sampling_params, sampling_c3_options);
-      } while (!SampleIsAcceptable(candidate_states[i], sampling_params,
-                                   sampling_c3_options,
-                                   unsuccessful_sample_buffer));
+      } while (!SampleAcceptedOrGiveUp(
+                   &candidate_states[i], x_lcs, &rejections, sampling_params,
+                   sampling_c3_options, unsuccessful_sample_buffer));
     }
   } else if (strategy == SamplingStrategy::kRandomOnShell) {
     for (int i = 0; i < num_samples; i++) {
+      int rejections = 0;
       do {
         candidate_states[i].head(3) = ShellSampling(
             n_q, n_v, n_u, x_lcs, plant, context, plant_ad, context_ad,
             query_object, contact_geoms, sampling_params, sampling_c3_options);
-      } while (!SampleIsAcceptable(candidate_states[i], sampling_params,
-                                   sampling_c3_options,
-                                   unsuccessful_sample_buffer));
+      } while (!SampleAcceptedOrGiveUp(
+                   &candidate_states[i], x_lcs, &rejections, sampling_params,
+                   sampling_c3_options, unsuccessful_sample_buffer));
     }
   } else if (strategy == SamplingStrategy::kMeshNormal) {
     for (int i = 0; i < num_samples; i++) {
+      int rejections = 0;
       do {
         candidate_states[i] = MeshNormalSampling(
             n_q, n_v, n_u, x_lcs, plant, context, plant_ad, context_ad,
             sampling_params, query_object, faces, face_bins);
-      } while (!SampleIsAcceptable(candidate_states[i], sampling_params,
-                                   sampling_c3_options,
-                                   unsuccessful_sample_buffer));
+      } while (!SampleAcceptedOrGiveUp(
+                   &candidate_states[i], x_lcs, &rejections, sampling_params,
+                   sampling_c3_options, unsuccessful_sample_buffer));
     }
   } else if (strategy == SamplingStrategy::kMeshNormalMultiObject) {
     for (int i = 0; i < num_samples; i++) {
+      int rejections = 0;
       do {
         candidate_states[i] = MeshNormalSamplingMultiObject(
             n_q, n_v, n_u, x_lcs, plant, context, plant_ad, context_ad,
             contact_geoms, sampling_params, sampling_c3_options, query_object,
             faces_per_object, face_bins_per_object, total_area_per_object,
             object_on_target);
-      } while (!SampleIsAcceptable(candidate_states[i], sampling_params,
-                                   sampling_c3_options,
-                                   unsuccessful_sample_buffer));
+      } while (!SampleAcceptedOrGiveUp(
+                   &candidate_states[i], x_lcs, &rejections, sampling_params,
+                   sampling_c3_options, unsuccessful_sample_buffer));
     }
   }
 

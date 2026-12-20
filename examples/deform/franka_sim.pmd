@@ -19,7 +19,7 @@ group "operator" {
         host = "localhost";
     }
     cmd "start_logging" {
-        exec = "python examples/deform/start_logging.py sim /mnt/data0/bibit/logs/";
+        exec = "python examples/deform/start_logging.py sim /home/bibit/logs/";
         host = "localhost";
     }
 }

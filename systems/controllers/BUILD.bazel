@@ -94,6 +94,7 @@ cc_library(
         "//examples/deform/parameter_headers:deform_params",
         "//examples/deform:mpm_model_reducer",
         "//examples/deform:ninth_vertex",
+        "//examples/deform:shape_distance",
     ],
     # Needed for the `#pragma omp parallel for` over samples in ComputePlan;
     # without it the samples are solved serially.

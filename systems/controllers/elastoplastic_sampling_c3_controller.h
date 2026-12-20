@@ -4,6 +4,7 @@
 #include "dairlib/lcmt_elastoplastic_network.hpp"
 #include "dairlib/lcmt_material_points.hpp"
 #include "examples/deform/ninth_vertex.h"
+#include "examples/deform/shape_distance.h"
 #include "examples/deform/parameter_headers/deform_controller_params.h"
 #include "examples/deform/parameter_headers/elastoplastic_sc3_options.h"
 #include "examples/deform/parameter_headers/goal_params.h"
@@ -138,6 +139,13 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   // of its surface closest to the sample's EE.
   Eigen::Vector3d target_box_lo_;
   Eigen::Vector3d target_box_hi_;
+
+  // T-008: full-shape sample-ranking cost (shape_ranking_cost_scale > 0).
+  double shape_ranking_cost_scale_{0};
+  std::optional<BoxShapeTarget> shape_target_;
+  // Sum over plan steps of scale * n_hex * Q_node(t) * E(S(x_t), target).
+  double ShapeRankingCost(const std::vector<Eigen::VectorXd>& XX,
+                          const std::vector<Eigen::MatrixXd>& Q_cost) const;
 
   // Variables specific for elastoplastic controller that replace the parent
   // class's variables of similar purposes.

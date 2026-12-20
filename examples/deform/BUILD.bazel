@@ -53,6 +53,26 @@ cc_library(
     ],
 )
 
+cc_library(
+    name = "shape_distance",
+    srcs = ["shape_distance.cc"],
+    hdrs = ["shape_distance.h"],
+    deps = [
+        ":ninth_vertex",
+        "@drake//:drake_shared_library",
+    ],
+)
+
+cc_test(
+    name = "shape_distance_test",
+    size = "small",
+    srcs = ["test_cc/shape_distance_test.cc"],
+    deps = [
+        ":shape_distance",
+        "@googletest//:gtest_main",
+    ],
+)
+
 cc_test(
     name = "ninth_vertex_test",
     size = "small",

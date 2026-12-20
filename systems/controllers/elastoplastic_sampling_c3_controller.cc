@@ -62,7 +62,9 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
   hex_contact_geometries_.assign(
       internal_contact_geometries_.begin(),
       internal_contact_geometries_.begin() + n_hex_nodes_);
-  if (use_ninth_vertex_) {
+  shape_ranking_cost_scale_ =
+      elastoplastic_sc3_options_.shape_ranking_cost_scale.value_or(0.0);
+  if (use_ninth_vertex_ || shape_ranking_cost_scale_ > 0) {
     ninth_vertex_topology_ = NinthVertexTopology::FromTetrahedra(
         reduced_model_params_.support_directions,
         reduced_model_params_.tetrahedra);
@@ -76,6 +78,15 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
           target_box_lo_.cwiseMin(goal_params_.fixed_node_targets_vector[i]);
       target_box_hi_ =
           target_box_hi_.cwiseMax(goal_params_.fixed_node_targets_vector[i]);
+    }
+    Eigen::Matrix3Xd node_targets(3, n_hex_nodes_);
+    for (int i = 0; i < n_hex_nodes_; i++) {
+      node_targets.col(i) = goal_params_.fixed_node_targets_vector[i];
+    }
+    shape_target_.emplace(node_targets);
+    if (shape_ranking_cost_scale_ > 0) {
+      std::cout << "Ranking samples by the full-shape distance, scale "
+                << shape_ranking_cost_scale_ << std::endl;
     }
   }
 
@@ -798,6 +809,15 @@ std::pair<double, vector<VectorXd>> ElastoPlasticSC3Controller::CalcCost(
   // T-006/T-007: the cost that ranks samples must be comparable across
   // samples, but p is a different material point (with a different target)
   // in every sample.  Leave p out until a shape distance replaces node costs.
+  double shape_cost = 0;
+  if (shape_ranking_cost_scale_ > 0) {
+    // T-008: the shape error replaces all node position terms (p's too).
+    shape_cost = ShapeRankingCost(XX, Q_cost);
+    for (auto& Q : Q_cost) {
+      Q.block(3, 0, n_q_ - 3, n_x_).setZero();
+      Q.block(0, 3, n_x_, n_q_ - 3).setZero();
+    }
+  }
   if (use_ninth_vertex_) {
     const int p_pos = 3 + 3 * n_hex_nodes_;
     const int p_vel = n_q_ + 3 + 3 * n_hex_nodes_;
@@ -808,8 +828,8 @@ std::pair<double, vector<VectorXd>> ElastoPlasticSC3Controller::CalcCost(
       Q.block(0, p_vel, n_x_, 3).setZero();
     }
   }
-  double cost = TrajectoryEvaluator::ComputeQuadraticTrajectoryCost(
-      XX, x_desired, Q_cost, UU, R_cost);
+  double cost = shape_cost + TrajectoryEvaluator::ComputeQuadraticTrajectoryCost(
+                                 XX, x_desired, Q_cost, UU, R_cost);
 
   if (print_cost_breakdown) {
     std::cout << "===== NEW COST BREAKDOWN =====" << std::endl;
@@ -1214,6 +1234,28 @@ void ElastoPlasticSC3Controller::AttachNinthVertexToSamples(
     ninth_vertex_targets->at(s) =
         ClosestPointOnBoxSurface(target_box_lo_, target_box_hi_, ee);
   }
+}
+
+double ElastoPlasticSC3Controller::ShapeRankingCost(
+    const vector<VectorXd>& XX, const vector<MatrixXd>& Q_cost) const {
+  DRAKE_DEMAND(shape_target_.has_value() &&
+               ninth_vertex_topology_.has_value());
+  DRAKE_DEMAND(XX.size() == Q_cost.size());
+  double cost = 0;
+  Eigen::Matrix3Xd hex_nodes(3, n_hex_nodes_);
+  for (size_t t = 0; t < XX.size(); t++) {
+    for (int i = 0; i < n_hex_nodes_; i++) {
+      hex_nodes.col(i) = XX[t].segment(3 + 3 * i, 3);
+    }
+    Vector3d p;
+    if (use_ninth_vertex_) p = XX[t].segment(3 + 3 * n_hex_nodes_, 3);
+    const double distance = shape_target_->ShapeDistance(
+        ReducedSurfaceTriangles(*ninth_vertex_topology_, hex_nodes,
+                                use_ninth_vertex_ ? &p : nullptr));
+    cost += shape_ranking_cost_scale_ * n_hex_nodes_ * Q_cost[t](3, 3) *
+            distance;
+  }
+  return cost;
 }
 
 }  // namespace systems

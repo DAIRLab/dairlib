@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <drake/common/yaml/yaml_io.h>
 
 #include "c3/multibody/elastoplastic_lcs_factory.h"
@@ -29,6 +31,15 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   std::vector<double> u_eta_internal_slack;
   std::vector<double> u_eta_internal_sigma;
 
+  // T-008: if set (> 0), the cost that ranks samples replaces its node
+  // position terms by a full-shape error: at each plan step t,
+  //   scale * n_hex_nodes * Q_node(t) * E(S(x_t), target box)
+  // where E is the two-sided L2 surface distance (examples/deform/
+  // shape_distance.h) and Q_node(t) the node position weight.  A uniform
+  // shift d gives E ~ 0.59 d^2, so scale ~ 1.7 costs shifts as the node terms
+  // do.  Unset or 0: node position terms, as before.
+  std::optional<double> shape_ranking_cost_scale;
+
   int num_internal_contacts;  // resolved from g_internal_slack.size()
   ElastoPlasticLCSFactoryOptions ep_lcs_factory_options;
 
@@ -45,6 +56,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(g_eta_internal_sigma));
     a->Visit(DRAKE_NVP(u_eta_internal_slack));
     a->Visit(DRAKE_NVP(u_eta_internal_sigma));
+    a->Visit(DRAKE_NVP(shape_ranking_cost_scale));
 
     num_internal_contacts = g_internal_slack.size();
 

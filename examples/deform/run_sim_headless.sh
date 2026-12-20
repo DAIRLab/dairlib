@@ -21,13 +21,15 @@ WALL_SECONDS=${1:?usage: run_sim_headless.sh <wall_seconds> [--visualizer] [--no
 shift
 VISUALIZER=0
 NOTE=""
-SIM_ARGS=""
+# --write_files=false: otherwise the sim dumps test<frame>.obj into its cwd
+# every frame (about 15 KB each).
+SIM_ARGS="--write_files=false"
 C3_ARGS=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --visualizer) VISUALIZER=1 ;;
     --note) NOTE="$2"; shift ;;
-    --lockstep) SIM_ARGS="--lockstep_dt=$2"; C3_ARGS="--lockstep"; shift ;;
+    --lockstep) SIM_ARGS="$SIM_ARGS --lockstep_dt=$2"; C3_ARGS="--lockstep"; shift ;;
     *) echo "unknown argument $1"; exit 2 ;;
   esac
   shift

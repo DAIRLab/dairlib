@@ -1,5 +1,6 @@
 #include "sampling_based_c3_controller.h"
 
+#include <cmath>
 #include <ctime>
 #include <iostream>
 #include <thread>
@@ -3074,7 +3075,9 @@ void SamplingC3Controller::OutputAllSampleCosts(
 void SamplingC3Controller::OutputDebug(
     const drake::systems::Context<double>& context,
     dairlib::lcmt_sampling_c3_debug* debug_msg) const {
-  debug_msg->utime = context.get_time() * 1e6;
+  // Round, not truncate: the lockstep simulator matches this utime against
+  // the robot state it sent (e.g. 6.243 s * 1e6 truncates to 6242999).
+  debug_msg->utime = std::llround(context.get_time() * 1e6);
   debug_msg->is_c3_mode = is_doing_c3_;
 
   // Redundant radio things included in debug message for convenience.

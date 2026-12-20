@@ -116,7 +116,11 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
               drake::Value<dairlib::lcmt_elastoplastic_network>{})
           .get_index();
 
-  DeclareForcedDiscreteUpdateEvent(&ElastoPlasticSC3Controller::ComputePlan);
+  // No DeclareForcedDiscreteUpdateEvent here: SamplingC3Controller already
+  // declares one for the virtual ComputePlan, which dispatches to this class's
+  // override.  Declaring a second one made every control step run the whole
+  // sample-and-solve twice, which doubled compute and advanced the step-counted
+  // progress parameters (e.g. progress_enforced_over_n_loops) twice per step.
 
   // Use sampling and repositioning strategies compatible with the state
   // representation of a deformable object.

@@ -12,6 +12,7 @@ Runs without a summary.json are skipped; run analyze_run.py on them first.
 import collections
 import json
 import os
+import re
 import sys
 
 
@@ -43,8 +44,10 @@ def main(run_dirs):
     groups = collections.defaultdict(lambda: [0, 0])
     for name, condition, s, note in rows:
         success = s.get("first_success_s")
-        groups[condition][0] += success is not None
-        groups[condition][1] += 1
+        # Group over seeds: the condition without its --seed.
+        group = re.sub(r"\s*--seed=\S+", "", condition)
+        groups[group][0] += success is not None
+        groups[group][1] += 1
         print(f"{name:>7} "
               f"{'-' if success is None else f'{success:.1f}':>9} "
               f"{s['mean_node_error_cm']['final']:6.2f} "
@@ -52,7 +55,7 @@ def main(run_dirs):
               f"{s['sim_time_s'][1]:6.1f} "
               f"{s.get('fraction_c3_mode', float('nan')):7.2f} "
               f"{s.get('num_mode_switches', -1):6d}  {condition}")
-    print("\nsuccesses / runs by condition:")
+    print("\nsuccesses / runs by condition (seeds pooled):")
     for condition, (n_success, n) in groups.items():
         print(f"  {n_success}/{n}  {condition}")
 

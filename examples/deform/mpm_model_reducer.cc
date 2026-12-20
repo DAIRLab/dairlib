@@ -7,6 +7,7 @@
 #include "dairlib/lcmt_material_points.hpp"
 #include "dairlib/lcmt_saved_traj.hpp"
 #include "lcm/lcm_trajectory.h"
+#include "systems/framework/output_vector.h"
 
 namespace dairlib {
 namespace systems {
@@ -62,14 +63,7 @@ void MpmPointsToTetrahedra::OutputTetrahedraLcm(
   if ((material_points_lcmt->utime > 1e-3) &&
       (material_points_lcmt->num_points > 1)) {
     // Extract the MPM points.
-    int n_points = material_points_lcmt->num_points;
-    Matrix3Xd points = Matrix3Xd::Zero(3, n_points);
-    for (int point_i = 0; point_i < n_points; point_i++) {
-      vector<float> point = material_points_lcmt->points[point_i];
-      for (int dim_i = 0; dim_i < 3; dim_i++) {
-        points(dim_i, point_i) = point[dim_i];
-      }
-    }
+    const Matrix3Xd points = MaterialPointsToMatrix(*material_points_lcmt);
 
     // From the MPM points and the reduction method, compute the reduced points.
     if (reduction_type_ == ReducedModelTypes::kSupportDirections) {
@@ -290,6 +284,105 @@ void TetrahedraToElastoPlasticNetwork::OutputElastoPlasticNetworkLcm(
   output->yield_forces = yield_forces;
   output->total_mass = mass_;
   output->node_masses = node_masses;
+}
+
+Matrix3Xd MaterialPointsToMatrix(
+    const dairlib::lcmt_material_points& material_points) {
+  const int n_points = material_points.num_points;
+  Matrix3Xd points = Matrix3Xd::Zero(3, n_points);
+  for (int point_i = 0; point_i < n_points; point_i++) {
+    const vector<float>& point = material_points.points[point_i];
+    for (int dim_i = 0; dim_i < 3; dim_i++) {
+      points(dim_i, point_i) = point[dim_i];
+    }
+  }
+  return points;
+}
+
+NinthVertexAugmenter::NinthVertexAugmenter(
+    const ReducedModelParams& reduction_params,
+    const drake::multibody::MultibodyPlant<double>& franka_plant,
+    const std::string& end_effector_name)
+    : params_(reduction_params),
+      topology_(NinthVertexTopology::FromTetrahedra(
+          reduction_params.support_directions, reduction_params.tetrahedra)),
+      franka_plant_(franka_plant),
+      franka_context_(franka_plant.CreateDefaultContext()),
+      end_effector_body_(franka_plant.GetBodyByName(end_effector_name)) {
+  this->set_name("NinthVertexAugmenter");
+  network_input_port_ =
+      this->DeclareAbstractInputPort(
+              "lcmt_elastoplastic_network",
+              drake::Value<dairlib::lcmt_elastoplastic_network>{})
+          .get_index();
+  material_points_input_port_ =
+      this->DeclareAbstractInputPort(
+              "lcmt_material_points",
+              drake::Value<dairlib::lcmt_material_points>{})
+          .get_index();
+  franka_state_input_port_ =
+      this->DeclareVectorInputPort(
+              "x_franka",
+              OutputVector<double>(franka_plant.num_positions(),
+                                   franka_plant.num_velocities(),
+                                   franka_plant.num_actuators()))
+          .get_index();
+  network_output_port_ =
+      this->DeclareAbstractOutputPort(
+              "lcmt_elastoplastic_network",
+              dairlib::lcmt_elastoplastic_network(),
+              &NinthVertexAugmenter::OutputNetwork)
+          .get_index();
+}
+
+void NinthVertexAugmenter::OutputNetwork(
+    const Context<double>& context,
+    dairlib::lcmt_elastoplastic_network* output) const {
+  const auto& network = this->EvalInputValue<dairlib::lcmt_elastoplastic_network>(
+      context, network_input_port_);
+  *output = *network;
+  const int n_hex = params_.support_directions.cols();
+  if (network->num_points != n_hex) return;  // not valid yet
+
+  const auto& material_points =
+      this->EvalInputValue<dairlib::lcmt_material_points>(
+          context, material_points_input_port_);
+  if (material_points->num_points < 1) return;
+  const Matrix3Xd particles = MaterialPointsToMatrix(*material_points);
+
+  // End-effector position, as FrankaKinematics computes it.
+  const OutputVector<double>* franka_output =
+      (OutputVector<double>*)this->EvalVectorInput(context,
+                                                   franka_state_input_port_);
+  franka_plant_.SetPositions(franka_context_.get(),
+                             franka_output->GetPositions());
+  const Eigen::Vector3d ee_position =
+      franka_plant_.EvalBodyPoseInWorld(*franka_context_, end_effector_body_)
+          .translation();
+
+  Matrix3Xd nodes(3, n_hex);
+  for (int i = 0; i < n_hex; i++) {
+    for (int j = 0; j < 3; j++) nodes(j, i) = network->points[i][j];
+  }
+  const NinthVertexAttachment attachment =
+      AttachNinthVertex(topology_, nodes, particles, ee_position);
+  const NinthVertexConnections connections = NinthVertexDynamics(
+      attachment, nodes, params_.youngs_modulus, params_.yield_stress,
+      params_.density, params_.ninth_vertex_min_volume,
+      params_.ninth_vertex_min_mass, params_.spring_constant_method);
+
+  output->num_points = n_hex + 1;
+  output->points.push_back({static_cast<float>(attachment.p(0)),
+                            static_cast<float>(attachment.p(1)),
+                            static_cast<float>(attachment.p(2))});
+  for (int k = 0; k < 4; k++) {
+    output->connections.push_back({connections.nodes[k], n_hex});
+    output->spring_constants.push_back(connections.spring_constants[k]);
+    output->yield_forces.push_back(connections.yield_forces[k]);
+  }
+  output->num_connections = output->connections.size();
+  output->node_masses.push_back(connections.mass);
+  output->total_mass += connections.mass;
 }
 
 }  // namespace systems

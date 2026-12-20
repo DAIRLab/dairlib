@@ -2,6 +2,8 @@
 
 #include "c3/multibody/elastoplastic_lcs_factory_options.h"
 #include "dairlib/lcmt_elastoplastic_network.hpp"
+#include "dairlib/lcmt_material_points.hpp"
+#include "examples/deform/ninth_vertex.h"
 #include "examples/deform/parameter_headers/deform_controller_params.h"
 #include "examples/deform/parameter_headers/elastoplastic_sc3_options.h"
 #include "examples/deform/parameter_headers/goal_params.h"
@@ -36,6 +38,12 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
       const {
     return this->get_input_port(elastoplastic_input_port_);
   }
+  // MPM particles, used to re-attach the 9th node p for every sample (T-006).
+  // Only evaluated when reduced_model_params.use_ninth_vertex is set.
+  const drake::systems::InputPort<double>& get_input_port_material_points()
+      const {
+    return this->get_input_port(material_points_input_port_);
+  }
 
  private:
   drake::systems::EventStatus ComputePlan(
@@ -52,14 +60,35 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   // Don't override the parent class version, since they differ in input
   // arguments.  Instead, keep the parent and child versions private from each
   // other.
+  // Internal connections and yield forces are per sample, since the 9th node
+  // p (T-006) attaches differently for each sample location.  When
+  // ninth_vertex_masses is nonempty, p's mass is set per sample too.
   std::pair<std::vector<c3::LCS>, std::vector<c3::LCS>>
   CreateLCSObjectsForSamples(
       const std::vector<Eigen::VectorXd>& candidate_states,
       const drake::VectorX<double>& x_lcs_curr,
-      const std::vector<drake::SortedPair<drake::geometry::GeometryId>>&
+      const std::vector<
+          std::vector<drake::SortedPair<drake::geometry::GeometryId>>>&
           internal_contact_pairs,
-      const std::vector<double>& yield_forces,
+      const std::vector<std::vector<double>>& yield_forces,
+      const std::vector<double>& ninth_vertex_masses,
       const ElastoPlasticLCSFactoryOptions& eplcs_factory_options) const;
+
+  // T-006: for every candidate state, re-attaches p for the sample's EE
+  // location: overwrites node p's position in the state, replaces the last 4
+  // internal connections (p - face corner) and their yield forces, and
+  // returns p's mass and its C3 target (the target surface point closest to
+  // the sample's EE).  The hex nodes are those of x_lcs_curr.
+  void AttachNinthVertexToSamples(
+      const Eigen::Matrix3Xd& particles, const Eigen::VectorXd& x_lcs_curr,
+      std::vector<Eigen::VectorXd>* candidate_states,
+      std::vector<std::vector<drake::SortedPair<drake::geometry::GeometryId>>>*
+          internal_contact_pairs,
+      std::vector<std::vector<double>>* yield_forces,
+      std::vector<double>* ninth_vertex_masses,
+      std::vector<Eigen::Vector3d>* ninth_vertex_targets) const;
+
+  void SetNodeMass(int node, double mass) const;
 
   void PruneOutdatedSamplesFromBuffer(
       const Eigen::VectorXd& x_lcs, int* num_in_buffer,
@@ -96,6 +125,19 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   std::vector<drake::multibody::BodyIndex> node_body_indices_;
   const ElastoPlasticGoalParams goal_params_;
   const ElastoPlasticSC3Options elastoplastic_sc3_options_;
+
+  // T-006: optional 9th node p (always the last node).  The hex nodes are the
+  // first n_hex_nodes_; node errors, progress and sampling use only those.
+  drake::systems::InputPortIndex material_points_input_port_;
+  const ReducedModelParams reduced_model_params_;
+  const bool use_ninth_vertex_;
+  const int n_hex_nodes_;
+  std::vector<drake::geometry::GeometryId> hex_contact_geometries_;
+  std::optional<NinthVertexTopology> ninth_vertex_topology_;
+  // Axis-aligned box of the fixed hex node targets; p's target is the point
+  // of its surface closest to the sample's EE.
+  Eigen::Vector3d target_box_lo_;
+  Eigen::Vector3d target_box_hi_;
 
   // Variables specific for elastoplastic controller that replace the parent
   // class's variables of similar purposes.

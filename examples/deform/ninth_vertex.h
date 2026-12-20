@@ -79,12 +79,21 @@ struct NinthVertexConnections {
 /// (p, Ti) adds its contribution to its 3 edges at p, so the diagonal's two
 /// corners get two), but from max(|V|, min_volume) so that a thin pyramid
 /// keeps a usable stiffness.  Yield force f = k l sigma_y / E, as for the hex
-/// connections.  Mass = max(density (|V1| + |V2|) / 4, min_mass): like the
+/// connections, with l floored at cbrt(min_volume) (p can be a corner itself,
+/// which makes a zero-length connection).  Mass = max(density (|V1| + |V2|) / 4, min_mass): like the
 /// other nodes' tributary mass, floored so M^-1 stays well conditioned.
 NinthVertexConnections NinthVertexDynamics(
     const NinthVertexAttachment& attachment, const Eigen::Matrix3Xd& nodes,
     double youngs_modulus, double yield_stress, double density,
     double min_volume, double min_mass, SpringConstantMethods method);
+
+/// T-007 (1): the C3 target of p.  p is the dough point closest to a query
+/// point q (the EE or a sample), so its target is the point of the target
+/// shape's surface closest to q.  For an axis-aligned box target [lo, hi]:
+/// the clamp of q when q is outside the box, else the nearest face point.
+Eigen::Vector3d ClosestPointOnBoxSurface(const Eigen::Vector3d& lo,
+                                         const Eigen::Vector3d& hi,
+                                         const Eigen::Vector3d& q);
 
 }  // namespace systems
 }  // namespace dairlib

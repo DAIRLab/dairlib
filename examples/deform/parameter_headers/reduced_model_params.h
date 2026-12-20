@@ -34,6 +34,13 @@ struct ReducedModelParams {
   double sim_to_control_density_multiplier;
   Eigen::Vector3d object_half_widths;
 
+  // T-006: optional 9th node p, the dough point closest to the end effector
+  // (see examples/deform/ninth_vertex.h).  The floors keep p's springs and
+  // mass usable when its two tetrahedra are thin.
+  bool use_ninth_vertex{false};
+  double ninth_vertex_min_volume{0};  // [m^3]
+  double ninth_vertex_min_mass{0};    // [kg]
+
   // Build as matrix type when serializing.
   Eigen::Matrix3Xd support_directions;
   Eigen::Matrix4Xi tetrahedra;
@@ -43,6 +50,11 @@ struct ReducedModelParams {
   double youngs_modulus;
   double yield_stress;
   double mass;
+  double density;  // reduced-model density [kg/m^3]
+
+  int num_nodes() const {
+    return support_directions.cols() + (use_ninth_vertex ? 1 : 0);
+  }
 
   template <typename Archive>
   void Serialize(Archive* a) {
@@ -56,6 +68,9 @@ struct ReducedModelParams {
     a->Visit(DRAKE_NVP(sim_density));
     a->Visit(DRAKE_NVP(sim_to_control_density_multiplier));
     a->Visit(DRAKE_NVP(object_half_widths));
+    a->Visit(DRAKE_NVP(use_ninth_vertex));
+    a->Visit(DRAKE_NVP(ninth_vertex_min_volume));
+    a->Visit(DRAKE_NVP(ninth_vertex_min_mass));
 
     // Convert vectors to matrices.
     support_directions.resize(3, support_directions_vec.size());
@@ -82,7 +97,7 @@ struct ReducedModelParams {
     // Set the Young's modulus, yield stress, and mass for the reduced model.
     youngs_modulus = sim_youngs_modulus * sim_to_control_stiffness_multiplier;
     yield_stress = sim_yield_stress * sim_to_control_stiffness_multiplier;
-    mass = sim_density * sim_to_control_density_multiplier *
-           (2.0 * object_half_widths).prod();
+    density = sim_density * sim_to_control_density_multiplier;
+    mass = density * (2.0 * object_half_widths).prod();
   }
 };

@@ -44,3 +44,11 @@ sim_to_control_density_multiplier: 1.0  # a multiplier so the reduced model has
                                         # reduced model will distribute the
                                         # total mass evenly across the nodes.
 object_half_widths: [0.03, 0.03, 0.03]  # match MPM sim
+
+# T-006: 9th node p = the dough point closest to the end effector (or to each
+# sample location, inside the controller), attached to the hex face it lies
+# over by 4 elastoplastic connections.  Needs the matching controller options
+# (22 internal connections, 9-node q_vector): see parameters/ninth_vertex/.
+use_ninth_vertex: false
+ninth_vertex_min_volume: 1.0e-6   # [m^3]; the full 6 cm cube is 2.16e-4
+ninth_vertex_min_mass: 0.01       # [kg]; the 8 hex nodes have ~0.027 each

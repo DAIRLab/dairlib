@@ -137,8 +137,8 @@ int DoMain(int argc, char* argv[]) {
   int n_internal_contact_geometries;
   if (reduced_model_params.reduction_type ==
       ReducedModelTypes::kSupportDirections) {
-    n_internal_contact_geometries =
-        reduced_model_params.support_directions_vec.size();
+    // 8 support-point nodes, plus the 9th node p if used (T-006).
+    n_internal_contact_geometries = reduced_model_params.num_nodes();
   } else {
     throw std::runtime_error("Other model reduction types not implemented.");
   }
@@ -165,8 +165,27 @@ int DoMain(int argc, char* argv[]) {
       tetrahedra_to_elastoplastic_network->get_input_port_lcmt_tetrahedra());
   builder.Connect(mpm_to_tetrahedra->get_output_port_lcmt_tetrahedra(),
                   tetrahedra_publisher->get_input_port());
-  builder.Connect(tetrahedra_to_elastoplastic_network
-                      ->get_output_port_lcmt_elastoplastic_network(),
+  // T-006: the network used downstream, with the 9th node p (the dough point
+  // closest to the EE) appended if enabled.
+  const drake::systems::OutputPort<double>* network_port =
+      &tetrahedra_to_elastoplastic_network
+           ->get_output_port_lcmt_elastoplastic_network();
+  if (reduced_model_params.use_ninth_vertex) {
+    auto ninth_vertex_augmenter =
+        builder.AddSystem<dairlib::systems::NinthVertexAugmenter>(
+            reduced_model_params, plant_franka, kEndEffectorName);
+    builder.Connect(
+        *network_port,
+        ninth_vertex_augmenter->get_input_port_lcmt_elastoplastic_network());
+    builder.Connect(
+        mpm_points_sub->get_output_port(),
+        ninth_vertex_augmenter->get_input_port_lcmt_material_points());
+    builder.Connect(franka_state_receiver->get_output_port(),
+                    ninth_vertex_augmenter->get_input_port_franka_state());
+    network_port =
+        &ninth_vertex_augmenter->get_output_port_lcmt_elastoplastic_network();
+  }
+  builder.Connect(*network_port,
                   elastoplastic_model_publisher->get_input_port());
 
   // 4) LCS state.  Requires a plant with the deformable LCS model.
@@ -182,8 +201,7 @@ int DoMain(int argc, char* argv[]) {
       false);
   builder.Connect(franka_state_receiver->get_output_port(),
                   franka_kinematics->get_input_port_franka_state());
-  builder.Connect(tetrahedra_to_elastoplastic_network
-                      ->get_output_port_lcmt_elastoplastic_network(),
+  builder.Connect(*network_port,
                   franka_kinematics->get_input_port_elastoplastic_network());
 
   // 5) Sampling C3 controller:  This requires several new inputs.
@@ -260,9 +278,9 @@ int DoMain(int argc, char* argv[]) {
   // Wire the controller to existing systems.
   builder.Connect(franka_kinematics->get_output_port_lcs_state(),
                   controller->get_input_port_lcs_state());
-  builder.Connect(tetrahedra_to_elastoplastic_network
-                      ->get_output_port_lcmt_elastoplastic_network(),
-                  controller->get_input_port_elastoplastic());
+  builder.Connect(*network_port, controller->get_input_port_elastoplastic());
+  builder.Connect(mpm_points_sub->get_output_port(),
+                  controller->get_input_port_material_points());
   builder.Connect(radio_sub->get_output_port(),
                   controller->get_input_port_radio());
   /////
@@ -270,13 +288,20 @@ int DoMain(int argc, char* argv[]) {
   // 6) Make a goal target for the controller.  For now, this is constant.
   DRAKE_DEMAND(elastoplastic_goal_params.goal_mode == GoalMode::kFixedGoal);
   VectorXd goal_target = VectorXd::Zero(6 + 6 * n_internal_contact_geometries);
+  // Targets for the support-point nodes only.  The 9th node p (T-006) gets the
+  // centroid as a placeholder: the controller sets its target per sample.
+  const int n_hex_nodes = reduced_model_params.support_directions.cols();
   Vector3d avg_node_target = Vector3d::Zero();
-  for (int i = 0; i < n_internal_contact_geometries; ++i) {
+  for (int i = 0; i < n_hex_nodes; ++i) {
     goal_target.segment<3>(3 + 3 * i) =
         elastoplastic_goal_params.fixed_node_targets_vector[i];
     avg_node_target += elastoplastic_goal_params.fixed_node_targets_vector[i];
   }
-  goal_target.segment<3>(0) = avg_node_target / n_internal_contact_geometries;
+  avg_node_target /= n_hex_nodes;
+  for (int i = n_hex_nodes; i < n_internal_contact_geometries; ++i) {
+    goal_target.segment<3>(3 + 3 * i) = avg_node_target;
+  }
+  goal_target.segment<3>(0) = avg_node_target;
   goal_target[2] += elastoplastic_goal_params.ee_target_z_offset_above_object;
   auto desired_target_source =
       builder.AddSystem<drake::systems::ConstantVectorSource>(goal_target);

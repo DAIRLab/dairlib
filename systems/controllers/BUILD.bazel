@@ -92,6 +92,8 @@ cc_library(
         "@drake//:drake_shared_library",
         "//examples/sampling_c3/parameter_headers:sampling_c3_controller_params",
         "//examples/deform/parameter_headers:deform_params",
+        "//examples/deform:mpm_model_reducer",
+        "//examples/deform:ninth_vertex",
     ],
     # Needed for the `#pragma omp parallel for` over samples in ComputePlan;
     # without it the samples are solved serially.

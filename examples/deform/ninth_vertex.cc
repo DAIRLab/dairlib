@@ -193,6 +193,11 @@ NinthVertexConnections NinthVertexDynamics(
         (attachment.p - nodes.col(attachment.face_nodes[c])).norm();
   }
   double abs_volume_sum = 0;
+  // p is often a support point itself (the closest particle to an EE near a
+  // corner), so a connection can have zero length.  Floor the length used for
+  // stiffness and yield force at the edge of the floor volume, so that such
+  // a connection keeps a usable yield force instead of yielding at 0 N.
+  const double min_length = std::cbrt(min_volume);
   for (int k = 0; k < 2; k++) {
     const double volume =
         std::max(std::abs(attachment.signed_volumes[k]), min_volume);
@@ -200,7 +205,7 @@ NinthVertexConnections NinthVertexDynamics(
     for (int a : attachment.face_triangles[k]) {
       const int c = std::find(conn.nodes.begin(), conn.nodes.end(), a) -
                     conn.nodes.begin();
-      const double length = std::max(conn.rest_lengths[c], 1e-6);
+      const double length = std::max(conn.rest_lengths[c], min_length);
       double k_contrib = 0;
       if (method == SpringConstantMethods::kVanGelder) {
         k_contrib = youngs_modulus * volume / (length * length);
@@ -215,11 +220,36 @@ NinthVertexConnections NinthVertexDynamics(
     }
   }
   for (int c = 0; c < 4; c++) {
-    conn.yield_forces[c] = conn.spring_constants[c] * conn.rest_lengths[c] *
+    conn.yield_forces[c] = conn.spring_constants[c] *
+                           std::max(conn.rest_lengths[c], min_length) *
                            yield_stress / youngs_modulus;
   }
   conn.mass = std::max(density * abs_volume_sum / 4.0, min_mass);
   return conn;
+}
+
+Eigen::Vector3d ClosestPointOnBoxSurface(const Eigen::Vector3d& lo,
+                                         const Eigen::Vector3d& hi,
+                                         const Eigen::Vector3d& q) {
+  const Eigen::Vector3d clamped = q.cwiseMax(lo).cwiseMin(hi);
+  if ((clamped - q).norm() > 0) return clamped;
+  // q is inside (or on) the box: move it to the nearest face.
+  Eigen::Vector3d result = q;
+  double best = std::numeric_limits<double>::infinity();
+  int best_axis = 0;
+  double best_value = q(0);
+  for (int axis = 0; axis < 3; axis++) {
+    for (double face : {lo(axis), hi(axis)}) {
+      const double distance = std::abs(q(axis) - face);
+      if (distance < best) {
+        best = distance;
+        best_axis = axis;
+        best_value = face;
+      }
+    }
+  }
+  result(best_axis) = best_value;
+  return result;
 }
 
 }  // namespace systems

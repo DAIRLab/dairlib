@@ -1,5 +1,7 @@
 #include "examples/deform/ninth_vertex.h"
 
+#include <cmath>
+
 #include <gtest/gtest.h>
 
 namespace dairlib {
@@ -102,6 +104,31 @@ TEST_F(NinthVertexTest, DynamicsArePositiveEvenForAFlatAttachment) {
                         conn.spring_constants.end());
   std::sort(k.begin(), k.end());
   EXPECT_NEAR(k[3], 2 * k[0], 1e-9 * k[3]);
+}
+
+TEST_F(NinthVertexTest, PAtACornerKeepsPositiveYieldForces) {
+  // The closest particle to an EE near a corner is often the corner node
+  // itself, which makes one p connection zero length.
+  const Vector3d p = nodes_.col(0);
+  const auto att = AttachNinthVertex(topo_, nodes_, Particles(p), p);
+  const auto conn = NinthVertexDynamics(att, nodes_, 2e4 * 8, 1e3 * 8, 1000,
+                                        1e-6, 0.01,
+                                        SpringConstantMethods::kVanGelder);
+  for (int c = 0; c < 4; c++) {
+    EXPECT_GT(conn.yield_forces[c], 0);
+    EXPECT_TRUE(std::isfinite(conn.spring_constants[c]));
+  }
+}
+
+TEST(ClosestPointOnBoxSurfaceTest, OutsideClampsInsideGoesToNearestFace) {
+  const Vector3d lo(0, 0, 0), hi(1, 2, 3);
+  EXPECT_TRUE(ClosestPointOnBoxSurface(lo, hi, Vector3d(0.5, 1, 5))
+                  .isApprox(Vector3d(0.5, 1, 3)));
+  EXPECT_TRUE(ClosestPointOnBoxSurface(lo, hi, Vector3d(-1, 3, 1))
+                  .isApprox(Vector3d(0, 2, 1)));
+  // Inside: nearest face is x = 1 (distance 0.1).
+  EXPECT_TRUE(ClosestPointOnBoxSurface(lo, hi, Vector3d(0.9, 1, 1.5))
+                  .isApprox(Vector3d(1, 1, 1.5)));
 }
 
 }  // namespace

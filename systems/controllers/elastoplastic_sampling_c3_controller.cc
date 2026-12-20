@@ -5,6 +5,7 @@
 #include "c3/core/c3_qp.h"
 #include "c3/core/traj_eval.h"
 #include "dairlib/lcmt_radio_out.hpp"
+#include "examples/deform/mpm_model_reducer.h"
 #include "examples/sampling_c3/generate_samples.h"
 
 #include "drake/common/drake_assert.h"
@@ -50,8 +51,33 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
       goal_params_(controller_params.elastoplastic_goal_params),
       internal_contact_geometries_(internal_contact_geometries),
       n_nodes_(internal_contact_geometries.size()),
-      elastoplastic_sc3_options_(controller_params.elastoplastic_sc3_options) {
+      elastoplastic_sc3_options_(controller_params.elastoplastic_sc3_options),
+      reduced_model_params_(controller_params.reduced_model_params),
+      use_ninth_vertex_(controller_params.reduced_model_params.use_ninth_vertex),
+      n_hex_nodes_(n_nodes_ - (use_ninth_vertex_ ? 1 : 0)) {
   this->set_name("elastoplastic_sc3_controller");
+
+  // T-006: the 9th node p, if used, is the last node.
+  DRAKE_DEMAND(n_nodes_ == reduced_model_params_.num_nodes());
+  hex_contact_geometries_.assign(
+      internal_contact_geometries_.begin(),
+      internal_contact_geometries_.begin() + n_hex_nodes_);
+  if (use_ninth_vertex_) {
+    ninth_vertex_topology_ = NinthVertexTopology::FromTetrahedra(
+        reduced_model_params_.support_directions,
+        reduced_model_params_.tetrahedra);
+    DRAKE_DEMAND(static_cast<int>(
+                     goal_params_.fixed_node_targets_vector.size()) >=
+                 n_hex_nodes_);
+    target_box_lo_ = goal_params_.fixed_node_targets_vector[0];
+    target_box_hi_ = goal_params_.fixed_node_targets_vector[0];
+    for (int i = 1; i < n_hex_nodes_; i++) {
+      target_box_lo_ =
+          target_box_lo_.cwiseMin(goal_params_.fixed_node_targets_vector[i]);
+      target_box_hi_ =
+          target_box_hi_.cwiseMax(goal_params_.fixed_node_targets_vector[i]);
+    }
+  }
 
   // Edit some of the work of the parent constructor.
   dt_ = elastoplastic_sc3_options_.planning_dt_pose;  // Always in pose mode.
@@ -115,6 +141,11 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
               "elastoplastic_network",
               drake::Value<dairlib::lcmt_elastoplastic_network>{})
           .get_index();
+  material_points_input_port_ =
+      this->DeclareAbstractInputPort(
+              "lcmt_material_points",
+              drake::Value<dairlib::lcmt_material_points>{})
+          .get_index();
 
   // No DeclareForcedDiscreteUpdateEvent here: SamplingC3Controller already
   // declares one for the virtual ComputePlan, which dispatches to this class's
@@ -172,9 +203,12 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
   SetNodeMasses(*elastoplastic_network_lcmt);
 
   // Compute the current deformable graph node position errors.
-  current_node_error_ = (x_lcs_curr.segment(3, n_q_ - 3) -
-                         x_lcs_final_des.get_value().segment(3, n_q_ - 3))
-                            .norm();
+  // The 9th node p (T-006) is excluded: it is a different material point at
+  // every step, so it has no fixed target.
+  current_node_error_ =
+      (x_lcs_curr.segment(3, 3 * n_hex_nodes_) -
+       x_lcs_final_des.get_value().segment(3, 3 * n_hex_nodes_))
+          .norm();
 
   // Detect if the final target has changed, in which case return to caring only
   // about position until the switching threshold has been crossed again.
@@ -203,7 +237,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
   // locations.
   vector<bool> node_on_target;
   bool all_reached = true;
-  for (int i = 0; i < n_nodes_; i++) {
+  for (int i = 0; i < n_hex_nodes_; i++) {
     double node_position_error = (x_lcs_curr.segment(3 + 3 * i, 3) -
                                   x_lcs_des.get_value().segment(3 + 3 * i, 3))
                                      .norm();
@@ -232,7 +266,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
         elastoplastic_sc3_options_, plant_, context_, plant_ad_, context_ad_,
         contact_pairs_, faces_, face_bins_, faces_per_object_,
         face_bins_per_object_, total_area_per_object_, node_on_target,
-        unsuccessful_sample_buffer_, internal_contact_geometries_);
+        unsuccessful_sample_buffer_, hex_contact_geometries_);
   }
 
   // Add the previous best repositioning target to the candidate states at the
@@ -255,8 +289,25 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
   // Make LCS objects for each sample.
   auto [internal_contact_pairs, yield_forces] =
       GetCurrentElastoPlasticProperties(*elastoplastic_network_lcmt);
+  vector<vector<SortedPair<GeometryId>>> internal_contact_pairs_per_sample(
+      num_total_samples, internal_contact_pairs);
+  vector<vector<double>> yield_forces_per_sample(num_total_samples,
+                                                 yield_forces);
+  vector<double> ninth_vertex_masses;
+  vector<Vector3d> ninth_vertex_targets;
+  if (use_ninth_vertex_) {
+    const auto& material_points =
+        this->EvalInputValue<dairlib::lcmt_material_points>(
+            context, material_points_input_port_);
+    DRAKE_DEMAND(material_points->num_points > 0);
+    AttachNinthVertexToSamples(
+        MaterialPointsToMatrix(*material_points), x_lcs_curr,
+        &candidate_states, &internal_contact_pairs_per_sample,
+        &yield_forces_per_sample, &ninth_vertex_masses, &ninth_vertex_targets);
+  }
   auto lcs_pair = ElastoPlasticSC3Controller::CreateLCSObjectsForSamples(
-      candidate_states, x_lcs_curr, internal_contact_pairs, yield_forces,
+      candidate_states, x_lcs_curr, internal_contact_pairs_per_sample,
+      yield_forces_per_sample, ninth_vertex_masses,
       elastoplastic_sc3_options_.ep_lcs_factory_options);
   vector<LCS> lcs_candidates = lcs_pair.first;
   vector<LCS> lcs_candidates_for_cost = lcs_pair.second;
@@ -283,6 +334,11 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
     // Set up C3 with proper projection type and post-solve cost matrices.
     std::shared_ptr<C3> test_c3_object;
     vector<VectorXd> x_desired(N_ + 1, x_lcs_des.value());
+    if (use_ninth_vertex_) {
+      for (auto& x_des : x_desired) {
+        x_des.segment(3 + 3 * n_hex_nodes_, 3) = ninth_vertex_targets.at(i);
+      }
+    }
 
     C3::CostMatrices c3_costmat(Q_, R_, G_, U_);
     if (elastoplastic_sc3_options_.projection_type == "MIQP") {
@@ -739,6 +795,19 @@ std::pair<double, vector<VectorXd>> ElastoPlasticSC3Controller::CalcCost(
   }
 
   // Compute the cost.
+  // T-006/T-007: the cost that ranks samples must be comparable across
+  // samples, but p is a different material point (with a different target)
+  // in every sample.  Leave p out until a shape distance replaces node costs.
+  if (use_ninth_vertex_) {
+    const int p_pos = 3 + 3 * n_hex_nodes_;
+    const int p_vel = n_q_ + 3 + 3 * n_hex_nodes_;
+    for (auto& Q : Q_cost) {
+      Q.block(p_pos, 0, 3, n_x_).setZero();
+      Q.block(0, p_pos, n_x_, 3).setZero();
+      Q.block(p_vel, 0, 3, n_x_).setZero();
+      Q.block(0, p_vel, n_x_, 3).setZero();
+    }
+  }
   double cost = TrajectoryEvaluator::ComputeQuadraticTrajectoryCost(
       XX, x_desired, Q_cost, UU, R_cost);
 
@@ -813,8 +882,9 @@ std::pair<vector<LCS>, vector<LCS>>
 ElastoPlasticSC3Controller::CreateLCSObjectsForSamples(
     const vector<VectorXd>& candidate_states,
     const drake::VectorX<double>& x_lcs_curr,
-    const vector<SortedPair<GeometryId>>& internal_contact_pairs,
-    const vector<double>& yield_forces,
+    const vector<vector<SortedPair<GeometryId>>>& internal_contact_pairs,
+    const vector<vector<double>>& yield_forces,
+    const vector<double>& ninth_vertex_masses,
     const ElastoPlasticLCSFactoryOptions& eplcs_factory_options) const {
   // Build the LCS candidates.
   vector<LCS> lcs_candidates;
@@ -825,6 +895,9 @@ ElastoPlasticSC3Controller::CreateLCSObjectsForSamples(
     // Context needs to be updated to create the LCS objects.
     UpdateContext(n_q_, n_v_, n_u_, plant_, context_, plant_ad_, context_ad_,
                   candidate_states[i]);
+    if (!ninth_vertex_masses.empty()) {
+      SetNodeMass(n_nodes_ - 1, ninth_vertex_masses.at(i));
+    }
 
     // Resolve external contact pairs and create the LCS.
     vector<SortedPair<GeometryId>> resolved_external_contact_pairs =
@@ -837,8 +910,8 @@ ElastoPlasticSC3Controller::CreateLCSObjectsForSamples(
     LCS lcs_object_sample =
         ElastoPlasticLCSFactory(plant_, *context_, plant_ad_, *context_ad_,
                                 resolved_external_contact_pairs,
-                                internal_contact_pairs, yield_forces,
-                                eplcs_factory_options)
+                                internal_contact_pairs.at(i),
+                                yield_forces.at(i), eplcs_factory_options)
             .GenerateLCS();
     lcs_candidates.push_back(lcs_object_sample);
 
@@ -870,7 +943,8 @@ ElastoPlasticSC3Controller::CreateLCSObjectsForSamples(
     LCS lcs_object_sample_for_cost =
         ElastoPlasticLCSFactory(plant_, *context_, plant_ad_, *context_ad_,
                                 resolved_external_contact_pairs_for_cost,
-                                internal_contact_pairs, yield_forces,
+                                internal_contact_pairs.at(i),
+                                yield_forces.at(i),
                                 eplcs_factory_options_for_cost)
             .GenerateLCS();
     lcs_candidates_for_cost.push_back(lcs_object_sample_for_cost);
@@ -879,6 +953,11 @@ ElastoPlasticSC3Controller::CreateLCSObjectsForSamples(
   // Reset the context to the current lcs state.
   UpdateContext(n_q_, n_v_, n_u_, plant_, context_, plant_ad_, context_ad_,
                 x_lcs_curr);
+  if (!ninth_vertex_masses.empty()) {
+    // Back to p's mass for the current EE location (sample 0).
+    SetNodeMass(n_nodes_ - 1,
+                ninth_vertex_masses.at(SampleIndex::kCurrentLocation));
+  }
 
   if (verbose_) {
     // Print the LCS matrices for verbose inspection.
@@ -915,7 +994,7 @@ void ElastoPlasticSC3Controller::PruneOutdatedSamplesFromBuffer(
   // Get elastoplastic network node locations, both current and from the
   // buffer.
   vector<Eigen::Array<bool, Eigen::Dynamic, 1>> mask_satisfies_pos;
-  for (int i = 0; i < n_nodes_; i++) {
+  for (int i = 0; i < n_hex_nodes_; i++) {
     Vector3d node_curr = x_lcs.segment(3 + 3 * i, 3);
     MatrixXd node_buffer =
         sample_buffer->block(0, 3 + 3 * i, n_buffer_length, 3);
@@ -933,7 +1012,7 @@ void ElastoPlasticSC3Controller::PruneOutdatedSamplesFromBuffer(
   VectorXd retained_costs = -1 * VectorXd::Ones(n_buffer_length);
   for (int i = 0; i < *num_in_buffer; i++) {
     bool keep = true;
-    for (int j = 0; j < n_nodes_; j++) {
+    for (int j = 0; j < n_hex_nodes_; j++) {
       if (!mask_satisfies_pos.at(j)[i]) {
         keep = false;
         break;
@@ -963,10 +1042,11 @@ void ElastoPlasticSC3Controller::KeepTrackOfC3ModeProgress(
   double cost_progress_fraction = -INFINITY;  // Negative means progress.
 
   // Accumulate configuration costs across all deformable nodes.
-  VectorXd node_error_vec = x_lcs_curr.segment(3, n_q_ - 3) -
-                            x_lcs_final_des.get_value().segment(3, n_q_ - 3);
+  const int n_hex_q = 3 * n_hex_nodes_;  // p (T-006) excluded
+  VectorXd node_error_vec = x_lcs_curr.segment(3, n_hex_q) -
+                            x_lcs_final_des.get_value().segment(3, n_hex_q);
   double curr_node_cost = node_error_vec.transpose() *
-                          Q_[0].block(3, 3, n_q_ - 3, n_q_ - 3) *
+                          Q_[0].block(3, 3, n_hex_q, n_hex_q) *
                           node_error_vec;
 
   // Check for progress along different metrics.
@@ -1081,6 +1161,58 @@ void ElastoPlasticSC3Controller::SetNodeMasses(
     plant_.get_body(node_body_indices_[i]).SetMass(context_, node_mass);
     plant_ad_.get_body(node_body_indices_[i])
         .SetMass(context_ad_, drake::AutoDiffXd(node_mass));
+  }
+}
+
+void ElastoPlasticSC3Controller::SetNodeMass(int node, double mass) const {
+  plant_.get_body(node_body_indices_[node]).SetMass(context_, mass);
+  plant_ad_.get_body(node_body_indices_[node])
+      .SetMass(context_ad_, drake::AutoDiffXd(mass));
+}
+
+void ElastoPlasticSC3Controller::AttachNinthVertexToSamples(
+    const Eigen::Matrix3Xd& particles, const VectorXd& x_lcs_curr,
+    vector<VectorXd>* candidate_states,
+    vector<vector<SortedPair<GeometryId>>>* internal_contact_pairs,
+    vector<vector<double>>* yield_forces, vector<double>* ninth_vertex_masses,
+    vector<Vector3d>* ninth_vertex_targets) const {
+  DRAKE_DEMAND(use_ninth_vertex_ && ninth_vertex_topology_.has_value());
+  const int num_samples = candidate_states->size();
+  const int p_node = n_nodes_ - 1;
+  Eigen::Matrix3Xd hex_nodes(3, n_hex_nodes_);
+  for (int i = 0; i < n_hex_nodes_; i++) {
+    hex_nodes.col(i) = x_lcs_curr.segment(3 + 3 * i, 3);
+  }
+  ninth_vertex_masses->assign(num_samples, 0.0);
+  ninth_vertex_targets->assign(num_samples, Vector3d::Zero());
+  for (int s = 0; s < num_samples; s++) {
+    VectorXd& state = candidate_states->at(s);
+    const Vector3d ee = state.head(3);
+    const NinthVertexAttachment attachment =
+        AttachNinthVertex(*ninth_vertex_topology_, hex_nodes, particles, ee);
+    const NinthVertexConnections connections = NinthVertexDynamics(
+        attachment, hex_nodes, reduced_model_params_.youngs_modulus,
+        reduced_model_params_.yield_stress, reduced_model_params_.density,
+        reduced_model_params_.ninth_vertex_min_volume,
+        reduced_model_params_.ninth_vertex_min_mass,
+        reduced_model_params_.spring_constant_method);
+    state.segment(3 + 3 * p_node, 3) = attachment.p;
+    state.segment(n_q_ + 3 + 3 * p_node, 3).setZero();
+
+    // The network's p connections are its last 4 (NinthVertexAugmenter).
+    auto& pairs = internal_contact_pairs->at(s);
+    auto& forces = yield_forces->at(s);
+    DRAKE_DEMAND(pairs.size() >= 4 && pairs.size() == forces.size());
+    const int first = pairs.size() - 4;
+    for (int k = 0; k < 4; k++) {
+      pairs[first + k] = SortedPair<GeometryId>(
+          internal_contact_geometries_.at(connections.nodes[k]),
+          internal_contact_geometries_.at(p_node));
+      forces[first + k] = connections.yield_forces[k];
+    }
+    ninth_vertex_masses->at(s) = connections.mass;
+    ninth_vertex_targets->at(s) =
+        ClosestPointOnBoxSurface(target_box_lo_, target_box_hi_, ee);
   }
 }
 

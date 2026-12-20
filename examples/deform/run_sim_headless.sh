@@ -4,17 +4,22 @@
 # duration.
 #
 # Usage (from anywhere; run inside tmux, since runs take minutes):
-#   examples/deform/run_sim_headless.sh <wall_seconds> [--visualizer] [--lockstep <dt>] [--c3-params <yaml>] [--note "<text>"]
+#   examples/deform/run_sim_headless.sh <wall_seconds> [--visualizer] [--lockstep <dt>] [--c3-params <yaml>] [--gdb-controller] [--note "<text>"]
 #
 # --lockstep <dt>: the simulator pauses every <dt> simulated seconds until the
 # sampling C3 controller has published its update for that time, so results do
 # not depend on controller speed (needs elastoplastic_drake with --lockstep_dt).
 #
+# --gdb-controller: run the sampling C3 controller under gdb.  If the simulator
+# reports a lockstep timeout (controller hung), the runner sends the controller
+# SIGABRT; gdb then prints every thread's backtrace into proc_sampling_c3.txt
+# and the run stops.  (Attaching gdb later is not allowed: ptrace_scope = 1.)
+#
 # Mirrors franka_sim.pmd's start_experiment script: OSC, then sampling C3, then
 # (50 ms later) the MPM simulator, plus the LCM logger.  Every process's stdout
-# and stderr go to <run dir>/proc_<name>.txt.  The simulator is started with
-# `bazel run` from elastoplastic_drake inside the mpm_drake_env conda env, as
-# the procman deputy does; build it first so the run starts at once.
+# and stderr go to <run dir>/proc_<name>.txt.  The simulator binary runs
+# inside the mpm_drake_env conda env, as under the procman deputy; build it
+# first (see below).
 set -u
 
 WALL_SECONDS=${1:?usage: run_sim_headless.sh <wall_seconds> [--visualizer] [--note text]}
@@ -26,12 +31,14 @@ NOTE=""
 SIM_ARGS="--write_files=false"
 C3_ARGS=""
 C3_PARAMS=""
+GDB_CONTROLLER=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --visualizer) VISUALIZER=1 ;;
     --note) NOTE="$2"; shift ;;
     --lockstep) SIM_ARGS="$SIM_ARGS --lockstep_dt=$2"; C3_ARGS="$C3_ARGS --lockstep"; shift ;;
     --c3-params) C3_PARAMS="$2"; C3_ARGS="$C3_ARGS --controller_params=$2"; shift ;;
+    --gdb-controller) GDB_CONTROLLER=1 ;;
     *) echo "unknown argument $1"; exit 2 ;;
   esac
   shift
@@ -94,7 +101,13 @@ start() {  # start <name> <command...>: run in its own process group
 [[ $VISUALIZER == 1 ]] && start visualizer \
   bazel-bin/examples/deform/franka_visualizer --is_simulation=true
 start franka_osc bazel-bin/examples/deform/franka_osc_controller --is_simulation=true
-start sampling_c3 bazel-bin/examples/deform/franka_deform_controller --is_simulation=true $C3_ARGS
+C3_CMD=(bazel-bin/examples/deform/franka_deform_controller --is_simulation=true $C3_ARGS)
+if [[ $GDB_CONTROLLER == 1 ]]; then
+  C3_CMD=(gdb -q -batch -ex "handle SIGPIPE nostop noprint pass" -ex run \
+          -ex "thread apply all bt" --args "${C3_CMD[@]}")
+fi
+start sampling_c3 "${C3_CMD[@]}"
+C3_PID=${PIDS[-1]}
 sleep 0.05
 # Run the built binary directly rather than `bazel run`: bazel's cache depends
 # on the calling shell's PATH and LD_LIBRARY_PATH, so `bazel run` from a
@@ -110,6 +123,13 @@ start simulator bash -ic "conda activate mpm_drake_env && cd $SIMREPO && \
 END=$((SECONDS + WALL_SECONDS))
 while (( SECONDS < END )); do
   sleep 5
+  if [[ $GDB_CONTROLLER == 1 && -z ${ABORTED:-} ]] && \
+      grep -q "no controller update" "$RUNDIR/proc_simulator.txt"; then
+    ABORTED=1
+    echo "[run_sim_headless] lockstep timeout: dumping controller stacks"
+    echo "gdb_abort: at ${SECONDS}s after a lockstep timeout" >>"$RUNDIR/run_info.txt"
+    pkill -ABRT -P "$C3_PID"
+  fi
   for i in "${!PIDS[@]}"; do
     if ! kill -0 "${PIDS[$i]}" 2>/dev/null; then
       echo "[run_sim_headless] process ${PIDS[$i]} exited early"

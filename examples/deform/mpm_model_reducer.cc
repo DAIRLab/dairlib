@@ -180,7 +180,20 @@ void TetrahedraToElastoPlasticNetwork::OutputElastoPlasticNetworkLcm(
       for (int i = 0; i < 4; i++) {
         vertices_ones.block<3, 1>(0, i) = points.col(tet[i]);
       }
-      double volume = std::abs(vertices_ones.determinant()) / 6.0;
+      // With the [a, b, c, d] ordering of reduced_model_params.yaml, this
+      // determinant is -6 times the signed volume (b-a).((c-a)x(d-a))/6, which
+      // is positive unless the tetrahedron has inverted.
+      const double signed_volume = -vertices_ones.determinant() / 6.0;
+      if (signed_volume < 0) {
+        static int n_inverted_warnings = 0;
+        if (n_inverted_warnings++ < 20) {
+          std::cerr << "Warning: reduced-model tetrahedron " << tet_i
+                    << " is inverted (signed volume " << signed_volume
+                    << " m^3) at t = " << context.get_time() << " s."
+                    << std::endl;
+        }
+      }
+      double volume = std::abs(signed_volume);
 
       // Lump this tetrahedron's mass contribution evenly across its 4 vertices,
       // using its current (state-dependent) volume, so each node's mass

@@ -1,80 +1,109 @@
-import subprocess
+"""Start an LCM log for a deformable experiment.
+
+Usage:  python examples/deform/start_logging.py <log_type> <folder_path>
+
+Creates <folder_path>/<year>/<MM_DD_YY>/<NNNNNN>/ holding the LCM log
+<log_type>log-<NNNNNN>, copies of the controller and simulator parameter files,
+and git_state.txt with the HEAD commit and diff of dairlib, c3 and
+elastoplastic_drake.  The run directory is printed on the first line of stdout
+so wrapper scripts can find it.
+"""
+
+import codecs
+import glob
 import os
 import os.path as op
-import glob
-import codecs
-from datetime import date
 import shutil
+import subprocess
 import sys
+from datetime import date
+
 import yaml
 
-
-# Hardcoded deform_settings path.
 DAIR_PATH = op.abspath(op.join(op.dirname(__file__), "../../"))
-DEFORM_SETTINGS_PATH = op.join(
-    DAIR_PATH,
-    "examples",
-    "deform",
-    "parameters",
-    "deform_settings.yaml",
-)
+CONTROLLER_PARAMS_PATH = op.join(
+    DAIR_PATH, "examples", "deform", "parameters",
+    "deform_controller_params.yaml")
+OTHER_REPOS = {
+    "c3": op.expanduser("~/c3"),
+    "elastoplastic_drake": op.expanduser("~/mpm_drake/elastoplastic_drake"),
+}
+SIM_PARAMS_DIR = op.join(OTHER_REPOS["elastoplastic_drake"], "examples",
+                         "multibody", "deformable", "parameters")
+
+
+def git_state(repo_path):
+    """Returns 'HEAD <hash> (<branch>)' plus the working-tree diff."""
+    try:
+        head = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=repo_path).decode().strip()
+        branch = subprocess.check_output(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=repo_path).decode().strip()
+        diff = subprocess.check_output(["git", "diff"], cwd=repo_path)
+        diff = codecs.getdecoder("unicode_escape")(diff)[0]
+        return f"HEAD {head} ({branch})\n\ngit diff:\n\n{diff}"
+    except (subprocess.CalledProcessError, FileNotFoundError) as e:
+        return f"unavailable: {e}"
+
+
+def find_lcm_logger():
+    for candidate in [shutil.which("lcm-logger"),
+                      "/opt/lcm/1.4.0/bin/lcm-logger"]:
+        if candidate and op.exists(candidate):
+            return candidate
+    raise FileNotFoundError("lcm-logger not found")
 
 
 def main(log_type, folder_path):
     curr_date = date.today().strftime("%m_%d_%y")
     year = date.today().strftime("%Y")
     logdir = f"{folder_path}/{year}/{curr_date}"
-
     os.makedirs(logdir, exist_ok=True)
     os.chdir(logdir)
 
     # Determine log number.
-    try:
-        directories = glob.glob(op.join(logdir, "*"))
-        directory_names = [op.basename(d) for d in directories if op.isdir(d)]
-        last_log = max(
-            [int(name) for name in directory_names if name.isdigit()]
-        )
-        log_num = str(last_log + 1).zfill(6)
-    except:
-        log_num = str(0).zfill(6)
+    directory_names = [op.basename(d) for d in glob.glob(op.join(logdir, "*"))
+                       if op.isdir(d)]
+    numbers = [int(name) for name in directory_names if name.isdigit()]
+    log_num = str(max(numbers) + 1 if numbers else 0).zfill(6)
 
-    # Get git diff and commit tag.
-    git_diff = subprocess.check_output(["git", "diff"], cwd=DAIR_PATH)
-    commit_tag = subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=DAIR_PATH
-    )
-    with open("commit_tag_%s" % log_num, "w") as f:
-        f.write(str(commit_tag))
-        f.write("\n\ngit diff:\n\n")
-        f.write(codecs.getdecoder("unicode_escape")(git_diff)[0])
+    # Record the code state.  commit_tag_<NNNNNN> (dairlib only, beside the run
+    # directory) is kept for compatibility with older logs.
+    dairlib_state = git_state(DAIR_PATH)
+    with open(f"commit_tag_{log_num}", "w") as f:
+        f.write(dairlib_state)
 
-    if not op.isdir(log_num):
-        os.mkdir(log_num)
+    os.makedirs(log_num, exist_ok=True)
     os.chdir(log_num)
-    logname = f"{log_type}log-{log_num}"
+    with open("git_state.txt", "w") as f:
+        f.write(f"=== dairlib ({DAIR_PATH})\n{dairlib_state}\n\n")
+        for name, path in OTHER_REPOS.items():
+            f.write(f"=== {name} ({path})\n{git_state(path)}\n\n")
 
-    # Copy parameter files.
-    shutil.copy2(DEFORM_SETTINGS_PATH, "deform_settings.yaml")
-    with open(DEFORM_SETTINGS_PATH) as f:
-        deform_settings = yaml.load(f, Loader=yaml.FullLoader)
+    # Copy parameter files:  the controller's main file, every file it points
+    # to, and the simulator's parameter files.
+    shutil.copy2(CONTROLLER_PARAMS_PATH, op.basename(CONTROLLER_PARAMS_PATH))
+    with open(CONTROLLER_PARAMS_PATH) as f:
+        controller_params = yaml.load(f, Loader=yaml.FullLoader)
+    for key, value in controller_params.items():
+        if key.endswith("_file") and isinstance(value, str):
+            path = op.join(DAIR_PATH, value)
+            if op.isfile(path):
+                shutil.copy2(path, op.basename(path))
+    os.makedirs("sim_parameters", exist_ok=True)
+    for path in glob.glob(op.join(SIM_PARAMS_DIR, "*.yaml")):
+        shutil.copy2(path, "sim_parameters")
 
-    for filename, filepath in deform_settings.items():
-        if op.exists(op.join(DAIR_PATH, filepath)):
-            shutil.copy2(op.join(DAIR_PATH, filepath), filename)
-
-    # Copy object model files.
-    # with open(sim_params_path) as f:
-    #     sim_params = yaml.load(f, Loader=yaml.FullLoader)
+    print(op.abspath("."), flush=True)
 
     # Begin logging.
-    subprocess.run(["/opt/lcm/1.4.0/bin/lcm-logger", "-f", logname])
+    logname = f"{log_type}log-{log_num}"
+    subprocess.run([find_lcm_logger(), "-f", logname])
 
 
 if __name__ == "__main__":
     if len(sys.argv) < 3:
         print(f"Usage: python {sys.argv[0]} <log_type> <folder_path>")
         sys.exit(1)
-    log_type = sys.argv[1]
-    folder_path = sys.argv[2]
-    main(log_type, folder_path)
+    main(sys.argv[1], sys.argv[2])

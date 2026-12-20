@@ -209,6 +209,10 @@ class SamplingC3Controller : public drake::systems::LeafSystem<double> {
   }
 
  protected:
+  // Number of OpenMP threads for the parallel loop over samples (protected so
+  // subclasses' parallel loops can use it).
+  mutable int num_threads_to_use_;
+
   /// Function for computing one control loop
   // TODO rework for EPSC3
   virtual drake::systems::EventStatus ComputePlan(
@@ -577,7 +581,6 @@ class SamplingC3Controller : public drake::systems::LeafSystem<double> {
   // controller goes from caring only about object position to caring about full
   // pose.
   mutable bool crossed_cost_switching_threshold_ = false;
-  mutable int num_threads_to_use_;
 };
 
 }  // namespace systems

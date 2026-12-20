@@ -4,11 +4,15 @@
 # duration.
 #
 # Usage (from anywhere; run inside tmux, since runs take minutes):
-#   examples/deform/run_sim_headless.sh <wall_seconds> [--visualizer] [--lockstep <dt>] [--c3-params <yaml>] [--gdb-controller] [--note "<text>"]
+#   examples/deform/run_sim_headless.sh <wall_seconds> [--visualizer] [--lockstep <dt>] [--c3-params <yaml>] [--gdb-controller] [--seed <n>] [--note "<text>"]
 #
 # --lockstep <dt>: the simulator pauses every <dt> simulated seconds until the
 # sampling C3 controller has published its update for that time, so results do
 # not depend on controller speed (needs elastoplastic_drake with --lockstep_dt).
+#
+# --seed <n>: seed the controller's sampling random engine (default: random).
+# The MPM sim itself is not bit-deterministic (OpenMP), so runs with the same
+# seed can still drift apart.
 #
 # --gdb-controller: run the sampling C3 controller under gdb.  If the simulator
 # reports a lockstep timeout (controller hung), the runner sends the controller
@@ -39,6 +43,7 @@ while [[ $# -gt 0 ]]; do
     --lockstep) SIM_ARGS="$SIM_ARGS --lockstep_dt=$2"; C3_ARGS="$C3_ARGS --lockstep"; shift ;;
     --c3-params) C3_PARAMS="$2"; C3_ARGS="$C3_ARGS --controller_params=$2"; shift ;;
     --gdb-controller) GDB_CONTROLLER=1 ;;
+    --seed) C3_ARGS="$C3_ARGS --seed=$2"; shift ;;
     *) echo "unknown argument $1"; exit 2 ;;
   esac
   shift

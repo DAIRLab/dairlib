@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <iostream>
 
+#include "common/math_utils.h"
 #include "multibody/geom_geom_collider.h"
 
 namespace dairlib {
@@ -660,7 +661,7 @@ VectorXd MeshNormalSampling(const int& n_q, const int& n_v, const int& n_u,
 
   do {
     // Sample value from total selected area
-    std::mt19937 gen(std::random_device{}());
+    std::mt19937& gen = RandomEngine();
     std::uniform_real_distribution<double> dis(0.0, total_area);
     double target = dis(gen);
     const Face* selected_face = nullptr;
@@ -787,13 +788,12 @@ VectorXd MeshNormalSamplingMultiObject(
   }
 
   // RNG setup
-  std::mt19937 gen(std::random_device{}());
+  std::mt19937& gen = RandomEngine();
   std::uniform_real_distribution<double> dis_obj(0.0, total_area_all_objects);
 
   do {
     // Select object weighted by total area
-    std::random_device rd;
-    std::mt19937 gen(rd());
+    std::mt19937& gen = RandomEngine();
     std::uniform_int_distribution<int> dist(0, num_objects_selected - 1);
     int selected_object_idx = dist(gen);
 

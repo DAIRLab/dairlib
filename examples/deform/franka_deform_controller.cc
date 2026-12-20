@@ -16,6 +16,7 @@
 #include "c3/systems/lcmt_generators/c3_output_generator.h"
 #include "c3/systems/lcmt_generators/contact_force_generator.h"
 #include "common/eigen_utils.h"
+#include "common/math_utils.h"
 #include "examples/deform/deform_utils.h"
 #include "examples/deform/mpm_model_reducer.h"
 #include "examples/deform/parameter_headers/deform_controller_params.h"
@@ -68,6 +69,9 @@ DEFINE_bool(is_simulation, true, "True for simulation, false for hardware");
 DEFINE_string(controller_params,
               "examples/deform/parameters/deform_controller_params.yaml",
               "Main controller parameter file (it names the other files).");
+DEFINE_int32(seed, -1,
+             "If >= 0, seed the sampling random engine for repeatable runs; "
+             "otherwise seed it from std::random_device.");
 DEFINE_bool(lockstep, false,
             "Drive the controller from <robot_state_channel>_LOCKSTEP, which "
             "the MPM simulator publishes only at its lockstep boundaries.");
@@ -76,6 +80,8 @@ DEFINE_string(lcm_url, "udpm://239.255.76.67:7667?ttl=0",
 
 int DoMain(int argc, char* argv[]) {
   gflags::ParseCommandLineFlags(&argc, &argv, true);
+  // Samples are generated on this (the LCM-driven loop's) thread.
+  if (FLAGS_seed >= 0) SeedRandom(FLAGS_seed);
   drake::lcm::DrakeLcm lcm(FLAGS_lcm_url);
 
   // Load parameters.

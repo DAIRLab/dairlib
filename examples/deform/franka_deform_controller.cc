@@ -65,6 +65,9 @@ using multibody::MakeNameToVelocitiesMap;
 using std::vector;
 
 DEFINE_bool(is_simulation, true, "True for simulation, false for hardware");
+DEFINE_bool(lockstep, false,
+            "Drive the controller from <robot_state_channel>_LOCKSTEP, which "
+            "the MPM simulator publishes only at its lockstep boundaries.");
 DEFINE_string(lcm_url, "udpm://239.255.76.67:7667?ttl=0",
               "LCM URL with IP, port, and TTL settings");
 
@@ -451,9 +454,14 @@ int DoMain(int argc, char* argv[]) {
   // https://github.com/DAIRLab/dairlib/pull/366 for more details.
   int lcm_buffer_size = 200;
   std::shared_ptr<Diagram<double>> shared_diagram = std::move(owned_diagram);
+  // With --lockstep, compute only on the robot states the simulator
+  // re-publishes at its lockstep boundaries (elastoplastic --lockstep_dt).
+  const std::string driving_channel =
+      FLAGS_lockstep ? lcm_channel_params.robot_state_channel + "_LOCKSTEP"
+                     : lcm_channel_params.robot_state_channel;
   systems::LcmDrivenLoop<dairlib::lcmt_robot_output> loop(
-      &lcm, shared_diagram, franka_state_receiver,
-      lcm_channel_params.robot_state_channel, true, lcm_buffer_size);
+      &lcm, shared_diagram, franka_state_receiver, driving_channel, true,
+      lcm_buffer_size);
 
   LcmHandleSubscriptionsUntil(
       &lcm, [&]() { return mpm_points_sub->GetInternalMessageCount() > 1; });

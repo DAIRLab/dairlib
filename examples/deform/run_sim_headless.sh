@@ -4,7 +4,11 @@
 # duration.
 #
 # Usage (from anywhere; run inside tmux, since runs take minutes):
-#   examples/deform/run_sim_headless.sh <wall_seconds> [--visualizer] [--note "<text>"]
+#   examples/deform/run_sim_headless.sh <wall_seconds> [--visualizer] [--lockstep <dt>] [--note "<text>"]
+#
+# --lockstep <dt>: the simulator pauses every <dt> simulated seconds until the
+# sampling C3 controller has published its update for that time, so results do
+# not depend on controller speed (needs elastoplastic_drake with --lockstep_dt).
 #
 # Mirrors franka_sim.pmd's start_experiment script: OSC, then sampling C3, then
 # (50 ms later) the MPM simulator, plus the LCM logger.  Every process's stdout
@@ -17,10 +21,13 @@ WALL_SECONDS=${1:?usage: run_sim_headless.sh <wall_seconds> [--visualizer] [--no
 shift
 VISUALIZER=0
 NOTE=""
+SIM_ARGS=""
+C3_ARGS=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --visualizer) VISUALIZER=1 ;;
     --note) NOTE="$2"; shift ;;
+    --lockstep) SIM_ARGS="--lockstep_dt=$2"; C3_ARGS="--lockstep"; shift ;;
     *) echo "unknown argument $1"; exit 2 ;;
   esac
   shift
@@ -43,7 +50,7 @@ cleanup() {
     kill -KILL -- "-$pid" 2>/dev/null
   done
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT INT TERM HUP PIPE
 
 # 1. Logger: prints the run directory on its first line.
 LOGGER_OUT=$(mktemp)
@@ -62,6 +69,7 @@ echo "[run_sim_headless] run directory: $RUNDIR"
   echo "started: $(date -Iseconds)"
   echo "wall_seconds: $WALL_SECONDS"
   echo "note: $NOTE"
+  echo "sim_args: $SIM_ARGS"
 } >"$RUNDIR/run_info.txt"
 
 start() {  # start <name> <command...>: run in its own process group
@@ -74,12 +82,17 @@ start() {  # start <name> <command...>: run in its own process group
 [[ $VISUALIZER == 1 ]] && start visualizer \
   bazel-bin/examples/deform/franka_visualizer --is_simulation=true
 start franka_osc bazel-bin/examples/deform/franka_osc_controller --is_simulation=true
-start sampling_c3 bazel-bin/examples/deform/franka_deform_controller --is_simulation=true
+start sampling_c3 bazel-bin/examples/deform/franka_deform_controller --is_simulation=true $C3_ARGS
 sleep 0.05
-# bash -i so ~/.bashrc sets PATH and LD_LIBRARY_PATH as in the interactive
-# shell where the build ran; a different environment makes bazel rebuild Drake.
+# Run the built binary directly rather than `bazel run`: bazel's cache depends
+# on the calling shell's PATH and LD_LIBRARY_PATH, so `bazel run` from a
+# different shell can silently rebuild all of Drake (~10 min).  Build it first:
+#   bash -ic 'conda activate mpm_drake_env && cd ~/mpm_drake/elastoplastic_drake \
+#     && bazel build examples/multibody/deformable/elastoplastic --config=omp'
+SIMBIN=$SIMREPO/bazel-bin/examples/multibody/deformable/elastoplastic
+[[ -x $SIMBIN ]] || { echo "[run_sim_headless] build $SIMBIN first"; exit 1; }
 start simulator bash -ic "conda activate mpm_drake_env && cd $SIMREPO && \
-  exec bazel run examples/multibody/deformable/elastoplastic --config=omp --"
+  exec $SIMBIN $SIM_ARGS"
 
 # 3. Wait, stopping early if a controller or the simulator dies.
 END=$((SECONDS + WALL_SECONDS))

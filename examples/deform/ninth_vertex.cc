@@ -1,0 +1,226 @@
+#include "examples/deform/ninth_vertex.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <map>
+#include <set>
+#include <stdexcept>
+
+namespace dairlib {
+namespace systems {
+
+using Eigen::Matrix3Xd;
+using Eigen::Matrix4Xi;
+using Eigen::Vector3d;
+
+namespace {
+
+Vector3d TriangleNormal(const Matrix3Xd& x, const std::array<int, 3>& t) {
+  return (x.col(t[1]) - x.col(t[0])).cross(x.col(t[2]) - x.col(t[0]));
+}
+
+// Signed volume of (p, a, b, c) with (a, b, c) outward oriented: positive when
+// p is on the outer side of the triangle's plane.
+double SignedPyramidVolume(const Vector3d& p, const Matrix3Xd& x,
+                           const std::array<int, 3>& t) {
+  return (p - x.col(t[0])).dot(TriangleNormal(x, t)) / 6.0;
+}
+
+double SignedTetVolume(const Matrix3Xd& x, const Eigen::Vector4i& t) {
+  const Vector3d a = x.col(t(0));
+  return (x.col(t(1)) - a).dot((x.col(t(2)) - a).cross(x.col(t(3)) - a)) / 6.0;
+}
+
+// Moller-Trumbore: distance s >= 0 along the ray origin + s dir at which it
+// crosses triangle t, or -1 if it misses.  `slack` widens the triangle
+// (barycentric coordinates down to -slack count as inside).
+double RayTriangle(const Vector3d& origin, const Vector3d& dir,
+                   const Matrix3Xd& x, const std::array<int, 3>& t,
+                   double slack) {
+  const Vector3d a = x.col(t[0]);
+  const Vector3d e1 = x.col(t[1]) - a, e2 = x.col(t[2]) - a;
+  const Vector3d h = dir.cross(e2);
+  const double det = e1.dot(h);
+  if (std::abs(det) < 1e-14) return -1;
+  const Vector3d s = origin - a;
+  const double u = s.dot(h) / det;
+  const Vector3d q = s.cross(e1);
+  const double v = dir.dot(q) / det;
+  if (u < -slack || v < -slack || u + v > 1 + slack) return -1;
+  const double dist = e2.dot(q) / det;
+  return dist >= 0 ? dist : -1;
+}
+
+}  // namespace
+
+NinthVertexTopology NinthVertexTopology::FromTetrahedra(
+    const Matrix3Xd& reference_nodes, const Matrix4Xi& tetrahedra) {
+  NinthVertexTopology topo;
+  // Count how many tetrahedra each (sorted) triangle belongs to.
+  std::map<std::array<int, 3>, int> count;
+  for (int k = 0; k < tetrahedra.cols(); k++) {
+    for (int skip = 0; skip < 4; skip++) {
+      std::array<int, 3> f;
+      int n = 0;
+      for (int j = 0; j < 4; j++) {
+        if (j != skip) f[n++] = tetrahedra(j, k);
+      }
+      std::sort(f.begin(), f.end());
+      count[f]++;
+    }
+  }
+  const Vector3d centroid = reference_nodes.rowwise().mean();
+  for (const auto& [f, c] : count) {
+    if (c != 1) continue;
+    std::array<int, 3> t = f;
+    const Vector3d n = TriangleNormal(reference_nodes, t);
+    if (n.dot(reference_nodes.col(t[0]) - centroid) < 0) std::swap(t[1], t[2]);
+    topo.boundary_triangles.push_back(t);
+  }
+  // Pair each boundary triangle with the one sharing an edge and lying in the
+  // same plane (same outward normal) in the reference configuration.
+  const int nb = topo.boundary_triangles.size();
+  topo.partner.assign(nb, -1);
+  for (int i = 0; i < nb; i++) {
+    const auto& ti = topo.boundary_triangles[i];
+    const Vector3d ni = TriangleNormal(reference_nodes, ti).normalized();
+    for (int j = 0; j < nb; j++) {
+      if (j == i) continue;
+      const auto& tj = topo.boundary_triangles[j];
+      int shared = 0;
+      for (int a : ti) {
+        shared += std::count(tj.begin(), tj.end(), a);
+      }
+      const Vector3d nj = TriangleNormal(reference_nodes, tj).normalized();
+      if (shared == 2 && ni.dot(nj) > 1 - 1e-6) {
+        if (topo.partner[i] != -1) {
+          throw std::runtime_error(
+              "NinthVertexTopology: a boundary triangle has two coplanar "
+              "neighbors; the reference nodes must form a hexahedron with "
+              "planar faces.");
+        }
+        topo.partner[i] = j;
+      }
+    }
+    if (topo.partner[i] == -1) {
+      throw std::runtime_error(
+          "NinthVertexTopology: boundary triangle without a coplanar partner.");
+    }
+  }
+  return topo;
+}
+
+NinthVertexAttachment AttachNinthVertex(const NinthVertexTopology& topology,
+                                        const Matrix3Xd& nodes,
+                                        const Matrix3Xd& particles,
+                                        const Vector3d& query) {
+  if (particles.cols() < 1) {
+    throw std::runtime_error("AttachNinthVertex: no particles.");
+  }
+  NinthVertexAttachment att;
+  Eigen::Index best;
+  (particles.colwise() - query).colwise().squaredNorm().minCoeff(&best);
+  att.particle_index = static_cast<int>(best);
+  att.p = particles.col(best);
+
+  // The face crossed by the ray from the centroid through p.  If p is at the
+  // centroid, or the ray slips between triangles numerically, fall back to
+  // widening the triangles and finally to the best-aligned outward normal.
+  const Vector3d centroid = nodes.rowwise().mean();
+  Vector3d dir = att.p - centroid;
+  if (dir.norm() < 1e-9) dir = query - centroid;
+  const int nb = topology.boundary_triangles.size();
+  for (double slack : {0.0, 1e-6, 1e-3}) {
+    double nearest = std::numeric_limits<double>::infinity();
+    for (int i = 0; i < nb; i++) {
+      const double s = RayTriangle(centroid, dir, nodes,
+                                   topology.boundary_triangles[i], slack);
+      if (s >= 0 && s < nearest) {
+        nearest = s;
+        att.triangle = i;
+      }
+    }
+    if (att.triangle >= 0) break;
+  }
+  if (att.triangle < 0) {
+    double best_alignment = -std::numeric_limits<double>::infinity();
+    for (int i = 0; i < nb; i++) {
+      const Vector3d n =
+          TriangleNormal(nodes, topology.boundary_triangles[i]).normalized();
+      const double alignment = n.dot(dir.normalized());
+      if (alignment > best_alignment) {
+        best_alignment = alignment;
+        att.triangle = i;
+      }
+    }
+  }
+
+  att.face_triangles = {topology.boundary_triangles[att.triangle],
+                        topology.boundary_triangles[
+                            topology.partner[att.triangle]]};
+  std::set<int> corners;
+  for (const auto& t : att.face_triangles) corners.insert(t.begin(), t.end());
+  if (corners.size() != 4) {
+    throw std::runtime_error("AttachNinthVertex: face does not have 4 nodes.");
+  }
+  std::copy(corners.begin(), corners.end(), att.face_nodes.begin());
+  for (int k = 0; k < 2; k++) {
+    att.signed_volumes[k] =
+        SignedPyramidVolume(att.p, nodes, att.face_triangles[k]);
+  }
+  return att;
+}
+
+double ShapeVolumeWithNinthVertex(const Matrix3Xd& nodes,
+                                  const Matrix4Xi& tetrahedra,
+                                  const NinthVertexAttachment& attachment) {
+  double volume = 0;
+  for (int k = 0; k < tetrahedra.cols(); k++) {
+    volume += std::abs(SignedTetVolume(nodes, tetrahedra.col(k)));
+  }
+  return volume + attachment.signed_volumes[0] + attachment.signed_volumes[1];
+}
+
+NinthVertexConnections NinthVertexDynamics(
+    const NinthVertexAttachment& attachment, const Matrix3Xd& nodes,
+    double youngs_modulus, double yield_stress, double density,
+    double min_volume, double min_mass, SpringConstantMethods method) {
+  NinthVertexConnections conn;
+  conn.nodes = attachment.face_nodes;
+  for (int c = 0; c < 4; c++) {
+    conn.rest_lengths[c] =
+        (attachment.p - nodes.col(attachment.face_nodes[c])).norm();
+  }
+  double abs_volume_sum = 0;
+  for (int k = 0; k < 2; k++) {
+    const double volume =
+        std::max(std::abs(attachment.signed_volumes[k]), min_volume);
+    abs_volume_sum += std::abs(attachment.signed_volumes[k]);
+    for (int a : attachment.face_triangles[k]) {
+      const int c = std::find(conn.nodes.begin(), conn.nodes.end(), a) -
+                    conn.nodes.begin();
+      const double length = std::max(conn.rest_lengths[c], 1e-6);
+      double k_contrib = 0;
+      if (method == SpringConstantMethods::kVanGelder) {
+        k_contrib = youngs_modulus * volume / (length * length);
+      } else if (method == SpringConstantMethods::kLloydEtAl) {
+        const double l_equiv =
+            std::pow(12.0 / std::sqrt(2.0) * volume, 1.0 / 3.0);
+        k_contrib = (2.0 * std::sqrt(2.0) / 25.0) * youngs_modulus * l_equiv;
+      } else {
+        throw std::runtime_error("Unknown spring constant computation method.");
+      }
+      conn.spring_constants[c] += k_contrib;
+    }
+  }
+  for (int c = 0; c < 4; c++) {
+    conn.yield_forces[c] = conn.spring_constants[c] * conn.rest_lengths[c] *
+                           yield_stress / youngs_modulus;
+  }
+  conn.mass = std::max(density * abs_volume_sum / 4.0, min_mass);
+  return conn;
+}
+
+}  // namespace systems
+}  // namespace dairlib

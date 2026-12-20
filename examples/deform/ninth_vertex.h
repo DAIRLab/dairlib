@@ -1,0 +1,90 @@
+#pragma once
+
+#include <array>
+#include <vector>
+
+#include <Eigen/Dense>
+
+#include "examples/deform/parameter_headers/reduced_model_params.h"
+
+namespace dairlib {
+namespace systems {
+
+/// T-006: a 9th reduced-model node p, the dough point closest to the end
+/// effector (its current position or a sample), attached to the hexahedron of
+/// the 8 support-point nodes.  Design in the Research journal, T-005:
+///  - Geometry: p sits over one hex face, which the fixed tetrahedra split by a
+///    diagonal into boundary triangles T1, T2.  The shape is the hexahedron
+///    plus the two tetrahedra (p, T1), (p, T2) with SIGNED volume: positive
+///    when p is outside the face (a bulge), negative inside it (a dent).  This
+///    equals the volume enclosed by the surface with that face replaced by the
+///    4-triangle tent through p.
+///  - Dynamics: negative volumes give negative spring constants and masses, so
+///    p is connected to the face's 4 corners with springs, yield forces and a
+///    mass computed from |V| with a floor.  The 8-node network is unchanged.
+
+/// Boundary triangles of the fixed tetrahedra and how they pair into hex
+/// faces.  Built once, from reference node positions (e.g. the support
+/// directions, which are the corners of a cube).
+struct NinthVertexTopology {
+  /// Triangles that belong to exactly one tetrahedron, ordered so that
+  /// (b - a) x (c - a) points out of the reference shape.
+  std::vector<std::array<int, 3>> boundary_triangles;
+  /// partner[i]: the other boundary triangle of the same hex face (coplanar
+  /// with i in the reference configuration and sharing its diagonal).
+  std::vector<int> partner;
+
+  static NinthVertexTopology FromTetrahedra(
+      const Eigen::Matrix3Xd& reference_nodes,
+      const Eigen::Matrix4Xi& tetrahedra);
+};
+
+/// Where p is and how it attaches to the hexahedron.
+struct NinthVertexAttachment {
+  int particle_index{-1};  ///< column of the particle matrix chosen as p
+  Eigen::Vector3d p{Eigen::Vector3d::Zero()};
+  int triangle{-1};  ///< boundary triangle hit by the ray centroid -> p
+  /// T1 (the hit triangle) and T2 (its partner), outward oriented.
+  std::array<std::array<int, 3>, 2> face_triangles{};
+  /// The 4 distinct nodes of the face.
+  std::array<int, 4> face_nodes{};
+  /// Signed volumes of (p, T1) and (p, T2) [m^3]: + outside, - inside.
+  std::array<double, 2> signed_volumes{};
+};
+
+/// Picks p = the particle closest to `query` and attaches it to the face of
+/// the hexahedron (current `nodes`, 3 x 8) that the ray from the nodes'
+/// centroid through p crosses.  `particles` is 3 x N, N >= 1.
+NinthVertexAttachment AttachNinthVertex(const NinthVertexTopology& topology,
+                                        const Eigen::Matrix3Xd& nodes,
+                                        const Eigen::Matrix3Xd& particles,
+                                        const Eigen::Vector3d& query);
+
+/// Signed volume of the shape: sum of |V| over the hex tetrahedra plus the
+/// two signed volumes of the attachment.
+double ShapeVolumeWithNinthVertex(const Eigen::Matrix3Xd& nodes,
+                                  const Eigen::Matrix4Xi& tetrahedra,
+                                  const NinthVertexAttachment& attachment);
+
+/// The 4 dynamics connections p - face corner, and p's mass.
+struct NinthVertexConnections {
+  std::array<int, 4> nodes{};  ///< face corner indices (p is node index n)
+  std::array<double, 4> spring_constants{};
+  std::array<double, 4> rest_lengths{};
+  std::array<double, 4> yield_forces{};
+  double mass{0};
+};
+
+/// Spring constants as in TetrahedraToElastoPlasticNetwork (each tetrahedron
+/// (p, Ti) adds its contribution to its 3 edges at p, so the diagonal's two
+/// corners get two), but from max(|V|, min_volume) so that a thin pyramid
+/// keeps a usable stiffness.  Yield force f = k l sigma_y / E, as for the hex
+/// connections.  Mass = max(density (|V1| + |V2|) / 4, min_mass): like the
+/// other nodes' tributary mass, floored so M^-1 stays well conditioned.
+NinthVertexConnections NinthVertexDynamics(
+    const NinthVertexAttachment& attachment, const Eigen::Matrix3Xd& nodes,
+    double youngs_modulus, double yield_stress, double density,
+    double min_volume, double min_mass, SpringConstantMethods method);
+
+}  // namespace systems
+}  // namespace dairlib

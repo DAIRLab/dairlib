@@ -42,6 +42,26 @@ cc_library(
     ],
 )
 
+cc_library(
+    name = "ninth_vertex",
+    srcs = ["ninth_vertex.cc"],
+    hdrs = ["ninth_vertex.h"],
+    deps = [
+        "//examples/deform/parameter_headers:deform_params",
+        "@drake//:drake_shared_library",
+    ],
+)
+
+cc_test(
+    name = "ninth_vertex_test",
+    size = "small",
+    srcs = ["test_cc/ninth_vertex_test.cc"],
+    deps = [
+        ":ninth_vertex",
+        "@googletest//:gtest_main",
+    ],
+)
+
 cc_binary(
     name = "franka_deform_controller",
     srcs = ["franka_deform_controller.cc"],

@@ -1,0 +1,109 @@
+#include "examples/deform/ninth_vertex.h"
+
+#include <gtest/gtest.h>
+
+namespace dairlib {
+namespace systems {
+namespace {
+
+using Eigen::Matrix3Xd;
+using Eigen::Matrix4Xi;
+using Eigen::Vector3d;
+
+// The 8 support directions and 5 tetrahedra of reduced_model_params.yaml.
+Matrix3Xd Directions() {
+  Matrix3Xd d(3, 8);
+  d << 1, -1, -1, 1, 1, -1, -1, 1,  //
+      1, 1, -1, -1, 1, 1, -1, -1,   //
+      1, 1, 1, 1, -1, -1, -1, -1;
+  return d;
+}
+Matrix4Xi Tets() {
+  Matrix4Xi t(4, 5);
+  t << 2, 0, 0, 0, 0,  //
+      5, 2, 2, 1, 4,   //
+      7, 7, 5, 5, 7,   //
+      6, 3, 7, 2, 5;
+  return t;
+}
+
+class NinthVertexTest : public ::testing::Test {
+ protected:
+  NinthVertexTest()
+      : topo_(NinthVertexTopology::FromTetrahedra(Directions(), Tets())),
+        nodes_(0.03 * Directions()) {}
+  // One "particle" at p, plus distant decoys.
+  Matrix3Xd Particles(const Vector3d& p) {
+    Matrix3Xd x(3, 3);
+    x.col(0) = p;
+    x.col(1) = Vector3d(1, 1, 1);
+    x.col(2) = Vector3d(-1, -1, -1);
+    return x;
+  }
+  NinthVertexTopology topo_;
+  Matrix3Xd nodes_;
+};
+
+TEST_F(NinthVertexTest, TwelveBoundaryTrianglesInSixFaces) {
+  ASSERT_EQ(topo_.boundary_triangles.size(), 12);
+  for (int i = 0; i < 12; i++) EXPECT_EQ(topo_.partner[topo_.partner[i]], i);
+}
+
+TEST_F(NinthVertexTest, BulgeAndDentVolumesMatchT005) {
+  // 6 cm cube = 216 cm^3; p 1.5 cm above the top face adds a pyramid of
+  // 36 * 1.5 / 3 = 18 cm^3; 2 cm below removes 24 cm^3.
+  const std::vector<std::pair<double, double>> cases = {
+      {0.045, 234.0}, {0.03, 216.0}, {0.01, 192.0}};
+  for (const auto& [z, expected_cm3] : cases) {
+    const Vector3d p(0.005, -0.004, z);
+    const auto att = AttachNinthVertex(topo_, nodes_, Particles(p), p);
+    EXPECT_EQ(att.particle_index, 0);
+    // Top face = nodes 0-3 (z = +).
+    for (int n : att.face_nodes) EXPECT_LT(n, 4);
+    EXPECT_NEAR(ShapeVolumeWithNinthVertex(nodes_, Tets(), att) * 1e6,
+                expected_cm3, 1e-6);
+    const double sign = z > 0.03 ? 1 : (z < 0.03 ? -1 : 0);
+    for (double v : att.signed_volumes) {
+      if (sign != 0) {
+        EXPECT_GT(sign * v, 0);
+      }
+    }
+  }
+}
+
+TEST_F(NinthVertexTest, PicksTheFaceTheEndEffectorIsOver) {
+  // EE in front of the x+ face (nodes 0, 3, 4, 7): the closest particle is
+  // on that face.
+  const Vector3d p(0.03, 0.01, -0.005);
+  Matrix3Xd particles(3, 2);
+  particles.col(0) = p;
+  particles.col(1) = Vector3d(-0.03, 0, 0);
+  const auto att =
+      AttachNinthVertex(topo_, nodes_, particles, Vector3d(0.08, 0.01, 0));
+  EXPECT_EQ(att.particle_index, 0);
+  std::array<int, 4> expected = {0, 3, 4, 7};
+  EXPECT_EQ(att.face_nodes, expected);
+}
+
+TEST_F(NinthVertexTest, DynamicsArePositiveEvenForAFlatAttachment) {
+  const Vector3d p(0.005, -0.004, 0.03);  // on the face: zero volume
+  const auto att = AttachNinthVertex(topo_, nodes_, Particles(p), p);
+  const auto conn = NinthVertexDynamics(att, nodes_, 2e4 * 8, 1e3 * 8, 1000,
+                                        1e-7, 0.005,
+                                        SpringConstantMethods::kLloydEtAl);
+  for (int c = 0; c < 4; c++) {
+    EXPECT_GT(conn.spring_constants[c], 0);
+    EXPECT_GT(conn.yield_forces[c], 0);
+    EXPECT_GT(conn.rest_lengths[c], 0);
+  }
+  EXPECT_DOUBLE_EQ(conn.mass, 0.005);
+  // The diagonal's two corners belong to both pyramids: twice the stiffness.
+  std::vector<double> k(conn.spring_constants.begin(),
+                        conn.spring_constants.end());
+  std::sort(k.begin(), k.end());
+  EXPECT_NEAR(k[3], 2 * k[0], 1e-9 * k[3]);
+}
+
+}  // namespace
+}  // namespace systems
+}  // namespace dairlib

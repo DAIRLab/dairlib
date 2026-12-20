@@ -11,7 +11,14 @@ MPM_POINT_POSITIONS channels:
   - time until all nodes are within node_success_threshold (if ever);
   - controller rate (debug messages per simulated second) and the fraction of
     controller steps spent in C3 mode vs. repositioning;
-  - the real-time factor (simulated seconds per wall second).
+  - the real-time factor (simulated seconds per wall second);
+  - particle shape metrics vs. the target shape (convex hull of the node
+    targets), from the first and last MPM_POINT_POSITIONS messages:
+    excess_depth = how far particles lie outside the target (outward distance
+    past the hull's face planes; exact when the nearest feature is a face, a
+    lower bound near edges/corners), and coverage = distance from points
+    sampled uniformly on the target surface to the nearest particle (floored
+    by the particle spacing, ~7.6 mm for the 6 cm cube).
 Writes summary.json (and node_error.png with --plot) next to the log.
 """
 
@@ -24,6 +31,7 @@ import sys
 
 import numpy as np
 import yaml
+from scipy.spatial import ConvexHull, cKDTree
 
 DAIR_PATH = op.abspath(op.join(op.dirname(__file__), "../../.."))
 sys.path.insert(0, op.join(DAIR_PATH, "bazel-bin", "lcmtypes"))
@@ -56,7 +64,7 @@ def read_log(log_path):
     log = lcm.EventLog(log_path, "r")
     nodes_t, nodes, nodes_wall = [], [], []
     dbg_t, dbg_c3, dbg_switch = [], [], []
-    last_points = None
+    first_points, last_points = None, None
     for event in log:
         if event.channel == "TETRAHEDRA":
             msg = lcmt_tetrahedra.decode(event.data)
@@ -70,13 +78,44 @@ def read_log(log_path):
             dbg_c3.append(msg.is_c3_mode)
             dbg_switch.append(msg.mode_switch_reason)
         elif event.channel == "MPM_POINT_POSITIONS":
+            # "Initial" shape: the first frame after the dough has settled
+            # onto the table (it starts 2 cm above its resting height).
+            if first_points is None and \
+                    lcmt_material_points.decode(event.data).utime >= 1e6:
+                first_points = event.data
             last_points = event.data
-    if last_points is not None:
-        msg = lcmt_material_points.decode(last_points)
-        last_points = np.array(msg.points)
+    first_points, last_points = [
+        None if data is None else
+        np.array(lcmt_material_points.decode(data).points)
+        for data in (first_points, last_points)]
     return (np.array(nodes_t), np.array(nodes), np.array(nodes_wall),
             np.array(dbg_t), np.array(dbg_c3), np.array(dbg_switch),
-            last_points)
+            first_points, last_points)
+
+
+def shape_metrics(points, targets, n_surface=4000, seed=0):
+    """Particle-vs-target-shape metrics in mm (target = hull of targets)."""
+    hull = ConvexHull(targets)
+    normals, offsets = hull.equations[:, :3], hull.equations[:, 3]
+    depth = np.clip((points @ normals.T + offsets).max(axis=1), 0, None)
+    # Area-weighted samples on the hull surface.
+    tris = targets[hull.simplices]
+    areas = 0.5 * np.linalg.norm(
+        np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]), axis=1)
+    rng = np.random.default_rng(seed)
+    idx = rng.choice(len(tris), n_surface, p=areas / areas.sum())
+    u, v = rng.random(n_surface), rng.random(n_surface)
+    flip = u + v > 1
+    u[flip], v[flip] = 1 - u[flip], 1 - v[flip]
+    t = tris[idx]
+    samples = t[:, 0] + u[:, None] * (t[:, 1] - t[:, 0]) + \
+        v[:, None] * (t[:, 2] - t[:, 0])
+    coverage, _ = cKDTree(points).query(samples)
+    return {"excess_depth_mean_mm": float(1000 * depth.mean()),
+            "excess_depth_p95_mm": float(1000 * np.percentile(depth, 95)),
+            "fraction_outside": float(np.mean(depth > 1e-4)),
+            "coverage_mean_mm": float(1000 * coverage.mean()),
+            "coverage_p95_mm": float(1000 * np.percentile(coverage, 95))}
 
 
 def main():
@@ -89,7 +128,7 @@ def main():
     run_dir = op.dirname(op.abspath(log_path))
     targets, threshold = load_goal(run_dir)
     (nodes_t, nodes, nodes_wall, dbg_t, dbg_c3, dbg_switch,
-     last_points) = read_log(log_path)
+     first_points, last_points) = read_log(log_path)
 
     summary = {"log": log_path, "num_node_msgs": int(len(nodes_t)),
                "num_debug_msgs": int(len(dbg_t))}
@@ -121,6 +160,8 @@ def main():
             "num_mode_switches": int(np.sum(dbg_switch != 0)),
         })
     if last_points is not None and len(last_points):
+        summary["shape_initial"] = shape_metrics(first_points, targets)
+        summary["shape_final"] = shape_metrics(last_points, targets)
         summary["final_particle_bbox"] = {
             "min": np.round(last_points.min(axis=0), 4).tolist(),
             "max": np.round(last_points.max(axis=0), 4).tolist()}

@@ -1094,7 +1094,13 @@ ElastoPlasticSC3Controller::PressPlan(const VectorXd& x0, double force,
     x_ref[k].segment(n_q_, 3) =
         Eigen::Vector3d(0, 0, (x_ref[k](2) - x_ref[k - 1](2)) / dt_);
   }
-  for (int k = 0; k < N_; k++) u_ref[k](2) = -force;
+  const bool taper =
+      elastoplastic_sc3_options_.candidate_press_taper_force.value_or(false);
+  for (int k = 0; k < N_; k++) {
+    // T-045: no push beyond what the reference still has to descend.
+    const double fraction = (x_ref[k](2) - x_ref[k + 1](2)) * N_ / depth;
+    u_ref[k](2) = -force * (taper ? std::clamp(fraction, 0.0, 1.0) : 1.0);
+  }
   return {x_ref, u_ref};
 }
 

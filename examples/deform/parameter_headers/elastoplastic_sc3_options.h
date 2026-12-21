@@ -77,6 +77,10 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // the scripted press grid; default 0.0175).  E-056: without it, presses dug
   // the EE to the platform.  No press where no target lies under the EE.
   std::optional<double> candidate_press_floor_offset;
+  // T-045: if true, a press plan's feedforward force drops to zero as its
+  // reference reaches the press floor.  E-114: with the full force held,
+  // presses on thin dough went 15 mm below the floor, down to the table.
+  std::optional<bool> candidate_press_taper_force;
   // T-032: if true, a press plan that wins at the current location in C3
   // mode is committed: it is replanned from the current state every step,
   // whatever C3 says, until the EE is within 2 mm of the floor or 12 plans
@@ -184,6 +188,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(candidate_press_forces));
     a->Visit(DRAKE_NVP(candidate_press_depths));
     a->Visit(DRAKE_NVP(candidate_press_floor_offset));
+    a->Visit(DRAKE_NVP(candidate_press_taper_force));
     a->Visit(DRAKE_NVP(candidate_press_commit));
     a->Visit(DRAKE_NVP(candidate_push_forces));
     a->Visit(DRAKE_NVP(candidate_push_distances));

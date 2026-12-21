@@ -143,6 +143,14 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
               << " candidate press plans per sample" << std::endl;
   }
 
+  plan_holds_margin_ =
+      elastoplastic_sc3_options_.reposition_when_plan_holds.value_or(-1);
+  if (plan_holds_margin_ >= 0) {
+    std::cout << "T-035: reposition when the current plan predicts less than "
+              << 100 * plan_holds_margin_ << "% improvement over holding"
+              << std::endl;
+  }
+
   // Edit some of the work of the parent constructor.
   dt_ = elastoplastic_sc3_options_.planning_dt_pose;  // Always in pose mode.
   // Use GetC3Options() (i.e. c3_options_pose) rather than the inherited
@@ -394,6 +402,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
   vector<int> press_choice(num_total_samples, -1);
   const bool rank_by_improvement =
       elastoplastic_sc3_options_.rank_by_predicted_improvement.value_or(false);
+  const bool need_hold_costs = rank_by_improvement || plan_holds_margin_ >= 0;
   vector<double> hold_costs(num_total_samples, 0.0);
   // T-032 commit: the latched press, replanned at the current location.
   const int latch = (press_commit_ && is_doing_c3_) ? press_latch_ : -1;
@@ -500,7 +509,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
 
     double c3_cost = cost_trajectory_pair.first;
     all_sample_dynamically_feasible_plans_.at(i) = cost_trajectory_pair.second;
-    if (rank_by_improvement) {
+    if (need_hold_costs) {
       // Holding still at the sample: the EE reference stays at x0.
       vector<VectorXd> x_hold(N_ + 1, test_state);
       for (int k = 1; k <= N_; k++) x_hold[k].segment(n_q_, 3).setZero();
@@ -610,6 +619,8 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
     }
     all_sample_costs_[i] = std::numeric_limits<double>::infinity();
   }
+  const double current_plan_cost =
+      all_sample_costs_[SampleIndex::kCurrentLocation];
   if (rank_by_improvement) {
     const double ref = hold_costs[SampleIndex::kCurrentLocation];
     for (int i = 0; i < num_total_samples; i++) {
@@ -697,6 +708,19 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
     KeepTrackOfC3ModeProgress(x_lcs_curr, x_lcs_final_des, met_minimum_progress,
                               print_current_node_cost);
     if (press_finished_now) met_minimum_progress = false;  // T-032 commit
+    // T-035: the plan at the current location predicts holding.
+    if (plan_holds_margin_ >= 0) {
+      const double hold = hold_costs[SampleIndex::kCurrentLocation];
+      const bool holds =
+          current_plan_cost > hold - plan_holds_margin_ * std::abs(hold);
+      plan_holds_streak_ = (holds && !press_latched_now) ? plan_holds_streak_ + 1 : 0;
+      if (plan_holds_streak_ >= kPlanHoldsStreak) {
+        std::cout << "T-035: plan predicts holding (" << current_plan_cost
+                  << " vs hold " << hold << "); repositioning" << std::endl;
+        met_minimum_progress = false;
+        plan_holds_streak_ = 0;
+      }
+    }
 
     // Switch to repositioning if fixed goals have all been met.
     if (achieved_fixed_goal_) {
@@ -1450,6 +1474,7 @@ void ElastoPlasticSC3Controller::ResetProgressMetrics() const {
   lowest_node_current_cost_ = -1.0;
   lowest_node_error_ = -1.0;
   best_progress_steps_ago_ = 0;
+  plan_holds_streak_ = 0;  // T-035
   // Clear the stored history of object configuration costs.
   while (!node_cost_history_.empty()) {
     node_cost_history_.pop();

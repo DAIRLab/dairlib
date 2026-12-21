@@ -91,6 +91,12 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // shape cost depends on where p lies (E-060: side samples whose p lies on a
   // target face looked best while doing nothing); the difference does not.
   std::optional<bool> rank_by_predicted_improvement;
+  // T-035: if set (a fraction, e.g. 0.01), C3 mode counts as unproductive
+  // as soon as the current location's plan (C3 or press) has predicted an
+  // improvement over holding still of less than this fraction of the hold
+  // cost for 2 plans in a row (not during a committed press).  The progress
+  // window (8.8 s) otherwise waits out plans that predict holding (E-064).
+  std::optional<double> reposition_when_plan_holds;
 
   int num_internal_contacts;  // resolved from g_internal_slack.size()
   ElastoPlasticLCSFactoryOptions ep_lcs_factory_options;
@@ -119,6 +125,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(candidate_press_floor_offset));
     a->Visit(DRAKE_NVP(candidate_press_commit));
     a->Visit(DRAKE_NVP(rank_by_predicted_improvement));
+    a->Visit(DRAKE_NVP(reposition_when_plan_holds));
 
     num_internal_contacts = g_internal_slack.size();
 

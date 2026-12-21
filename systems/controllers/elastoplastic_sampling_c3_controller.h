@@ -177,6 +177,11 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   mutable int press_latch_{-1};
   mutable int press_latch_age_{0};
   static constexpr int kMaxPressLatchPlans{12};
+  // T-035: reposition once the current-location plan has predicted no
+  // improvement over holding for kPlanHoldsStreak plans (negative: off).
+  double plan_holds_margin_{-1};
+  mutable int plan_holds_streak_{0};
+  static constexpr int kPlanHoldsStreak{2};
   static constexpr double kPressFloorTolerance{0.002};
   // Highest point of the target surface on the vertical line through (x, y).
   std::optional<double> TargetTopZ(double x, double y) const;

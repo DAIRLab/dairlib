@@ -40,6 +40,32 @@ R_EE = 0.0195
 EE_START = np.array([0.40, 0.22, 0.26])  # approx. EE at t = 0 (logs)
 
 
+def load_mesh(path):
+    V, F = [], []
+    for line in open(path):
+        if line.startswith("v "):
+            V.append([float(x) for x in line.split()[1:4]])
+        elif line.startswith("f "):
+            F.append([int(w.split("/")[0]) - 1 for w in line.split()[1:4]])
+    return np.array(V), np.array(F)
+
+
+def top_height(V, F, xy):
+    """Highest point of the mesh surface above xy (nan outside its
+    footprint), by barycentric tests on the triangles' xy projections."""
+    best = np.nan
+    for f in F:
+        a, b, c = V[f]
+        m = np.array([b[:2] - a[:2], c[:2] - a[:2]]).T
+        if abs(np.linalg.det(m)) < 1e-12:
+            continue
+        u, v = np.linalg.solve(m, xy - a[:2])
+        if u >= -1e-9 and v >= -1e-9 and u + v <= 1 + 1e-9:
+            z = a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2])
+            best = z if np.isnan(best) else max(best, z)
+    return best
+
+
 def block(name, t, pts):
     b = lcmt_trajectory_block()
     b.trajectory_name = name
@@ -65,16 +91,23 @@ def main():
                    help='press sequence "x,y;x,y;..." [m] (default: one at --xy)')
     p.add_argument("--bottom-z", type=float, default=None,
                    help="[m] lowest height of the EE sphere's bottom (overrides --depth)")
+    p.add_argument("--greedy-mesh", default=None,
+                   help="closed-loop greedy baseline: after each press, press "
+                        "next where the dough is highest above this target mesh")
+    p.add_argument("--springback", type=float, default=0.002)
+    p.add_argument("--stop-excess", type=float, default=0.002)
+    p.add_argument("--max-presses", type=int, default=20)
     a, _ = p.parse_known_args()
     lc = lcm.LCM(a.lcm_url) if a.lcm_url else lcm.LCM()
     st = {"top": None, "xy": None}
 
     def on_points(ch, data):
-        if st["top"] is not None:
-            return
         m = lcmt_material_points.decode(data)
         P = np.array(m.points)
         P = P if P.shape[0] == 3 else P.T
+        st["P"] = P
+        if st["top"] is not None:
+            return
         if m.utime < 1e6:  # wait until the dough has settled
             return
         st["top"] = P[2].max()
@@ -85,6 +118,9 @@ def main():
     def waypoints():
         """(time, EE center) knots of the whole motion, built once the dough
         top is known; linear interpolation in between."""
+        if a.greedy_mesh:
+            return [(0.0, EE_START.copy()),
+                    (a.t_move, np.r_[st["xy"], st["top"] + R_EE + a.clear])]
         if a.points:
             xys = [np.array([float(v) for v in q.split(",")])
                    for q in a.points.split(";")]
@@ -105,6 +141,50 @@ def main():
             k.append((t, above)); t += a.t_move
         return k
 
+    mesh = load_mesh(a.greedy_mesh) if a.greedy_mesh else None
+
+    def plan_greedy_press(t):
+        """Appends one press at the candidate xy (1 cm grid over the target
+        footprint) where the dough (highest particle within 1 cm) stands
+        highest above the target surface."""
+        V, F = mesh
+        P = st["P"]
+        best = None
+        for x in np.arange(V[:, 0].min() + 0.01, V[:, 0].max() - 0.0099, 0.01):
+            for y in np.arange(V[:, 1].min() + 0.01, V[:, 1].max() - 0.0099, 0.01):
+                zt = top_height(V, F, np.array([x, y]))
+                near = np.hypot(P[0] - x, P[1] - y) < 0.01
+                if np.isnan(zt) or not near.any():
+                    continue
+                excess = P[2, near].max() - zt
+                if best is None or excess > best[0]:
+                    best = (excess, x, y, zt)
+        st["presses"] = st.get("presses", 0) + 1
+        if (best is None or best[0] < a.stop_excess
+                or st["presses"] > a.max_presses):
+            st["done"] = True
+            print(f"press_test: greedy done at t {t:.2f} (max excess "
+                  f"{best[0] * 1e3 if best else float('nan'):.1f} mm)", flush=True)
+            return
+        excess, x, y, zt = best
+        z_above = P[2].max() + R_EE + a.clear
+        z_bottom = zt - a.springback + R_EE
+        travel = (z_above - z_bottom) / a.speed
+        q_now = st["k"][-1][1]
+        above = np.array([x, y, z_above])
+        k = st["k"]
+        t0 = t
+        lift = np.r_[q_now[:2], max(q_now[2], z_above)]
+        k.append((t0 + 0.5, lift))
+        k.append((t0 + 0.5 + a.t_move, above))
+        k.append((t0 + 1.5 + a.t_move, above))
+        k.append((t0 + 1.5 + a.t_move + travel, np.r_[x, y, z_bottom]))
+        k.append((t0 + 2.5 + a.t_move + travel, np.r_[x, y, z_bottom]))
+        k.append((t0 + 2.5 + a.t_move + 2 * travel, above))
+        print(f"press_test: greedy press {st['presses']} at t {t:.2f}: xy "
+              f"({x:.3f}, {y:.3f}), excess {excess * 1e3:.1f} mm, bottom "
+              f"{(z_bottom - R_EE) * 100:.2f} cm", flush=True)
+
     def path(t):
         if st["top"] is None:
             return EE_START.copy()
@@ -113,6 +193,9 @@ def main():
             print("press_test: knots", [(round(tk, 2), np.round(q, 4).tolist())
                                         for tk, q in st["k"]], flush=True)
         k = st["k"]
+        if a.greedy_mesh and t >= k[-1][0] and not st.get("done"):
+            plan_greedy_press(t)
+            k = st["k"]
         for (t0, q0), (t1, q1) in zip(k[:-1], k[1:]):
             if t < t1:
                 return q0 + max(t - t0, 0) / (t1 - t0) * (q1 - q0)

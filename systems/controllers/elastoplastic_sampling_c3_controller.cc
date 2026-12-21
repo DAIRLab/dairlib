@@ -428,6 +428,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
         &candidate_states, &internal_contact_pairs_per_sample,
         &yield_forces_per_sample, &ninth_vertex_masses, &ninth_vertex_targets);
   }
+  const auto lcs_start = std::chrono::high_resolution_clock::now();
   auto lcs_pair = ElastoPlasticSC3Controller::CreateLCSObjectsForSamples(
       candidate_states, x_lcs_curr, internal_contact_pairs_per_sample,
       yield_forces_per_sample, ninth_vertex_masses,
@@ -730,6 +731,20 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
   }
   auto c3_end = std::chrono::high_resolution_clock::now();
   std::chrono::duration<double, std::milli> duration_ms = c3_end - c3_start;
+  {  // Where a plan's time goes, averaged over 20 plans.
+    static double lcs_ms = 0, loop_ms = 0;
+    static int count = 0;
+    lcs_ms += std::chrono::duration<double, std::milli>(c3_start - lcs_start)
+                  .count();
+    loop_ms += duration_ms.count();
+    if (++count == 20) {
+      std::cout << "timing: " << num_total_samples << " samples, LCS build "
+                << lcs_ms / count << " ms, plans and costs " << loop_ms / count
+                << " ms (" << num_threads_to_use_ << " threads)" << std::endl;
+      lcs_ms = loop_ms = 0;
+      count = 0;
+    }
+  }
   // End of parallelization
 
   // Update the sample buffer.  Do this before switching modes since 1) if in

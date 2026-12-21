@@ -30,7 +30,7 @@ u_eta_internal_sigma: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 
 admm_iter: 60   # honest plans (T-029)
 rho_scale: 1.15
 num_threads: 5
-num_outer_threads: 5
+num_outer_threads: 12   # T-047: 13 samples; results do not depend on it
 delta_option: 1
 projection_type: 'C3+'     # 'MIQP' or 'QP' or 'C3+'
 contact_model: 'anitescu'   # 'stewart_and_trinkle' or 'anitescu'.

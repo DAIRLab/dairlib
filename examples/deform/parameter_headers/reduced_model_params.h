@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <drake/common/yaml/yaml_io.h>
 
 #include "common/file_utils.h"
@@ -42,6 +44,12 @@ struct ReducedModelParams {
   double ninth_vertex_min_mass{0};    // [kg]
   // T-022: LCS node collision sphere radius [m]; <= 0 keeps the URDF's 1 cm.
   double lcs_node_collision_radius{-1};
+  // T-028: soft support points.  Each node is the weighted mean of the
+  // particles whose projection on its (unit) support direction is within this
+  // distance [m] of the maximum, with weights falling linearly from 1 at the
+  // maximum to 0.  The argmax (unset or <= 0) flips between distant particles
+  // when an edge or face of the dough is perpendicular to the direction.
+  std::optional<double> support_softness;
 
   // Build as matrix type when serializing.
   Eigen::Matrix3Xd support_directions;
@@ -63,6 +71,7 @@ struct ReducedModelParams {
     ENUM_DESERIALIZE(a, reduction_type);
     ENUM_DESERIALIZE(a, spring_constant_method);
     a->Visit(DRAKE_NVP(support_directions_vec));
+    a->Visit(DRAKE_NVP(support_softness));
     a->Visit(DRAKE_NVP(tetrahedra_vec));
     a->Visit(DRAKE_NVP(sim_youngs_modulus));
     a->Visit(DRAKE_NVP(sim_yield_stress));

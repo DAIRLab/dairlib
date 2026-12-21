@@ -27,6 +27,7 @@ MpmPointsToTetrahedra::MpmPointsToTetrahedra(
     : reduction_type_(reduction_params.reduction_type),
       n_support_directions_(reduction_params.support_directions.cols()),
       support_directions_(reduction_params.support_directions),
+      support_softness_(reduction_params.support_softness.value_or(0.0)),
       n_fixed_tetrahedra_(reduction_params.tetrahedra.cols()),
       fixed_tetrahedra_(reduction_params.tetrahedra) {
   if (reduction_type_ != ReducedModelTypes::kSupportDirections) {
@@ -106,10 +107,25 @@ MpmPointsToTetrahedra::ComputeTetrahedraFromSupportFunction(
   Matrix4Xi tetrahedra = fixed_tetrahedra_;
   for (int dir_i = 0; dir_i < n_support_directions_; dir_i++) {
     VectorXd projections =
-        support_directions_.col(dir_i).transpose() * mpm_points;
+        support_directions_.col(dir_i).normalized().transpose() * mpm_points;
     Eigen::Index max_index;
-    projections.maxCoeff(&max_index);
-    reduced_points.col(dir_i) = mpm_points.col(max_index);
+    const double max_projection = projections.maxCoeff(&max_index);
+    if (support_softness_ <= 0) {
+      reduced_points.col(dir_i) = mpm_points.col(max_index);
+      continue;
+    }
+    // Soft support point (T-028): continuous through ties.
+    Eigen::Vector3d weighted_sum = Eigen::Vector3d::Zero();
+    double weight_sum = 0;
+    for (int j = 0; j < mpm_points.cols(); j++) {
+      const double w =
+          1.0 - (max_projection - projections(j)) / support_softness_;
+      if (w > 0) {
+        weighted_sum += w * mpm_points.col(j);
+        weight_sum += w;
+      }
+    }
+    reduced_points.col(dir_i) = weighted_sum / weight_sum;
   }
   return std::make_pair(reduced_points, tetrahedra);
 }

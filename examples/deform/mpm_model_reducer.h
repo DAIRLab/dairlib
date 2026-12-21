@@ -41,6 +41,7 @@ class MpmPointsToTetrahedra : public drake::systems::LeafSystem<double> {
   const ReducedModelTypes reduction_type_;
   const int n_support_directions_;
   const Eigen::Matrix3Xd support_directions_;
+  const double support_softness_;  // [m]; <= 0: plain argmax
   const int n_fixed_tetrahedra_;
   const Eigen::Matrix4Xi fixed_tetrahedra_;
 

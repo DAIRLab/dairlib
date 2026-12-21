@@ -218,7 +218,9 @@ int DoMain(int argc, char* argv[]) {
       AddMultibodyPlantSceneGraph(&plant_lcs_builder, 0.0);
   vector<ModelInstanceIndex> object_indices_lcs =
       AddLCSModelsForDeformableToPlant(
-          &plant_lcs, &scene_graph, n_internal_contact_geometries, true);
+          &plant_lcs, &scene_graph, n_internal_contact_geometries, true,
+          deform_controller_params.reduced_model_params
+              .lcs_node_collision_radius);
   plant_lcs.Finalize();
 
   // Get the autodiff plant and contexts.

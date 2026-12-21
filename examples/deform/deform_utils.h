@@ -125,16 +125,20 @@ std::vector<drake::multibody::ModelInstanceIndex>
 AddLCSModelsForDeformableToPlant(
     drake::multibody::MultibodyPlant<double>* plant,
     drake::geometry::SceneGraph<double>* scene_graph, const int& n_nodes,
-    const bool& include_box);
+    const bool& include_box, double node_collision_radius = -1);
 
 /// Add the deformable LCS model to the plant for the deformable graph network
 /// demo.  This adds the deformable nodes, each left at the point-model URDF's
 /// default (placeholder) mass.  Node masses are state-dependent and are
 /// expected to be overwritten at runtime (e.g. by
 /// ElastoPlasticSC3Controller::SetNodeMasses) once the plant is finalized.
+/// A positive node_collision_radius replaces the URDF's 1 cm node sphere
+/// (T-022: node centers sit on the dough boundary, so a 1 cm sphere starts
+/// inside the ground and touches the EE 1 cm early).
 std::vector<drake::multibody::ModelInstanceIndex> AddDeformableLCSModelToPlant(
     drake::multibody::MultibodyPlant<double>* plant,
-    drake::geometry::SceneGraph<double>* scene_graph, const int& n_nodes);
+    drake::geometry::SceneGraph<double>* scene_graph, const int& n_nodes,
+    double node_collision_radius = -1);
 
 /// Returns the robot and object ModelInstanceIndexs added to the plant.
 std::vector<drake::multibody::ModelInstanceIndex> AddLCSModelsToPlant(

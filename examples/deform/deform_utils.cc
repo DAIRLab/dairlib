@@ -1,5 +1,8 @@
 #include "deform_utils.h"
 
+#include <fstream>
+#include <sstream>
+
 #include "common/find_resource.h"
 
 #include "drake/multibody/parsing/parser.h"
@@ -206,7 +209,8 @@ void SetDefaultSpringDamperPositions(
 
 vector<ModelInstanceIndex> AddLCSModelsForDeformableToPlant(
     MultibodyPlant<double>* plant, SceneGraph<double>* scene_graph,
-    const int& n_nodes, const bool& include_box) {
+    const int& n_nodes, const bool& include_box,
+    double node_collision_radius) {
   Parser parser_lcs(plant);
   parser_lcs.SetAutoRenaming(true);
   ModelInstanceIndex ee_model_index =
@@ -222,7 +226,8 @@ vector<ModelInstanceIndex> AddLCSModelsForDeformableToPlant(
                     X_W_G);
 
   vector<ModelInstanceIndex> node_model_indices =
-      AddDeformableLCSModelToPlant(plant, scene_graph, n_nodes);
+      AddDeformableLCSModelToPlant(plant, scene_graph, n_nodes,
+                                   node_collision_radius);
 
   if (include_box) {
     parser_lcs.AddModels(FindResourceOrThrow(kBoxModel));
@@ -235,9 +240,23 @@ vector<ModelInstanceIndex> AddLCSModelsForDeformableToPlant(
 
 vector<ModelInstanceIndex> AddDeformableLCSModelToPlant(
     MultibodyPlant<double>* plant, SceneGraph<double>* scene_graph,
-    const int& n_nodes) {
+    const int& n_nodes, double node_collision_radius) {
   Parser parser_lcs(plant);
   parser_lcs.SetAutoRenaming(true);
+  std::string node_urdf;
+  if (node_collision_radius > 0) {
+    std::ifstream in(FindResourceOrThrow(kPointModel));
+    std::stringstream buf;
+    buf << in.rdbuf();
+    node_urdf = buf.str();
+    const std::string tag = "<sphere radius=\"0.01\"/>";
+    const std::string rep =
+        "<sphere radius=\"" + std::to_string(node_collision_radius) + "\"/>";
+    for (size_t pos = node_urdf.find(tag); pos != std::string::npos;
+         pos = node_urdf.find(tag, pos + rep.size())) {
+      node_urdf.replace(pos, tag.size(), rep);
+    }
+  }
 
   // Each node keeps the point-model URDF's own (placeholder) mass; node
   // masses are state-dependent and get overwritten at runtime once the plant
@@ -245,7 +264,9 @@ vector<ModelInstanceIndex> AddDeformableLCSModelToPlant(
   vector<ModelInstanceIndex> node_model_indices;
   for (int i = 0; i < n_nodes; ++i) {
     node_model_indices.push_back(
-        parser_lcs.AddModels(FindResourceOrThrow(kPointModel))[0]);
+        node_urdf.empty()
+            ? parser_lcs.AddModels(FindResourceOrThrow(kPointModel))[0]
+            : parser_lcs.AddModelsFromString(node_urdf, "urdf")[0]);
     plant->WeldFrames(plant->world_frame(),
                       plant->GetFrameByName("base_link", node_model_indices[i]),
                       RigidTransformd());

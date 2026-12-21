@@ -1,5 +1,8 @@
 #include "systems/controllers/elastoplastic_sampling_c3_controller.h"
 
+#include <cstdlib>
+#include <fstream>
+
 #include "c3/core/c3_miqp.h"
 #include "c3/core/c3_plus.h"
 #include "c3/core/c3_qp.h"
@@ -996,6 +999,38 @@ ElastoPlasticSC3Controller::CreateLCSObjectsForSamples(
     // Back to p's mass for the current EE location (sample 0).
     SetNodeMass(n_nodes_ - 1,
                 ninth_vertex_masses.at(SampleIndex::kCurrentLocation));
+  }
+
+  // T-022 diagnostics: with DEFORM_LCS_DUMP_DIR set, write the current
+  // location's LCS (first knot) and state to <dir>/lcs_<k>.txt, one file per
+  // plan, as "name rows cols" headers followed by row-major values.
+  if (const char* dump_dir = std::getenv("DEFORM_LCS_DUMP_DIR")) {
+    static int dump_count = 0;
+    const LCS& L = lcs_candidates.at(SampleIndex::kCurrentLocation);
+    std::ofstream f(std::string(dump_dir) + "/lcs_" +
+                    std::to_string(dump_count++) + ".txt");
+    f.precision(17);
+    auto put = [&f](const std::string& name, const MatrixXd& M) {
+      f << name << " " << M.rows() << " " << M.cols() << "\n";
+      for (int r = 0; r < M.rows(); r++) {
+        for (int c = 0; c < M.cols(); c++) f << M(r, c) << " ";
+        f << "\n";
+      }
+    };
+    put("x0", candidate_states.at(SampleIndex::kCurrentLocation));
+    put("n_internal",
+        MatrixXd::Constant(
+            1, 1,
+            internal_contact_pairs.at(SampleIndex::kCurrentLocation).size()));
+    put("dt", MatrixXd::Constant(1, 1, L.dt()));
+    put("A", L.A()[0]);
+    put("B", L.B()[0]);
+    put("D", L.D()[0]);
+    put("d", L.d()[0]);
+    put("E", L.E()[0]);
+    put("F", L.F()[0]);
+    put("H", L.H()[0]);
+    put("c", L.c()[0]);
   }
 
   if (verbose_) {

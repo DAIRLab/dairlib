@@ -40,6 +40,8 @@ struct ReducedModelParams {
   bool use_ninth_vertex{false};
   double ninth_vertex_min_volume{0};  // [m^3]
   double ninth_vertex_min_mass{0};    // [kg]
+  // T-022: LCS node collision sphere radius [m]; <= 0 keeps the URDF's 1 cm.
+  double lcs_node_collision_radius{-1};
 
   // Build as matrix type when serializing.
   Eigen::Matrix3Xd support_directions;
@@ -71,6 +73,7 @@ struct ReducedModelParams {
     a->Visit(DRAKE_NVP(use_ninth_vertex));
     a->Visit(DRAKE_NVP(ninth_vertex_min_volume));
     a->Visit(DRAKE_NVP(ninth_vertex_min_mass));
+    a->Visit(DRAKE_NVP(lcs_node_collision_radius));
 
     // Convert vectors to matrices.
     support_directions.resize(3, support_directions_vec.size());

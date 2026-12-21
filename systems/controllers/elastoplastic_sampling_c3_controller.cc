@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <optional>
@@ -14,6 +15,7 @@
 #include "c3/core/c3_plus.h"
 #include "c3/core/c3_qp.h"
 #include "c3/core/traj_eval.h"
+#include "common/math_utils.h"
 #include "dairlib/lcmt_radio_out.hpp"
 #include "examples/deform/mpm_model_reducer.h"
 #include "examples/sampling_c3/generate_samples.h"
@@ -39,6 +41,7 @@ using drake::systems::Context;
 using drake::systems::DiscreteValues;
 using Eigen::MatrixXd;
 using Eigen::RowVectorXd;
+using Eigen::Vector2d;
 using Eigen::Vector3d;
 using Eigen::VectorXd;
 using std::vector;
@@ -152,6 +155,8 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
     press_floor_offset_ =
         elastoplastic_sc3_options_.candidate_press_floor_offset.value_or(
             0.0175);
+    press_tool_floor_ =
+        elastoplastic_sc3_options_.candidate_press_tool_floor.value_or(false);
     press_commit_ =
         elastoplastic_sc3_options_.candidate_press_commit.value_or(false);
     const int n_push = press_candidates_.size() -
@@ -361,6 +366,14 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
         contact_pairs_, faces_, face_bins_, faces_per_object_,
         face_bins_per_object_, total_area_per_object_, node_on_target,
         unsuccessful_sample_buffer_, hex_contact_geometries_);
+    if (elastoplastic_sc3_options_.surface_sample_fraction.value_or(0) > 0) {
+      const auto& material_points =
+          this->EvalInputValue<dairlib::lcmt_material_points>(
+              context, material_points_input_port_);
+      DRAKE_DEMAND(material_points->num_points > 0);
+      ReplaceWithSurfaceSamples(MaterialPointsToMatrix(*material_points),
+                                &candidate_states);
+    }
   }
 
   // Add the previous best repositioning target to the candidate states at the
@@ -394,8 +407,9 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
         this->EvalInputValue<dairlib::lcmt_material_points>(
             context, material_points_input_port_);
     DRAKE_DEMAND(material_points->num_points > 0);
+    particles_curr_ = MaterialPointsToMatrix(*material_points);
     AttachNinthVertexToSamples(
-        MaterialPointsToMatrix(*material_points), x_lcs_curr,
+        particles_curr_, x_lcs_curr,
         &candidate_states, &internal_contact_pairs_per_sample,
         &yield_forces_per_sample, &ninth_vertex_masses, &ninth_vertex_targets);
   }
@@ -608,7 +622,8 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
                   << " ee_meas " << ee_position_curr_.transpose()
                   << " x0 " << test_state.head(3).transpose() << " top "
                   << (top ? *top : -1.0) << " floor "
-                  << (top ? *top + press_floor_offset_ : -1.0) << " press "
+                  << PressFloorZ(test_state(0), test_state(1)).value_or(-1.0)
+                  << " press "
                   << (best_press >= 0 ? best_press_cost : -1.0) << " c3 "
                   << c3_cost << " hold " << hold_costs[i] << std::endl;
       }
@@ -1052,9 +1067,9 @@ std::pair<double, vector<VectorXd>> ElastoPlasticSC3Controller::CalcCost(
 std::pair<vector<VectorXd>, vector<VectorXd>>
 ElastoPlasticSC3Controller::PressPlan(const VectorXd& x0, double force,
                                       double depth) const {
-  const std::optional<double> top = TargetTopZ(x0(0), x0(1));
-  if (!top.has_value()) return {};
-  const double floor = *top + press_floor_offset_;
+  const std::optional<double> press_floor = PressFloorZ(x0(0), x0(1));
+  if (!press_floor.has_value()) return {};
+  const double floor = *press_floor;
   if (x0(2) <= floor) return {};
   vector<VectorXd> x_ref(N_ + 1, x0);
   vector<VectorXd> u_ref(N_, VectorXd::Zero(n_u_));
@@ -1139,6 +1154,97 @@ std::optional<double> ElastoPlasticSC3Controller::TargetTopZ(double x,
     if (!top.has_value() || z > *top) top = z;
   }
   return top;
+}
+
+std::optional<double> ElastoPlasticSC3Controller::PressFloorZ(double x,
+                                                              double y) const {
+  const std::optional<double> top = TargetTopZ(x, y);
+  if (!top.has_value()) return top;
+  if (!press_tool_floor_) return *top + press_floor_offset_;
+  // Rest the sphere on the target: over points d within its radius, the
+  // center must be at least sqrt(r^2 - |d|^2) above the target surface.
+  double z = *top + kEERadius;
+  for (int ring = 1; ring <= 4; ring++) {
+    const double d = 0.24 * ring * kEERadius;
+    const double lift = std::sqrt(kEERadius * kEERadius - d * d);
+    for (int k = 0; k < 12; k++) {
+      const double a = 2 * M_PI * k / 12;
+      const std::optional<double> t =
+          TargetTopZ(x + d * std::cos(a), y + d * std::sin(a));
+      if (t.has_value()) z = std::max(z, *t + lift);
+    }
+  }
+  return z - (kEERadius - press_floor_offset_);
+}
+
+void ElastoPlasticSC3Controller::ReplaceWithSurfaceSamples(
+    const Eigen::Matrix3Xd& particles, vector<VectorXd>* states) const {
+  DRAKE_THROW_UNLESS(shape_target_.has_value());
+  const double fraction = *elastoplastic_sc3_options_.surface_sample_fraction;
+  const double power =
+      elastoplastic_sc3_options_.surface_sample_excess_power.value_or(0);
+  constexpr double kCell = 0.01;
+  const Vector2d lo = particles.topRows(2).rowwise().minCoeff();
+  const Vector2d hi = particles.topRows(2).rowwise().maxCoeff();
+  // Height of the EE center when the sphere touches the particles at (x, y).
+  auto contact_height = [&](const Vector2d& xy) -> std::optional<double> {
+    std::optional<double> z;
+    for (int j = 0; j < particles.cols(); j++) {
+      const double d2 = (particles.col(j).head(2) - xy).squaredNorm();
+      if (d2 >= kEERadius * kEERadius) continue;
+      const double zj = particles(2, j) + std::sqrt(kEERadius * kEERadius - d2);
+      if (!z.has_value() || zj > *z) z = zj;
+    }
+    return z;
+  };
+  vector<Vector2d> cells;
+  vector<double> weights;
+  const int nx = std::max(1, static_cast<int>(std::ceil((hi - lo)(0) / kCell)));
+  const int ny = std::max(1, static_cast<int>(std::ceil((hi - lo)(1) / kCell)));
+  for (int i = 0; i < nx; i++) {
+    for (int j = 0; j < ny; j++) {
+      const Vector2d c = lo + kCell * Vector2d(i + 0.5, j + 0.5);
+      const std::optional<double> z = contact_height(c);
+      if (!z.has_value()) continue;
+      double w = 1;
+      if (power > 0) {
+        const std::optional<double> floor = PressFloorZ(c(0), c(1));
+        w = floor.has_value() ? std::pow(std::max(*z - *floor, 0.0), power) : 0;
+      }
+      cells.push_back(c);
+      weights.push_back(w);
+    }
+  }
+  if (cells.empty()) return;
+  double total = 0;
+  for (double w : weights) total += w;
+  if (!(total > 0)) weights.assign(weights.size(), 1.0);
+  // Inverse-CDF draw with the shared generator, so that --seed applies.
+  vector<double> cdf(weights.size());
+  std::partial_sum(weights.begin(), weights.end(), cdf.begin());
+  auto draw_cell = [&]() {
+    const double r = RandomUniform(0, cdf.back());
+    const auto it = std::upper_bound(cdf.begin(), cdf.end(), r);
+    return cells[std::min<size_t>(it - cdf.begin(), cells.size() - 1)];
+  };
+  for (VectorXd& state : *states) {
+    if (RandomUniform(0, 1) >= fraction) continue;
+    for (int attempt = 0; attempt < sampling_params_.max_attempts; attempt++) {
+      const Vector2d xy =
+          draw_cell() + kCell * Vector2d(RandomUniform(-0.5, 0.5),
+                                         RandomUniform(-0.5, 0.5));
+      const std::optional<double> z = contact_height(xy);
+      if (!z.has_value()) continue;
+      VectorXd candidate = state;
+      candidate.head(3) << xy, *z + sampling_params_.sample_projection_clearance;
+      if (SampleIsAcceptable(candidate, sampling_params_,
+                             elastoplastic_sc3_options_,
+                             unsuccessful_sample_buffer_)) {
+        state = candidate;
+        break;
+      }
+    }
+  }
 }
 
 std::pair<double, vector<VectorXd>>
@@ -1480,13 +1586,33 @@ void ElastoPlasticSC3Controller::PruneOutdatedSamplesFromBuffer(
                                  pos_error_sample_retention);
   }
 
+  // T-042: also outdated once the dough closest to the sample's EE is no longer
+  // where it was (a press there dents the dough without moving the nodes).
+  const double local_tol =
+      elastoplastic_sc3_options_.sample_buffer_local_retention.value_or(0);
+  if (local_tol > 0 && use_ninth_vertex_ && particles_curr_.cols() > 0) {
+    Eigen::Array<bool, Eigen::Dynamic, 1> same(n_buffer_length);
+    for (int i = 0; i < n_buffer_length; i++) {
+      same[i] = true;
+      if (i >= *num_in_buffer) continue;
+      const Vector3d ee = sample_buffer->row(i).head(3).transpose();
+      const Vector3d p =
+          sample_buffer->row(i).segment(3 + 3 * n_hex_nodes_, 3).transpose();
+      Eigen::Index nearest;
+      (particles_curr_.colwise() - ee).colwise().squaredNorm().minCoeff(
+          &nearest);
+      same[i] = (particles_curr_.col(nearest) - p).norm() < local_tol;
+    }
+    mask_satisfies_pos.push_back(same);
+  }
+
   // Keep buffer if none of nodes moved.
   int retained_count = 0;
   MatrixXd retained_samples = MatrixXd::Zero(n_buffer_length, n_q_);
   VectorXd retained_costs = -1 * VectorXd::Ones(n_buffer_length);
   for (int i = 0; i < *num_in_buffer; i++) {
     bool keep = true;
-    for (int j = 0; j < n_hex_nodes_; j++) {
+    for (size_t j = 0; j < mask_satisfies_pos.size(); j++) {
       if (!mask_satisfies_pos.at(j)[i]) {
         keep = false;
         break;

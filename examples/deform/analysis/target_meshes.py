@@ -13,6 +13,11 @@ Shapes (all on the table, centered at --center-xy):
             --depth below it: exactly the 9th node's tent, so reachable
   dimple    block with a spherical-cap dimple of the EE sphere (radius
             --radius) pressed --depth into the top face at --dent-xy
+  carve     block carved by the EE sphere, its lowest point `--depth` below
+            the top, swept along --path "x,y;x,y;..." (offsets from the
+            center [m]; "|" starts a new stroke), so the sphere can reach the
+            whole surface: a groove, bowl, cross or letter (T-043).  Strokes
+            may run past the block's edge (open grooves)
 
 Usage:
   python3 examples/deform/analysis/target_meshes.py dimple --out \
@@ -90,7 +95,53 @@ def block_with_top(lo, hi, top_z, xs, ys, split_toward):
     return verts, faces
 
 
-def make(shape, size, volume, depth, dent_xy, center_xy, z0, radius, n):
+def heightfield_block(lo, hi, top_z, m):
+    """Closed block on an m x m grid with top heights top_z(x, y) anywhere,
+    boundary included (vertical side strips, flat bottom)."""
+    xs, ys = np.linspace(lo[0], hi[0], m + 1), np.linspace(lo[1], hi[1], m + 1)
+    T = [(x, y, top_z(x, y)) for x in xs for y in ys]
+    ring = ([(i, 0) for i in range(m)] + [(m, j) for j in range(m)] +
+            [(i, m) for i in range(m, 0, -1)] + [(0, j) for j in range(m, 0, -1)])
+    B = [(xs[i], ys[j], lo[2]) for i, j in ring]
+    c = [((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2])]
+    verts = np.array(T + B + c, float)
+    t = lambda i, j: i * (m + 1) + j
+    nb, b0 = len(ring), len(T)
+    center = b0 + nb
+    faces = []
+    for i in range(m):
+        for j in range(m):
+            a, b, d, e = t(i, j), t(i + 1, j), t(i + 1, j + 1), t(i, j + 1)
+            if abs(verts[a, 2] - verts[d, 2]) <= abs(verts[b, 2] - verts[e, 2]):
+                faces += [(a, b, d), (a, d, e)]
+            else:
+                faces += [(a, b, e), (b, d, e)]
+    for k in range(nb):
+        k2 = (k + 1) % nb
+        ta, tb = t(*ring[k]), t(*ring[k2])
+        faces += [(b0 + k, b0 + k2, tb), (b0 + k, tb, ta),
+                  (center, b0 + k2, b0 + k)]
+    faces = np.array(faces)
+    if mesh_volume(verts, faces) < 0:
+        faces = faces[:, ::-1]
+    return verts, faces
+
+
+def path_points(path, step=0.001):
+    """Points every `step` along the strokes "x,y;x,y;...|x,y;..."."""
+    out = []
+    for stroke in path.split("|"):
+        p = np.array([[float(c) for c in q.split(",")]
+                      for q in stroke.split(";")])
+        out.append(p[:1])
+        for a, b in zip(p[:-1], p[1:]):
+            k = max(1, int(np.ceil(np.linalg.norm(b - a) / step)))
+            out.append(a + (b - a) * np.linspace(0, 1, k + 1)[1:, None])
+    return np.concatenate(out)
+
+
+def make(shape, size, volume, depth, dent_xy, center_xy, z0, radius, n,
+         path=None):
     cx, cy = center_xy
     lo_xy = np.array([cx - size[0] / 2, cy - size[1] / 2])
     hi_xy = lo_xy + size
@@ -129,6 +180,16 @@ def make(shape, size, volume, depth, dent_xy, center_xy, z0, radius, n):
                 dx - a, dx + a, n + 1)], lo_xy[0], hi_xy[0]))
             ys = np.unique(np.clip(np.r_[lo_xy[1], hi_xy[1], np.linspace(
                 dy - a, dy + a, n + 1)], lo_xy[1], hi_xy[1]))
+        elif shape == "carve":
+            zc = top - depth + radius  # sphere center height along the path
+            pts = path_points(path) + [cx, cy]
+            def f(x, y):
+                r2 = np.min((pts[:, 0] - x) ** 2 + (pts[:, 1] - y) ** 2)
+                if r2 >= radius ** 2:
+                    return top
+                # Above the sphere's equator the wall is vertical.
+                return min(top, zc - np.sqrt(radius ** 2 - r2))
+            return lo, hi, heightfield_block(lo, hi, f, n)
         else:
             raise ValueError(shape)
         return lo, hi, block_with_top(lo, hi, f, xs, ys, (dx, dy))
@@ -157,7 +218,8 @@ def write_obj(path, vertices, faces, comment):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("shape", choices=["box", "pyramid", "dimple"])
+    parser.add_argument("shape", choices=["box", "pyramid", "dimple",
+                                          "carve"])
     parser.add_argument("--out", required=True)
     parser.add_argument("--size", type=float, nargs=2, default=[0.06, 0.06])
     parser.add_argument("--volume", type=float, default=200.0,
@@ -170,11 +232,13 @@ def main():
                         help="table height under the dough")
     parser.add_argument("--radius", type=float, default=EE_RADIUS)
     parser.add_argument("--grid", type=int, default=8,
-                        help="cells across the dimple")
+                        help="cells across the dimple, or across the whole "
+                             "block for carve (use 24)")
+    parser.add_argument("--path", help="carve: strokes, see above")
     args = parser.parse_args()
     lo, hi, (v, f) = make(args.shape, np.array(args.size), args.volume,
                           args.depth, args.dent_xy, args.center_xy, args.z0,
-                          args.radius, args.grid)
+                          args.radius, args.grid, args.path)
     vol = mesh_volume(v, f) * 1e6
     nodes = (lo + hi) / 2 + DIRECTIONS * (hi - lo) / 2
     comment = (f"target_meshes.py {args.shape}: {len(f)} triangles, "

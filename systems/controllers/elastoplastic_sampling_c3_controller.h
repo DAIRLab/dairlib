@@ -121,6 +121,8 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
       std::vector<Eigen::Vector3d>* ninth_vertex_targets) const;
 
   void SetNodeMass(int node, double mass) const;
+  // Latest MPM particles (set each plan when the 9th node is used).
+  mutable Eigen::Matrix3Xd particles_curr_;
 
   void PruneOutdatedSamplesFromBuffer(
       const Eigen::VectorXd& x_lcs, int* num_in_buffer,
@@ -201,6 +203,17 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   static constexpr double kPressFloorTolerance{0.002};
   // Highest point of the target surface on the vertical line through (x, y).
   std::optional<double> TargetTopZ(double x, double y) const;
+  // T-042: lowest EE center height for a press at (x, y): TargetTopZ plus
+  // press_floor_offset_, or with candidate_press_tool_floor the height at
+  // which the EE sphere rests on the target shape, minus the same overshoot.
+  // Empty where no target lies under the EE center.
+  std::optional<double> PressFloorZ(double x, double y) const;
+  bool press_tool_floor_{false};
+  static constexpr double kEERadius{0.0195};
+  // T-042: with probability surface_sample_fraction, moves each candidate
+  // state's EE over the dough's top surface (see the option).
+  void ReplaceWithSurfaceSamples(const Eigen::Matrix3Xd& particles,
+                                 std::vector<Eigen::VectorXd>* states) const;
   // A press plan replaces the C3 plan only if cheaper by this fraction.
   static constexpr double press_win_margin_{1e-3};
   // Per-plan counts of samples whose press plan beat C3, for the log line.

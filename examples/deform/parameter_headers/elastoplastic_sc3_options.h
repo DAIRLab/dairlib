@@ -125,6 +125,30 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // than staying, then switched straight back).
   std::optional<bool> stall_requires_better_sample;
 
+  // T-042: surface samples.  If set (0 to 1), each newly drawn sample is, with
+  // this probability, placed over the dough's top surface instead of near one
+  // of the 8 support nodes: a 1 cm cell of the MPM particles' footprint is
+  // drawn, and the EE sphere is put sample_projection_clearance above the
+  // height where it would touch the particles there.  The node-based samplers
+  // never look at a ridge or a dent target between the support nodes (E-088:
+  // a 5 cm ridge over a 3.5 cm target stayed for the last 25 s).  Needs the
+  // 9th node (for the particles) and a target shape.
+  std::optional<double> surface_sample_fraction;
+  // Cells are drawn with weight max(excess, 0)^k, where excess is how far the
+  // EE would travel from touching the dough to the press floor.  0 (default):
+  // uniform over the footprint.
+  std::optional<double> surface_sample_excess_power;
+  // T-042: if true, the press floor is the lowest EE height at which the EE
+  // sphere (less candidate_press_floor_offset's 2 mm overshoot) stays out of
+  // the target shape, not just out of the target right under its center.  The
+  // two agree on flat tops; presses into concave targets need this one.
+  std::optional<bool> candidate_press_tool_floor;
+  // T-042: if set (> 0) [m], buffered samples (good and unsuccessful) are also
+  // dropped once the dough point closest to their EE moved by more than this.
+  // Without it only support-node motion outdates them, so a location keeps
+  // its predicted gain after being pressed.
+  std::optional<double> sample_buffer_local_retention;
+
   int num_internal_contacts;  // resolved from g_internal_slack.size()
   ElastoPlasticLCSFactoryOptions ep_lcs_factory_options;
 
@@ -158,6 +182,10 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(rank_by_predicted_improvement));
     a->Visit(DRAKE_NVP(reposition_when_plan_holds));
     a->Visit(DRAKE_NVP(stall_requires_better_sample));
+    a->Visit(DRAKE_NVP(surface_sample_fraction));
+    a->Visit(DRAKE_NVP(surface_sample_excess_power));
+    a->Visit(DRAKE_NVP(candidate_press_tool_floor));
+    a->Visit(DRAKE_NVP(sample_buffer_local_retention));
 
     num_internal_contacts = g_internal_slack.size();
 

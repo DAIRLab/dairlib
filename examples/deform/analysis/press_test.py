@@ -66,6 +66,23 @@ def top_height(V, F, xy):
     return best
 
 
+def sphere_rest_height(points, xy):
+    """Lowest center height at which the EE sphere at xy stays above all
+    points (3 x N) (nan if none lies within its radius)."""
+    d2 = (points[0] - xy[0]) ** 2 + (points[1] - xy[1]) ** 2
+    s = d2 < R_EE ** 2
+    return (points[2, s] + np.sqrt(R_EE ** 2 - d2[s])).max() if s.any() else np.nan
+
+
+def top_surface_samples(V, F, step=0.0025):
+    """(3 x N) samples of the mesh's top surface on an xy grid."""
+    out = []
+    for x in np.arange(V[:, 0].min() + 1e-4, V[:, 0].max(), step):
+        for y in np.arange(V[:, 1].min() + 1e-4, V[:, 1].max(), step):
+            out.append((x, y, top_height(V, F, np.array([x, y]))))
+    return np.array(out).T
+
+
 def block(name, t, pts):
     b = lcmt_trajectory_block()
     b.trajectory_name = name
@@ -97,6 +114,17 @@ def main():
     p.add_argument("--springback", type=float, default=0.002)
     p.add_argument("--stop-excess", type=float, default=0.002)
     p.add_argument("--max-presses", type=int, default=20)
+    p.add_argument("--travel-speed", type=float, default=None,
+                   help="[m/s] greedy: time the lift, travel and descent above "
+                        "the dough by this speed instead of --t-move, and wait "
+                        "--greedy-hold instead of 1 s before and at the bottom "
+                        "of each press (T-042: SC3 repositions at 0.18 m/s, so "
+                        "a fair speed comparison needs this)")
+    p.add_argument("--greedy-hold", type=float, default=0.25)
+    p.add_argument("--tool-floor", action="store_true",
+                   help="greedy: press down to where the EE sphere rests on "
+                        "the target (concave targets), and rank points by the "
+                        "travel from touching the dough to that height")
     p.add_argument("--side-push", default=None,
                    help='"dir_deg,height,depth": approach the dough from outside '
                         'the side face whose outward normal is at dir_deg in xy '
@@ -187,6 +215,8 @@ def main():
         return k
 
     mesh = load_mesh(a.greedy_mesh) if a.greedy_mesh else None
+    if mesh and a.tool_floor:
+        top_samples = top_surface_samples(*mesh)
 
     def plan_greedy_press(t):
         """Appends one press at the candidate xy (1 cm grid over the target
@@ -202,6 +232,9 @@ def main():
                 if np.isnan(zt) or not near.any():
                     continue
                 excess = P[2, near].max() - zt
+                if a.tool_floor:  # zt = bottom of the sphere resting on it
+                    zt = sphere_rest_height(top_samples, (x, y)) - R_EE
+                    excess = sphere_rest_height(P, (x, y)) - R_EE - zt
                 if best is None or excess > best[0]:
                     best = (excess, x, y, zt)
         st["presses"] = st.get("presses", 0) + 1
@@ -220,6 +253,19 @@ def main():
         k = st["k"]
         t0 = t
         lift = np.r_[q_now[:2], max(q_now[2], z_above)]
+        if a.travel_speed:
+            v, h = a.travel_speed, a.greedy_hold
+            for q in (lift, above):
+                t += max(np.linalg.norm(q - q_now) / v, 0.05)
+                k.append((t, q))
+                q_now = q
+            k.append((t + h, above)); t += h + travel
+            k.append((t, np.r_[x, y, z_bottom])); t += h
+            k.append((t, np.r_[x, y, z_bottom])); t += travel
+            k.append((t, above))
+            print(f"press_test: greedy press {st['presses']} at t {t0:.2f}: xy "
+                  f"({x:.3f}, {y:.3f}), excess {excess * 1e3:.1f} mm", flush=True)
+            return
         k.append((t0 + 0.5, lift))
         k.append((t0 + 0.5 + a.t_move, above))
         k.append((t0 + 1.5 + a.t_move, above))

@@ -247,3 +247,4 @@ candidate_press_forces: [0.0, 1.0, 2.0, 3.0]
 candidate_press_depths: [0.005, 0.01, 0.02]
 candidate_press_commit: true   # T-032: run a winning press to the floor, then reposition
 rank_by_predicted_improvement: true   # T-032: rank samples by cost - hold cost (comparable across p locations)
+reposition_when_plan_holds: 0.01   # T-035: reposition after 2 plans that predict <1% improvement over holding

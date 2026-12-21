@@ -5,17 +5,24 @@ directions), following c3/multibody/lcs_factory.cc and
 elastoplastic_lcs_factory.cc.  Verified against the dumped block."""
 import numpy as np
 
-NQ = 27; NE = 20; NI = 18; R_EE = 0.0195
+R_EE = 0.0195
+NQ = 27; NE = 20; NI = 18  # module defaults; set_dims(L) updates them
+
+
+def set_dims(L):
+    global NQ, NE, NI
+    NQ = len(L["x0"]) // 2; NI = L["n_internal"]; NE = L["F"].shape[0] - 3 * NI
 
 
 def minv_diag(L):
     dt = L["dt"]; D = L["D"]
+    set_dims(L)
     m = np.zeros(NQ)
     m[0:3] = L["B"][NQ:NQ + 3, :].diagonal() / dt
     # nodes from internal sigma columns: D[v, col] = dt * Minv * Jp^T
     for col in range(NE + NI, NE + 3 * NI):
         v = D[NQ:, col] / dt
-        for b in range(1, 9):
+        for b in range(1, NQ // 3):
             seg = v[3 * b:3 * b + 3]
             if np.abs(seg).max() > 1e-12 and m[3 * b] == 0:
                 # Jp entry for this node is a unit vector (+-n); |Minv n| = Minv

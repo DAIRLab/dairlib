@@ -53,6 +53,9 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // joint (c3 ElastoPlasticLCSFactoryOptions::plastic_flow_damping).  Unset
   // or 0: rate-independent plasticity (a joint past yield slides freely).
   std::optional<double> plastic_flow_damping;
+  // T-022: optional creep compliance [(m/s)/N] (c3
+  // ElastoPlasticLCSFactoryOptions::plastic_creep_compliance).
+  std::optional<double> plastic_creep_compliance;
 
   int num_internal_contacts;  // resolved from g_internal_slack.size()
   ElastoPlasticLCSFactoryOptions ep_lcs_factory_options;
@@ -73,6 +76,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(shape_ranking_cost_scale));
     a->Visit(DRAKE_NVP(target_mesh_file));
     a->Visit(DRAKE_NVP(plastic_flow_damping));
+    a->Visit(DRAKE_NVP(plastic_creep_compliance));
 
     num_internal_contacts = g_internal_slack.size();
 
@@ -259,5 +263,6 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     ep_lcs_factory_options->num_internal_contacts =
         c3_options.g_internal_slack->size();
     ep_lcs_factory_options->plastic_flow_damping = plastic_flow_damping;
+    ep_lcs_factory_options->plastic_creep_compliance = plastic_creep_compliance;
   }
 };

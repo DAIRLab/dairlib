@@ -9,13 +9,23 @@ NE, NI = 20, 18
 
 
 def weights(w_G=0.03, w_U=0.26, g_int=1.0, g_eta_int=1.0, g_eta_ee=100.0,
-            g_lam=1.0):
+            g_lam=1.0, NE=NE, NI=NI):
+    """ADMM penalty G and projection weights U (diagonals) as in
+    parameters/elastoplastic_sc3_options.yaml; NE external and NI internal
+    (joint) complementarity sizes come from dims(L)."""
     nl = NE + 3 * NI
     gl = np.r_[np.full(NE, g_lam), np.full(3 * NI, g_int)]
     ge = np.r_[np.full(4, g_eta_ee), np.ones(NE - 4), np.full(3 * NI, g_eta_int)]
     ul = np.r_[np.full(4, 400.0), np.full(NE - 4, 4.0), np.ones(3 * NI)]
     ue = np.ones(nl)
     return dict(Gl=w_G * gl, Ge=w_G * ge, Ul=w_U * ul, Ue=w_U * ue)
+
+
+def dims(L):
+    """(n_q, n_nodes, NE, NI) of a dumped LCS."""
+    nq = len(L["x0"]) // 2
+    ni = L["n_internal"]
+    return nq, (nq - 3) // 3, L["F"].shape[0] - 3 * ni, ni
 
 
 class C3PlusNP:
@@ -28,7 +38,8 @@ class C3PlusNP:
         self.A, self.B, self.D, self.d = A, B, D * s, d
         self.E, self.F, self.H, self.c = E / s, F, H / s, c / s
         self.nx, self.nu, self.nl = A.shape[0], B.shape[1], D.shape[1]
-        qv = np.array([10, 10, 0.01] + [200] * 24 + [5] * 3 + [0.05] * 24)
+        nn = (self.nx // 2 - 3) // 3
+        qv = np.array([10, 10, 0.01] + [200] * 3 * nn + [5] * 3 + [0.05] * 3 * nn)
         self.Q = w_Q * qv; self.R = w_R * np.full(self.nu, 0.01)
         self.xd = xd
         self.final_scaling = final_scaling; self.final_idx = list(final_idx)
@@ -134,7 +145,7 @@ class C3PlusNP:
 
 def summarize(L, out, tgt, label):
     X, lam, U = out["X"], out["lam"], out["U"]
-    nq = 27
+    nq = len(X[0]) // 2
     ee_f = max(l[:4].sum() for l in lam)
     ee_fd = max(l[:4].sum() for l in out["dlam"])
     dz = (X[1][3:nq] - X[0][3:nq]).reshape(-1, 3)[:, 2] * 1e3

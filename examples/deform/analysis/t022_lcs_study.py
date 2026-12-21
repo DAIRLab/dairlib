@@ -26,10 +26,10 @@ import numpy as np
 
 sys.path.insert(0, op.dirname(op.abspath(__file__)))
 import lcs_lcp as lc  # noqa: E402
-from c3plus_np import C3PlusNP, summarize, weights  # noqa: E402
+from c3plus_np import C3PlusNP, dims, summarize, weights  # noqa: E402
 from lcs_ee_contact import rebuild  # noqa: E402
 
-NQ, NE, NI = 27, 20, 18
+NQ, NE, NI = 27, 20, 18  # reset from the LCS in main()
 
 
 def gaps(L):
@@ -74,7 +74,9 @@ def main():
     p.add_argument("--run", required=True)
     p.add_argument("--time", type=float, required=True)
     a = p.parse_args()
+    global NQ, NE, NI
     L = lc.load(a.lcs); xd = load_target(a.run, a.time)
+    NQ, _, NE, NI = dims(L)
     tgt = xd[3:NQ].reshape(-1, 3)
     cols = np.where(np.abs(L["E"][0, :NQ]) > 1e-9)[0]
     node = (cols[-1] - 3) // 3
@@ -95,7 +97,7 @@ def main():
                      ("clamped + c=50", with_flow(clamp(L), 50))):
         c3 = C3PlusNP(LL, xd)
         for it, rho in ((3, 3.0), (40, 1.4)):
-            out = c3.solve(LL["x0"], weights(), admm_iter=it, rho_scale=rho)
+            out = c3.solve(LL["x0"], weights(NE=NE, NI=NI), admm_iter=it, rho_scale=rho)
             summarize(LL, out, tgt, f"  {name:15} iter {it:2} rho {rho} "
                       f"res {out['hist'][-1][1]:.0e}")
     hi = int(np.argmax(L["x0"][3:NQ].reshape(-1, 3)[:4, 2]))
@@ -107,7 +109,7 @@ def main():
     for name, LL in (("plastic", Lb), ("c=50", with_flow(Lb, 50))):
         c3 = C3PlusNP(LL, xd)
         for it, rho in ((3, 3.0), (40, 1.4)):
-            out = c3.solve(LL["x0"], weights(), admm_iter=it, rho_scale=rho)
+            out = c3.solve(LL["x0"], weights(NE=NE, NI=NI), admm_iter=it, rho_scale=rho)
             summarize(LL, out, tgt, f"  {name:8} iter {it:2} res "
                       f"{out['hist'][-1][1]:.0e}")
 

@@ -97,6 +97,12 @@ def main():
     p.add_argument("--springback", type=float, default=0.002)
     p.add_argument("--stop-excess", type=float, default=0.002)
     p.add_argument("--max-presses", type=int, default=20)
+    p.add_argument("--side-push", default=None,
+                   help='"dir_deg,height,depth": approach the dough from outside '
+                        'the side face whose outward normal is at dir_deg in xy '
+                        '(0 = +x), with the EE center at height [m] above the '
+                        'platform-side dough bottom, and push depth [m] past the '
+                        'initial face at --speed, hold, retract (T-034 sliding test)')
     a, _ = p.parse_known_args()
     lc = lcm.LCM(a.lcm_url) if a.lcm_url else lcm.LCM()
     st = {"top": None, "xy": None}
@@ -106,6 +112,12 @@ def main():
         P = np.array(m.points)
         P = P if P.shape[0] == 3 else P.T
         st["P"] = P
+        if a.side_push and int(m.utime * 1e-6) != st.get("last_s"):
+            st["last_s"] = int(m.utime * 1e-6)
+            print(f"press_test: t {m.utime * 1e-6:.1f} bbox lo "
+                  f"{np.round(P.min(axis=1) * 100, 2)} hi "
+                  f"{np.round(P.max(axis=1) * 100, 2)} cm, centroid "
+                  f"{np.round(P.mean(axis=1) * 100, 2)} cm", flush=True)
         if st["top"] is not None:
             return
         if m.utime < 1e6:  # wait until the dough has settled
@@ -121,6 +133,25 @@ def main():
         if a.greedy_mesh:
             return [(0.0, EE_START.copy()),
                     (a.t_move, np.r_[st["xy"], st["top"] + R_EE + a.clear])]
+        if a.side_push:
+            deg, h, depth = [float(v) for v in a.side_push.split(",")]
+            P = st["P"]
+            d = np.array([np.cos(np.radians(deg)), np.sin(np.radians(deg))])
+            c = P[:2].mean(axis=1)
+            face = (d @ (P[:2] - c[:, None])).max()  # face offset from centroid
+            z_push = P[2].min() + h
+            z_above = st["top"] + R_EE + a.clear
+            out = c + d * (face + R_EE + a.clear)
+            end = c + d * (face + R_EE - depth)
+            travel = (a.clear + depth) / a.speed
+            k = [(0.0, EE_START.copy()), (a.t_move, np.r_[out, z_above])]
+            t = a.t_move + 1.0
+            k.append((t, np.r_[out, z_push])); t += travel
+            k.append((t, np.r_[end, z_push])); t += a.hold
+            k.append((t, np.r_[end, z_push])); t += travel
+            k.append((t, np.r_[out, z_push])); t += 1.0
+            k.append((t, np.r_[out, z_above]))
+            return k
         if a.points:
             xys = [np.array([float(v) for v in q.split(",")])
                    for q in a.points.split(";")]

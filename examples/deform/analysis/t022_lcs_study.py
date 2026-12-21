@@ -50,7 +50,12 @@ def clamp(L, ee_too=True):
 def with_flow(L, visc=0.0, creep=0.0):
     L = dict(L); L["F"] = L["F"].copy()
     L["F"][NE:NE + NI, NE:NE + NI] += visc * np.eye(NI)
-    L["F"][NE + NI:, NE + NI:] += creep * np.eye(2 * NI)
+    # Net-force creep, as in c3 92acca8: e [1 -1; -1 1] per joint's (sigma+,
+    # sigma-) pair (sigma pairs are interleaved after the NI slacks).
+    o = NE + NI
+    for j in range(NI):
+        L["F"][o + 2 * j:o + 2 * j + 2, o + 2 * j:o + 2 * j + 2] += \
+            creep * np.array([[1.0, -1.0], [-1.0, 1.0]])
     return L
 
 

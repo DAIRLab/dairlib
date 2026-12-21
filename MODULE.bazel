@@ -92,7 +92,7 @@ bazel_dep(name = "c3")
 git_override(
     module_name = "c3",
     remote = "https://github.com/DAIRLab/c3.git",
-    commit = "92acca88fae7bd02e12c994bf3a5af827c41f061"
+    commit = "35b6396f706a43fd8789d2a7afc0d4c058af2579"
 )
 # Use the below when testing local changes.  Once the local changes to c3 are
 # verified, commit them, then switch to using the above with the proper c3

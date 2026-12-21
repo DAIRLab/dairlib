@@ -56,6 +56,9 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // T-022: optional creep compliance [(m/s)/N] (c3
   // ElastoPlasticLCSFactoryOptions::plastic_creep_compliance).
   std::optional<double> plastic_creep_compliance;
+  // Creep acts on net force minus the rest load under gravity (see
+  // ElastoPlasticLCSFactoryOptions::plastic_creep_gravity_compensation).
+  std::optional<bool> plastic_creep_gravity_compensation;
 
   int num_internal_contacts;  // resolved from g_internal_slack.size()
   ElastoPlasticLCSFactoryOptions ep_lcs_factory_options;
@@ -77,6 +80,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(target_mesh_file));
     a->Visit(DRAKE_NVP(plastic_flow_damping));
     a->Visit(DRAKE_NVP(plastic_creep_compliance));
+    a->Visit(DRAKE_NVP(plastic_creep_gravity_compensation));
 
     num_internal_contacts = g_internal_slack.size();
 
@@ -264,5 +268,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
         c3_options.g_internal_slack->size();
     ep_lcs_factory_options->plastic_flow_damping = plastic_flow_damping;
     ep_lcs_factory_options->plastic_creep_compliance = plastic_creep_compliance;
+    ep_lcs_factory_options->plastic_creep_gravity_compensation =
+        plastic_creep_gravity_compensation;
   }
 };

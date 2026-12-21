@@ -47,6 +47,13 @@ struct ReducedModelParams {
   std::optional<double> ninth_vertex_dent_yield;
   // T-022: LCS node collision sphere radius [m]; <= 0 keeps the URDF's 1 cm.
   double lcs_node_collision_radius{-1};
+  // T-034: if true (with use_ninth_vertex), the EE can contact only p in the
+  // LCS.  p is by construction the dough point closest to the EE or sample,
+  // so contacts with the 8 support-point spheres are fictitious: at the
+  // rounded MPM corners they protrude past the dough and let side samples
+  // plan pushes on nothing.  The EE-object counts in resolve_contacts_to_lists
+  // must then be at most 1.
+  std::optional<bool> ee_contacts_ninth_vertex_only;
   // T-028: soft support points.  Each node is the weighted mean of the
   // particles whose projection on its (unit) support direction is within this
   // distance [m] of the maximum, with weights falling linearly from 1 at the
@@ -87,6 +94,7 @@ struct ReducedModelParams {
     a->Visit(DRAKE_NVP(ninth_vertex_min_mass));
     a->Visit(DRAKE_NVP(ninth_vertex_dent_yield));
     a->Visit(DRAKE_NVP(lcs_node_collision_radius));
+    a->Visit(DRAKE_NVP(ee_contacts_ninth_vertex_only));
 
     // Convert vectors to matrices.
     support_directions.resize(3, support_directions_vec.size());

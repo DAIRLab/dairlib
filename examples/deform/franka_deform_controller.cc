@@ -260,10 +260,19 @@ int DoMain(int argc, char* argv[]) {
 
   ee_ground_contact_pairs.push_back(
       SortedPair(contact_geoms["EE"], contact_geoms["box"]));
+  const bool ee_contacts_p_only =
+      reduced_model_params.use_ninth_vertex &&
+      reduced_model_params.ee_contacts_ninth_vertex_only.value_or(false);
+  if (ee_contacts_p_only) {
+    std::cout << "T-034: the EE contacts only the 9th vertex in the LCS"
+              << std::endl;
+  }
   for (int i = 0; i < n_internal_contact_geometries; ++i) {
-    ee_object_contact_pairs.push_back(
-        SortedPair(contact_geoms["EE"],
-                   contact_geoms["deformable_node_" + std::to_string(i)]));
+    if (!ee_contacts_p_only || i == n_internal_contact_geometries - 1) {
+      ee_object_contact_pairs.push_back(
+          SortedPair(contact_geoms["EE"],
+                     contact_geoms["deformable_node_" + std::to_string(i)]));
+    }
     ground_object_contact_pairs.push_back(
         SortedPair(contact_geoms["box"],
                    contact_geoms["deformable_node_" + std::to_string(i)]));

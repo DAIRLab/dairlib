@@ -58,6 +58,27 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
       const bool& force_tracking_disabled,
       const bool& print_cost_breakdown) const;
 
+  // The cost of a plan given as states x_plan (N + 1, x_plan[0] = the
+  // sample's state) and inputs u_plan (N), rolled out as cost_type says.
+  // CalcCost extracts the C3 plan and calls this; T-032 press plans call it
+  // directly.
+  std::pair<double, std::vector<Eigen::VectorXd>> CalcCostFromPlan(
+      C3CostComputationType cost_type, const c3::LCS& lcs_for_plan,
+      const c3::LCS& lcs_for_cost, const c3::C3::CostMatrices& cost_mats,
+      const std::vector<Eigen::VectorXd>& x_desired,
+      const std::vector<Eigen::VectorXd>& x_plan,
+      const std::vector<Eigen::VectorXd>& u_plan,
+      const bool& force_tracking_disabled,
+      const bool& print_cost_breakdown) const;
+
+  // T-032: the press plan (x_ref, u_ref) for a sample state: EE reference
+  // descending by depth over the horizon, but not below the press floor
+  // (target top under the EE + candidate_press_floor_offset), feedforward
+  // force -force.  Empty if the EE is not above the target or already at the
+  // floor.
+  std::pair<std::vector<Eigen::VectorXd>, std::vector<Eigen::VectorXd>>
+  PressPlan(const Eigen::VectorXd& x0, double force, double depth) const;
+
   // Don't override the parent class version, since they differ in input
   // arguments.  Instead, keep the parent and child versions private from each
   // other.
@@ -147,6 +168,18 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   // Sum over plan steps of scale * n_hex * Q_node(t) * E(S(x_t), target).
   double ShapeRankingCost(const std::vector<Eigen::VectorXd>& XX,
                           const std::vector<Eigen::MatrixXd>& Q_cost) const;
+
+  // T-032: candidate press plans (empty: off).
+  std::vector<std::pair<double, double>> press_candidates_;  // (force, depth)
+  double press_floor_offset_{0.0175};
+  // Highest point of the target surface on the vertical line through (x, y).
+  std::optional<double> TargetTopZ(double x, double y) const;
+  // A press plan replaces the C3 plan only if cheaper by this fraction.
+  static constexpr double press_win_margin_{1e-3};
+  // Per-plan counts of samples whose press plan beat C3, for the log line.
+  mutable int press_plan_count_{0};
+  mutable int press_win_current_{0};
+  mutable int press_win_best_{0};
 
   // Variables specific for elastoplastic controller that replace the parent
   // class's variables of similar purposes.

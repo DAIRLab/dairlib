@@ -2,10 +2,13 @@
 
 #include <cstdlib>
 #include <fstream>
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <optional>
+#include <tuple>
 
 #include "c3/core/c3_miqp.h"
 #include "c3/core/c3_plus.h"
@@ -111,6 +114,31 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
       std::cout << "Ranking samples by the full-shape distance, scale "
                 << shape_ranking_cost_scale_ << std::endl;
     }
+  }
+
+  // T-032: candidate press plans.
+  if (elastoplastic_sc3_options_.candidate_press_forces.has_value() &&
+      elastoplastic_sc3_options_.candidate_press_depths.has_value()) {
+    for (double f : *elastoplastic_sc3_options_.candidate_press_forces) {
+      for (double d : *elastoplastic_sc3_options_.candidate_press_depths) {
+        press_candidates_.emplace_back(f, d);
+      }
+    }
+  }
+  if (!press_candidates_.empty()) {
+    // Press plans give only the EE reference; the object states must come
+    // from an impedance rollout.
+    const auto ct = progress_params_.cost_type;
+    DRAKE_THROW_UNLESS(
+        ct == C3CostComputationType::kSimImpedance ||
+        ct == C3CostComputationType::kSimImpedanceReplaceC3EEPlan ||
+        ct == C3CostComputationType::kSimImpedanceObjectCostOnly);
+    DRAKE_THROW_UNLESS(shape_target_.has_value());
+    press_floor_offset_ =
+        elastoplastic_sc3_options_.candidate_press_floor_offset.value_or(
+            0.0175);
+    std::cout << "T-032: scoring " << press_candidates_.size()
+              << " candidate press plans per sample" << std::endl;
   }
 
   // Edit some of the work of the parent constructor.
@@ -360,6 +388,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
   // std::terminate, which killed runs in E-031 and E-035).  Catch it per
   // sample, record it, and handle it after the loop.
   vector<std::string> sample_errors(num_total_samples);
+  vector<char> press_won(num_total_samples, 0);  // T-032
 #pragma omp parallel for num_threads(num_threads_to_use_)
   for (int i = 0; i < num_total_samples; i++) {
    try {
@@ -385,7 +414,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
                                                 x_desired, c3_options);
     } else if (elastoplastic_sc3_options_.projection_type == "QP") {
       test_c3_object = std::make_shared<C3QP>(test_system, c3_costmat,
-                                              x_desired, c3_options);
+                                                x_desired, c3_options);
     } else if (elastoplastic_sc3_options_.projection_type == "C3+") {
       test_c3_object = std::make_shared<C3Plus>(test_system, c3_costmat,
                                                 x_desired, c3_options);
@@ -462,6 +491,52 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
 
     double c3_cost = cost_trajectory_pair.first;
     all_sample_dynamically_feasible_plans_.at(i) = cost_trajectory_pair.second;
+
+    // T-032: screen the press plans with the same rollout and cost on the
+    // planning LCS (N steps), score the best one on the cost LCS as the C3
+    // plan was, and keep it if it is cheaper by a margin (ties happen when
+    // the EE is off the dough: both plans then leave the object as it is).
+    if (!press_candidates_.empty()) {
+      double best_screen = std::numeric_limits<double>::infinity();
+      int best_press = -1;
+      vector<VectorXd> best_x, best_u;
+      for (size_t k = 0; k < press_candidates_.size(); k++) {
+        auto [x_ref, u_ref] = PressPlan(test_state, press_candidates_[k].first,
+                                        press_candidates_[k].second);
+        if (x_ref.empty()) continue;
+        const double cost_k =
+            CalcCostFromPlan(cost_type, test_system, test_system, c3_costmat,
+                             x_desired, x_ref, u_ref, force_tracking_disabled,
+                             false)
+                .first;
+        if (cost_k < best_screen) {
+          best_screen = cost_k;
+          best_press = k;
+          best_x = x_ref;
+          best_u = u_ref;
+        }
+      }
+      double best_press_cost = std::numeric_limits<double>::infinity();
+      vector<VectorXd> best_XX;
+      if (best_press >= 0) {
+        std::tie(best_press_cost, best_XX) = CalcCostFromPlan(
+            cost_type, test_system, lcs_candidates_for_cost.at(i), c3_costmat,
+            x_desired, best_x, best_u, force_tracking_disabled, false);
+      }
+      if (best_press >= 0 &&
+          best_press_cost < c3_cost - press_win_margin_ * std::abs(c3_cost)) {
+        test_c3_object->OverrideSolution(best_x, best_u);
+        all_sample_dynamically_feasible_plans_.at(i) = best_XX;
+        if (i == SampleIndex::kCurrentLocation) {
+          std::cout << "T-032: press plan (" << press_candidates_[best_press].first
+                    << " N, " << 1e3 * press_candidates_[best_press].second
+                    << " mm) beats C3 at the current location: "
+                    << best_press_cost << " vs " << c3_cost << std::endl;
+        }
+        c3_cost = best_press_cost;
+        press_won[i] = true;
+      }
+    }
 
 #pragma omp critical
     {
@@ -709,6 +784,21 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
   c3_best_plan_ = c3_objects.at(best_sample_index_);
   if (c3_best_plan_ == nullptr) c3_best_plan_ = c3_curr_plan_;  // all failed
 
+  // T-032: how often a press plan wins, printed every 20 plans.
+  if (!press_candidates_.empty()) {
+    press_plan_count_++;
+    press_win_current_ += press_won[SampleIndex::kCurrentLocation];
+    if (best_sample_index_ < num_total_samples) {
+      press_win_best_ += press_won[best_sample_index_];
+    }
+    if (press_plan_count_ % 20 == 0) {
+      std::cout << "T-032: over " << press_plan_count_
+                << " plans, a press plan won at the current location "
+                << press_win_current_ << " times and at the best sample "
+                << press_win_best_ << " times" << std::endl;
+    }
+  }
+
   // TODO If doing warmstarting, will need to save z, delta, and w vectors.
 
   // Update the execution trajectories.
@@ -777,7 +867,59 @@ std::pair<double, vector<VectorXd>> ElastoPlasticSC3Controller::CalcCost(
   x_plan.push_back(A_N * x_plan.back() + B_N * u_plan.back() +
                    D_N * lambda_plan.back() + d_N);
 
-  // Initialize the cost-driving trajectories to match the C3 plan.
+  return CalcCostFromPlan(cost_type, lcs_for_plan, lcs_for_cost, cost_mats,
+                          x_desired, x_plan, u_plan, force_tracking_disabled,
+                          print_cost_breakdown);
+}
+
+std::pair<vector<VectorXd>, vector<VectorXd>>
+ElastoPlasticSC3Controller::PressPlan(const VectorXd& x0, double force,
+                                      double depth) const {
+  const std::optional<double> top = TargetTopZ(x0(0), x0(1));
+  if (!top.has_value()) return {};
+  const double floor = *top + press_floor_offset_;
+  if (x0(2) <= floor) return {};
+  vector<VectorXd> x_ref(N_ + 1, x0);
+  vector<VectorXd> u_ref(N_, VectorXd::Zero(n_u_));
+  // x_ref[0] stays the true initial state: the impedance rollout starts there.
+  for (int k = 1; k <= N_; k++) {
+    x_ref[k](2) = std::max(x0(2) - depth * k / N_, floor);
+    x_ref[k].segment(n_q_, 3) =
+        Eigen::Vector3d(0, 0, (x_ref[k](2) - x_ref[k - 1](2)) / dt_);
+  }
+  for (int k = 0; k < N_; k++) u_ref[k](2) = -force;
+  return {x_ref, u_ref};
+}
+
+std::optional<double> ElastoPlasticSC3Controller::TargetTopZ(double x,
+                                                             double y) const {
+  std::optional<double> top;
+  for (const Eigen::Matrix3d& T : shape_target_->triangles()) {
+    // Barycentric coordinates of (x, y) in the triangle's xy projection.
+    const Eigen::Vector2d a = T.col(0).head(2), b = T.col(1).head(2),
+                          c = T.col(2).head(2);
+    const double det = (b - a).x() * (c - a).y() - (c - a).x() * (b - a).y();
+    if (std::abs(det) < 1e-12) continue;  // vertical triangle
+    const Eigen::Vector2d q(x - a.x(), y - a.y());
+    const double l1 = (q.x() * (c - a).y() - (c - a).x() * q.y()) / det;
+    const double l2 = ((b - a).x() * q.y() - q.x() * (b - a).y()) / det;
+    if (l1 < 0 || l2 < 0 || l1 + l2 > 1) continue;
+    const double z = T(2, 0) + l1 * (T(2, 1) - T(2, 0)) + l2 * (T(2, 2) - T(2, 0));
+    if (!top.has_value() || z > *top) top = z;
+  }
+  return top;
+}
+
+std::pair<double, vector<VectorXd>>
+ElastoPlasticSC3Controller::CalcCostFromPlan(
+    C3CostComputationType cost_type, const c3::LCS& lcs_for_plan,
+    const c3::LCS& lcs_for_cost, const c3::C3::CostMatrices& cost_mats,
+    const vector<VectorXd>& x_desired, const vector<VectorXd>& x_plan,
+    const vector<VectorXd>& u_plan, const bool& force_tracking_disabled,
+    const bool& print_cost_breakdown) const {
+  DRAKE_THROW_UNLESS(static_cast<int>(x_plan.size()) == N_ + 1);
+  DRAKE_THROW_UNLESS(static_cast<int>(u_plan.size()) == N_);
+  // Initialize the cost-driving trajectories to match the plan.
   vector<VectorXd> XX = x_plan;
   vector<VectorXd> UU = u_plan;
 

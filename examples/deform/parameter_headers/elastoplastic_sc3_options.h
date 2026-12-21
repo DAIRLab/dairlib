@@ -62,6 +62,22 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // No push-out for external contacts that start in penetration (T-025).
   std::optional<bool> clamp_penetration;
 
+  // T-032: candidate press plans.  If both lists are set and nonempty, every
+  // sample also scores, besides its C3 plan, one press plan per (force,
+  // depth) pair: the EE reference descends linearly by depth [m] over the
+  // horizon from the sample's EE position, with a feedforward vertical force
+  // -force [N].  Each press plan is scored with the same rollout and ranking
+  // cost as the C3 plan (cost_type 3, 4 or 5), and the cheapest of C3 and
+  // the press plans becomes the sample's plan.  This works around C3's local
+  // minimum at "hold" (T-031: a press lowers the cost, converged ADMM holds).
+  std::optional<std::vector<double>> candidate_press_forces;
+  std::optional<std::vector<double>> candidate_press_depths;
+  // The EE reference never goes below the target surface under the EE plus
+  // this offset [m] (EE sphere radius 19.5 mm minus 2 mm of overshoot, as in
+  // the scripted press grid; default 0.0175).  E-056: without it, presses dug
+  // the EE to the platform.  No press where no target lies under the EE.
+  std::optional<double> candidate_press_floor_offset;
+
   int num_internal_contacts;  // resolved from g_internal_slack.size()
   ElastoPlasticLCSFactoryOptions ep_lcs_factory_options;
 
@@ -84,6 +100,9 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(plastic_creep_compliance));
     a->Visit(DRAKE_NVP(plastic_creep_gravity_compensation));
     a->Visit(DRAKE_NVP(clamp_penetration));
+    a->Visit(DRAKE_NVP(candidate_press_forces));
+    a->Visit(DRAKE_NVP(candidate_press_depths));
+    a->Visit(DRAKE_NVP(candidate_press_floor_offset));
 
     num_internal_contacts = g_internal_slack.size();
 

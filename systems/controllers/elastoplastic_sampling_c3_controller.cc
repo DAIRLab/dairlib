@@ -132,6 +132,11 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
       for (double d : *elastoplastic_sc3_options_.candidate_push_distances) {
         press_candidates_.emplace_back(f, d);
         candidate_is_push_.push_back(1);
+        if (elastoplastic_sc3_options_.candidate_push_along_goal.value_or(
+                false)) {
+          press_candidates_.emplace_back(f, d);
+          candidate_is_push_.push_back(2);
+        }
       }
     }
   }
@@ -149,8 +154,9 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
             0.0175);
     press_commit_ =
         elastoplastic_sc3_options_.candidate_press_commit.value_or(false);
-    const int n_push = std::count(candidate_is_push_.begin(),
-                                  candidate_is_push_.end(), 1);
+    const int n_push = press_candidates_.size() -
+                       std::count(candidate_is_push_.begin(),
+                                  candidate_is_push_.end(), 0);
     std::cout << "T-032: scoring " << press_candidates_.size() - n_push
               << " candidate press plans and " << n_push
               << " push plans (T-040) per sample" << std::endl;
@@ -612,7 +618,9 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
         all_sample_dynamically_feasible_plans_.at(i) = best_XX;
         if (i == SampleIndex::kCurrentLocation) {
           std::cout << "T-032: "
-                    << (candidate_is_push_[best_press] ? "push" : "press")
+                    << (candidate_is_push_[best_press] == 2
+                            ? "goal push"
+                            : candidate_is_push_[best_press] ? "push" : "press")
                     << " plan (" << press_candidates_[best_press].first
                     << " N, " << 1e3 * press_candidates_[best_press].second
                     << " mm) beats C3 at the current location: "
@@ -1062,7 +1070,7 @@ ElastoPlasticSC3Controller::PressPlan(const VectorXd& x0, double force,
 
 std::pair<vector<VectorXd>, vector<VectorXd>>
 ElastoPlasticSC3Controller::PushPlan(const VectorXd& x0, double force,
-                                     double distance) const {
+                                     double distance, bool along_goal) const {
   // Support nodes: positions 3 .. 3 + 3 n_hex of the LCS state.
   double top = -std::numeric_limits<double>::infinity();
   Eigen::Vector2d centroid = Eigen::Vector2d::Zero();
@@ -1074,6 +1082,21 @@ ElastoPlasticSC3Controller::PushPlan(const VectorXd& x0, double force,
   if (x0(2) >= top) return {};
   Eigen::Vector2d dir = centroid - x0.head(2);
   if (dir.norm() < 0.01) return {};
+  if (along_goal) {
+    // Push along the goal displacement, from behind the dough only.
+    Eigen::Vector2d goal = Eigen::Vector2d::Zero();
+    int n = 0;
+    for (const Eigen::Matrix3d& T : shape_target_->triangles()) {
+      for (int c = 0; c < 3; c++) goal += T.col(c).head(2);
+      n += 3;
+    }
+    if (n == 0) return {};
+    Eigen::Vector2d disp = goal / n - centroid;
+    if (disp.norm() < 0.005) return {};
+    disp.normalize();
+    if (dir.dot(disp) <= 0) return {};  // the EE is not behind the dough
+    dir = disp;
+  }
   dir.normalize();
   vector<VectorXd> x_ref(N_ + 1, x0);
   vector<VectorXd> u_ref(N_, VectorXd::Zero(n_u_));
@@ -1089,7 +1112,8 @@ ElastoPlasticSC3Controller::PushPlan(const VectorXd& x0, double force,
 std::pair<vector<VectorXd>, vector<VectorXd>>
 ElastoPlasticSC3Controller::CandidatePlan(const VectorXd& x0, int k) const {
   if (candidate_is_push_[k]) {
-    return PushPlan(x0, press_candidates_[k].first, press_candidates_[k].second);
+    return PushPlan(x0, press_candidates_[k].first, press_candidates_[k].second,
+                    candidate_is_push_[k] == 2);
   }
   return PressPlan(x0, press_candidates_[k].first, press_candidates_[k].second);
 }

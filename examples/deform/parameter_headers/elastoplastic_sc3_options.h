@@ -95,6 +95,12 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // or when the EE is no longer beside the dough.
   std::optional<std::vector<double>> candidate_push_forces;
   std::optional<std::vector<double>> candidate_push_distances;
+  // T-040: if true, every (force, distance) push is also scored along the
+  // goal displacement (target shape's xy centroid minus the support nodes'
+  // xy centroid, if over 5 mm), from samples behind the dough in that
+  // direction.  E-083: pushes toward the centroid from the y faces squeezed
+  // the dough in y instead of moving it in x.
+  std::optional<bool> candidate_push_along_goal;
   // T-032 / T-007: if true, samples are ranked by their predicted improvement
   // over doing nothing: cost_i - hold_i + hold_current, where hold_i is the
   // ranking cost of holding the EE still at sample i (same rollout, same
@@ -142,6 +148,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(candidate_press_commit));
     a->Visit(DRAKE_NVP(candidate_push_forces));
     a->Visit(DRAKE_NVP(candidate_push_distances));
+    a->Visit(DRAKE_NVP(candidate_push_along_goal));
     a->Visit(DRAKE_NVP(rank_by_predicted_improvement));
     a->Visit(DRAKE_NVP(reposition_when_plan_holds));
     a->Visit(DRAKE_NVP(stall_requires_better_sample));

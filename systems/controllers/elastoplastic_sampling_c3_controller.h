@@ -83,7 +83,8 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   // horizontal force toward it.  Empty unless the EE is below the highest
   // support node and at least 1 cm (xy) from the centroid.
   std::pair<std::vector<Eigen::VectorXd>, std::vector<Eigen::VectorXd>>
-  PushPlan(const Eigen::VectorXd& x0, double force, double distance) const;
+  PushPlan(const Eigen::VectorXd& x0, double force, double distance,
+           bool along_goal = false) const;
   // Candidate k (press or push) at a sample state.
   std::pair<std::vector<Eigen::VectorXd>, std::vector<Eigen::VectorXd>>
   CandidatePlan(const Eigen::VectorXd& x0, int k) const;
@@ -180,7 +181,9 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
 
   // T-032: candidate press plans (empty: off).
   std::vector<std::pair<double, double>> press_candidates_;  // (force, depth)
-  std::vector<char> candidate_is_push_;  // T-040: per press_candidates_ entry
+  // T-040, per press_candidates_ entry: 0 press, 1 push toward the support
+  // node centroid, 2 push along the goal displacement.
+  std::vector<char> candidate_is_push_;
   static constexpr int kMaxPushLatchPlans{8};
   double press_floor_offset_{0.0175};
   bool press_commit_{false};

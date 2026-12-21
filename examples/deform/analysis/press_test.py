@@ -103,6 +103,7 @@ def main():
                         '(0 = +x), with the EE center at height [m] above the '
                         'platform-side dough bottom, and push depth [m] past the '
                         'initial face at --speed, hold, retract (T-034 sliding test)')
+    p.add_argument("--side-push-strokes", type=int, default=1)
     a, _ = p.parse_known_args()
     lc = lcm.LCM(a.lcm_url) if a.lcm_url else lcm.LCM()
     st = {"top": None, "xy": None}
@@ -130,7 +131,10 @@ def main():
     def waypoints():
         """(time, EE center) knots of the whole motion, built once the dough
         top is known; linear interpolation in between."""
-        if a.greedy_mesh:
+        # With both --side-push and --greedy-mesh, the side push runs first
+        # and the greedy presses follow its last knot (push-then-press
+        # baseline for translate+flatten, T-040).
+        if a.greedy_mesh and not a.side_push:
             return [(0.0, EE_START.copy()),
                     (a.t_move, np.r_[st["xy"], st["top"] + R_EE + a.clear])]
         if a.side_push:
@@ -148,6 +152,16 @@ def main():
             t = a.t_move + 1.0
             k.append((t, np.r_[out, z_push])); t += travel
             k.append((t, np.r_[end, z_push])); t += a.hold
+            # --side-push-strokes n > 1: retract 1 cm and push the same
+            # depth again, each stroke starting where the last one ended.
+            for _ in range(a.side_push_strokes - 1):
+                back = end + d * 0.01
+                end = end - d * depth
+                k.append((t, np.r_[end + d * depth, z_push]))
+                t += 0.01 / a.speed
+                k.append((t, np.r_[back, z_push])); t += (0.01 + depth) / a.speed
+                k.append((t, np.r_[end, z_push])); t += a.hold
+                k.append((t, np.r_[end, z_push]))
             k.append((t, np.r_[end, z_push])); t += travel
             k.append((t, np.r_[out, z_push])); t += 1.0
             k.append((t, np.r_[out, z_above]))

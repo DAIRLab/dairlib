@@ -4,7 +4,7 @@
 # duration.
 #
 # Usage (from anywhere; run inside tmux, since runs take minutes):
-#   examples/deform/run_sim_headless.sh <wall_seconds> [--visualizer] [--lockstep <dt>] [--sim-end <s>] [--c3-params <yaml>] [--gdb-controller] [--seed <n>] [--lcm-port <port>] [--omp-threads <n>] [--note "<text>"]
+#   examples/deform/run_sim_headless.sh <wall_seconds> [--visualizer] [--lockstep <dt>] [--sim-end <s>] [--c3-params <yaml>] [--gdb-controller] [--seed <n>] [--lcm-port <port>] [--omp-threads <n>] [--driver "<cmd>"] [--note "<text>"]
 #
 # <wall_seconds> is a wall-clock cap.  With --sim-end <s> (lockstep only) the
 # simulator exits after <s> seconds of sim time, which ends the run early, so
@@ -53,6 +53,7 @@ SIM_ARGS="--write_files=false"
 C3_ARGS=""
 C3_PARAMS=""
 GDB_CONTROLLER=0
+DRIVER=""
 LCM_PORT=7667
 SIM_ENV=""
 while [[ $# -gt 0 ]]; do
@@ -66,6 +67,7 @@ while [[ $# -gt 0 ]]; do
     --sim-end) SIM_ARGS="$SIM_ARGS --lockstep_end_time=$2"; shift ;;
     --lcm-port) LCM_PORT="$2"; shift ;;
     --omp-threads) SIM_ENV="OMP_NUM_THREADS=$2"; shift ;;
+    --driver) DRIVER="$2"; shift ;;
     *) echo "unknown argument $1"; exit 2 ;;
   esac
   shift
@@ -140,6 +142,9 @@ start() {  # start <name> <command...>: run in its own process group
   bazel-bin/examples/deform/franka_visualizer --is_simulation=true  # LCM_DEFAULT_URL
 start franka_osc bazel-bin/examples/deform/franka_osc_controller --is_simulation=true "$LCM_ARG"
 C3_CMD=(bazel-bin/examples/deform/franka_deform_controller --is_simulation=true "$LCM_ARG" $C3_ARGS)
+# --driver "<cmd>": run <cmd> (given --lcm_url=...) instead of the C3
+# controller, e.g. a scripted EE motion (analysis/press_test.py, T-029).
+[[ -n $DRIVER ]] && C3_CMD=($DRIVER "$LCM_ARG")
 if [[ $GDB_CONTROLLER == 1 ]]; then
   C3_CMD=(gdb -q -batch -ex "handle SIGPIPE nostop noprint pass" -ex run \
           -ex "thread apply all bt" --args "${C3_CMD[@]}")

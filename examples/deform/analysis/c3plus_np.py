@@ -105,10 +105,14 @@ class C3PlusNP:
         Et = [y[self._idx(i)[3]:self._idx(i)[3] + self.nl] for i in range(self.N)]
         return X, Lm, U, Et
 
-    def solve(self, x0, W, admm_iter=3, rho_scale=3.0, verbose=False):
+    def solve(self, x0, W, admm_iter=3, rho_scale=3.0, verbose=False,
+              dl0=None, de0=None):
+        """dl0, de0: optional initial projections (unscaled lambda / eta),
+        to warm-start ADMM in a chosen contact mode."""
         N, nl = self.N, self.nl
         Gl = [W["Gl"].copy() for _ in range(N)]; Ge = [W["Ge"].copy() for _ in range(N)]
-        dl = [np.zeros(nl) for _ in range(N)]; de = [np.zeros(nl) for _ in range(N)]
+        dl = [np.zeros(nl) if dl0 is None else dl0 / self.s for _ in range(N)]
+        de = [np.zeros(nl) if de0 is None else de0 / self.s for _ in range(N)]
         wl = [np.zeros(nl) for _ in range(N)]; we = [np.zeros(nl) for _ in range(N)]
         hist = []
         for it in range(admm_iter):

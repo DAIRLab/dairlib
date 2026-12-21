@@ -9,12 +9,14 @@ EE position target (TRACKING_TRAJECTORY_ACTOR, same 5-knot format as the
 controller) and replies on ELASTOPLASTIC_SC3_DEBUG so the sim continues.
 The simulator logs the MPM contact force on each body (MPM_BODY_FORCES).
 
-Motion (EE sphere center):
-  0 - t_move     straight line from the EE start to (x, y, top + r + clear)
-  t_move + 1 s   hold, then descend at --speed to (top + r - --depth)
-  --hold s       hold at the bottom, then rise at --speed and hold 1 s
-(top = highest particle at the first MPM message; x, y = particle centroid
-unless --xy is given.)
+Motion (EE sphere center), for each press point (x, y) in turn:
+  t_move s       straight line to (x, y, top + r + clear)
+  1 s            hold, then descend at --speed to (top + r - --depth), or to
+                 (--bottom-z + r)
+  --hold s       hold at the bottom, then rise at --speed
+(top = highest particle once the dough has settled (t >= 1 s); the default
+single point is the particle centroid, or --xy.)  --points "x,y;x,y" gives a
+press sequence: a scripted baseline (E-044).
 
 Usage (from ~/dairlib):
   examples/deform/run_sim_headless.sh 2000 --lockstep 0.25 --sim-end 30 \
@@ -59,6 +61,10 @@ def main():
     p.add_argument("--hold", type=float, default=3.0)
     p.add_argument("--t-move", type=float, default=3.0)
     p.add_argument("--xy", type=float, nargs=2, default=None)
+    p.add_argument("--points", default=None,
+                   help='press sequence "x,y;x,y;..." [m] (default: one at --xy)')
+    p.add_argument("--bottom-z", type=float, default=None,
+                   help="[m] lowest height of the EE sphere's bottom (overrides --depth)")
     a, _ = p.parse_known_args()
     lc = lcm.LCM(a.lcm_url) if a.lcm_url else lcm.LCM()
     st = {"top": None, "xy": None}
@@ -76,26 +82,41 @@ def main():
         print(f"press_test: top {st['top']:.4f} m, xy {np.round(st['xy'], 4)}",
               flush=True)
 
+    def waypoints():
+        """(time, EE center) knots of the whole motion, built once the dough
+        top is known; linear interpolation in between."""
+        if a.points:
+            xys = [np.array([float(v) for v in q.split(",")])
+                   for q in a.points.split(";")]
+        else:
+            xys = [st["xy"]]
+        z_above = st["top"] + R_EE + a.clear
+        z_bottom = (a.bottom_z + R_EE if a.bottom_z is not None
+                    else st["top"] + R_EE - a.depth)
+        travel = (z_above - z_bottom) / a.speed
+        k = [(0.0, EE_START.copy())]
+        t = a.t_move
+        for xy in xys:
+            above = np.r_[xy, z_above]
+            k.append((t, above)); t += 1.0
+            k.append((t, above)); t += travel
+            k.append((t, np.r_[xy, z_bottom])); t += a.hold
+            k.append((t, np.r_[xy, z_bottom])); t += travel
+            k.append((t, above)); t += a.t_move
+        return k
+
     def path(t):
         if st["top"] is None:
             return EE_START.copy()
-        above = np.r_[st["xy"], st["top"] + R_EE + a.clear]
-        bottom = np.r_[st["xy"], st["top"] + R_EE - a.depth]
-        travel = (above[2] - bottom[2]) / a.speed
-        t1 = a.t_move; t2 = t1 + 1.0; t3 = t2 + travel; t4 = t3 + a.hold
-        t5 = t4 + travel
-        if t < t1:
-            s = t / t1
-            return (1 - s) * EE_START + s * above
-        if t < t2:
-            return above
-        if t < t3:
-            return above + (t - t2) / travel * (bottom - above)
-        if t < t4:
-            return bottom
-        if t < t5:
-            return bottom + (t - t4) / travel * (above - bottom)
-        return above
+        if st.get("k") is None:
+            st["k"] = waypoints()
+            print("press_test: knots", [(round(tk, 2), np.round(q, 4).tolist())
+                                        for tk, q in st["k"]], flush=True)
+        k = st["k"]
+        for (t0, q0), (t1, q1) in zip(k[:-1], k[1:]):
+            if t < t1:
+                return q0 + max(t - t0, 0) / (t1 - t0) * (q1 - q0)
+        return k[-1][1]
 
     def on_state(ch, data):
         m = lcmt_robot_output.decode(data)

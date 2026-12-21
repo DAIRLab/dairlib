@@ -392,6 +392,9 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
   vector<std::string> sample_errors(num_total_samples);
   vector<char> press_won(num_total_samples, 0);  // T-032
   vector<int> press_choice(num_total_samples, -1);
+  const bool rank_by_improvement =
+      elastoplastic_sc3_options_.rank_by_predicted_improvement.value_or(false);
+  vector<double> hold_costs(num_total_samples, 0.0);
   // T-032 commit: the latched press, replanned at the current location.
   const int latch = (press_commit_ && is_doing_c3_) ? press_latch_ : -1;
   bool latch_done = false;
@@ -497,6 +500,18 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
 
     double c3_cost = cost_trajectory_pair.first;
     all_sample_dynamically_feasible_plans_.at(i) = cost_trajectory_pair.second;
+    if (rank_by_improvement) {
+      // Holding still at the sample: the EE reference stays at x0.
+      vector<VectorXd> x_hold(N_ + 1, test_state);
+      for (int k = 1; k <= N_; k++) x_hold[k].segment(n_q_, 3).setZero();
+      hold_costs[i] =
+          CalcCostFromPlan(cost_type, test_system,
+                           lcs_candidates_for_cost.at(i), c3_costmat,
+                           x_desired, x_hold,
+                           vector<VectorXd>(N_, VectorXd::Zero(n_u_)),
+                           force_tracking_disabled, false)
+              .first;
+    }
 
     // T-032: screen the press plans with the same rollout and cost on the
     // planning LCS (N steps), score the best one on the cost LCS as the C3
@@ -594,6 +609,14 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
                                sample_errors[i]);
     }
     all_sample_costs_[i] = std::numeric_limits<double>::infinity();
+  }
+  if (rank_by_improvement) {
+    const double ref = hold_costs[SampleIndex::kCurrentLocation];
+    for (int i = 0; i < num_total_samples; i++) {
+      if (std::isfinite(all_sample_costs_[i])) {
+        all_sample_costs_[i] += ref - hold_costs[i];
+      }
+    }
   }
   auto c3_end = std::chrono::high_resolution_clock::now();
   std::chrono::duration<double, std::milli> duration_ms = c3_end - c3_start;

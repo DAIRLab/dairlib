@@ -84,6 +84,13 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // without it, presses alternate with C3 holds and each press segment waits
   // out the whole progress window.
   std::optional<bool> candidate_press_commit;
+  // T-032 / T-007: if true, samples are ranked by their predicted improvement
+  // over doing nothing: cost_i - hold_i + hold_current, where hold_i is the
+  // ranking cost of holding the EE still at sample i (same rollout, same
+  // model).  With the 9th vertex every sample has its own p, so its absolute
+  // shape cost depends on where p lies (E-060: side samples whose p lies on a
+  // target face looked best while doing nothing); the difference does not.
+  std::optional<bool> rank_by_predicted_improvement;
 
   int num_internal_contacts;  // resolved from g_internal_slack.size()
   ElastoPlasticLCSFactoryOptions ep_lcs_factory_options;
@@ -111,6 +118,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(candidate_press_depths));
     a->Visit(DRAKE_NVP(candidate_press_floor_offset));
     a->Visit(DRAKE_NVP(candidate_press_commit));
+    a->Visit(DRAKE_NVP(rank_by_predicted_improvement));
 
     num_internal_contacts = g_internal_slack.size();
 

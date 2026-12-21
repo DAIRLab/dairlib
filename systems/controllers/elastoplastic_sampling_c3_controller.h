@@ -172,6 +172,12 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   // T-032: candidate press plans (empty: off).
   std::vector<std::pair<double, double>> press_candidates_;  // (force, depth)
   double press_floor_offset_{0.0175};
+  bool press_commit_{false};
+  // The committed press (index into press_candidates_) and its age in plans.
+  mutable int press_latch_{-1};
+  mutable int press_latch_age_{0};
+  static constexpr int kMaxPressLatchPlans{12};
+  static constexpr double kPressFloorTolerance{0.002};
   // Highest point of the target surface on the vertical line through (x, y).
   std::optional<double> TargetTopZ(double x, double y) const;
   // A press plan replaces the C3 plan only if cheaper by this fraction.

@@ -77,6 +77,13 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // the scripted press grid; default 0.0175).  E-056: without it, presses dug
   // the EE to the platform.  No press where no target lies under the EE.
   std::optional<double> candidate_press_floor_offset;
+  // T-032: if true, a press plan that wins at the current location in C3
+  // mode is committed: it is replanned from the current state every step,
+  // whatever C3 says, until the EE is within 2 mm of the floor or 12 plans
+  // (3 s at 4 Hz) have passed; then SC3 repositions at once.  E-057 to E-059:
+  // without it, presses alternate with C3 holds and each press segment waits
+  // out the whole progress window.
+  std::optional<bool> candidate_press_commit;
 
   int num_internal_contacts;  // resolved from g_internal_slack.size()
   ElastoPlasticLCSFactoryOptions ep_lcs_factory_options;
@@ -103,6 +110,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(candidate_press_forces));
     a->Visit(DRAKE_NVP(candidate_press_depths));
     a->Visit(DRAKE_NVP(candidate_press_floor_offset));
+    a->Visit(DRAKE_NVP(candidate_press_commit));
 
     num_internal_contacts = g_internal_slack.size();
 

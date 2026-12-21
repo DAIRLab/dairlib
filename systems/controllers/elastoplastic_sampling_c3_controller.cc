@@ -137,6 +137,8 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
     press_floor_offset_ =
         elastoplastic_sc3_options_.candidate_press_floor_offset.value_or(
             0.0175);
+    press_commit_ =
+        elastoplastic_sc3_options_.candidate_press_commit.value_or(false);
     std::cout << "T-032: scoring " << press_candidates_.size()
               << " candidate press plans per sample" << std::endl;
   }
@@ -389,6 +391,10 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
   // sample, record it, and handle it after the loop.
   vector<std::string> sample_errors(num_total_samples);
   vector<char> press_won(num_total_samples, 0);  // T-032
+  vector<int> press_choice(num_total_samples, -1);
+  // T-032 commit: the latched press, replanned at the current location.
+  const int latch = (press_commit_ && is_doing_c3_) ? press_latch_ : -1;
+  bool latch_done = false;
 #pragma omp parallel for num_threads(num_threads_to_use_)
   for (int i = 0; i < num_total_samples; i++) {
    try {
@@ -496,7 +502,24 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
     // planning LCS (N steps), score the best one on the cost LCS as the C3
     // plan was, and keep it if it is cheaper by a margin (ties happen when
     // the EE is off the dough: both plans then leave the object as it is).
-    if (!press_candidates_.empty()) {
+    if (latch >= 0 && i == SampleIndex::kCurrentLocation) {
+      auto [x_ref, u_ref] = PressPlan(test_state, press_candidates_[latch].first,
+                                      press_candidates_[latch].second);
+      const bool at_floor =
+          x_ref.empty() || x_ref.back()(2) >= test_state(2) - kPressFloorTolerance;
+      if (at_floor || press_latch_age_ >= kMaxPressLatchPlans) {
+        latch_done = true;
+      } else {
+        auto [cost_l, XX_l] = CalcCostFromPlan(
+            cost_type, test_system, lcs_candidates_for_cost.at(i), c3_costmat,
+            x_desired, x_ref, u_ref, force_tracking_disabled, false);
+        test_c3_object->OverrideSolution(x_ref, u_ref);
+        all_sample_dynamically_feasible_plans_.at(i) = XX_l;
+        c3_cost = cost_l;
+        press_won[i] = true;
+        press_choice[i] = latch;
+      }
+    } else if (!press_candidates_.empty()) {
       double best_screen = std::numeric_limits<double>::infinity();
       int best_press = -1;
       vector<VectorXd> best_x, best_u;
@@ -535,6 +558,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
         }
         c3_cost = best_press_cost;
         press_won[i] = true;
+        press_choice[i] = best_press;
       }
     }
 
@@ -611,6 +635,31 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
     force_c3_mode = true;
   }
 
+  // T-032 commit: latch a press that won at the current location; hold C3
+  // mode while it runs; once it is done, reposition at once.
+  bool press_latched_now = false;
+  bool press_finished_now = false;
+  if (press_commit_ && is_doing_c3_) {
+    if (latch >= 0 && !latch_done) {
+      press_latch_age_++;
+      press_latched_now = true;
+    } else if (latch >= 0 && latch_done) {
+      std::cout << "T-032: committed press done after " << press_latch_age_
+                << " plans" << std::endl;
+      press_latch_ = -1;
+      press_latch_age_ = 0;
+      press_finished_now = true;
+    } else if (press_choice[SampleIndex::kCurrentLocation] >= 0) {
+      press_latch_ = press_choice[SampleIndex::kCurrentLocation];
+      press_latch_age_ = 1;
+      press_latched_now = true;
+    }
+  } else {
+    press_latch_ = -1;
+    press_latch_age_ = 0;
+  }
+  if (press_latched_now) force_c3_mode = true;
+
   // Determine whether to do C3 or reposition.
   mode_switch_reason_ = ModeSwitchReason::kNoSwitch;
   double curr_cost = all_sample_costs_[SampleIndex::kCurrentLocation];
@@ -624,6 +673,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
     bool print_current_node_cost = radio_out->channel[6];
     KeepTrackOfC3ModeProgress(x_lcs_curr, x_lcs_final_des, met_minimum_progress,
                               print_current_node_cost);
+    if (press_finished_now) met_minimum_progress = false;  // T-032 commit
 
     // Switch to repositioning if fixed goals have all been met.
     if (achieved_fixed_goal_) {

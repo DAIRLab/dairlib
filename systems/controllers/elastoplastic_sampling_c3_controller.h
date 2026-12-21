@@ -209,6 +209,11 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   // Empty where no target lies under the EE center.
   std::optional<double> PressFloorZ(double x, double y) const;
   bool press_tool_floor_{false};
+  // Target top heights on a kTopGrid grid from target_top_grid_lo_ (-inf: no
+  // target there); filled when press_tool_floor_ is set.
+  static constexpr double kTopGrid{0.001};
+  Eigen::Vector2d target_top_grid_lo_;
+  Eigen::MatrixXd target_top_grid_;
   static constexpr double kEERadius{0.0195};
   // T-042: with probability surface_sample_fraction, moves each candidate
   // state's EE over the dough's top surface (see the option).

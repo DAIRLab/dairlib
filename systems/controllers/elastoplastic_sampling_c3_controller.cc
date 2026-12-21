@@ -157,6 +157,21 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
             0.0175);
     press_tool_floor_ =
         elastoplastic_sc3_options_.candidate_press_tool_floor.value_or(false);
+    if (press_tool_floor_) {
+      target_top_grid_lo_ =
+          shape_target_->lo().head(2) + Vector2d::Constant(1e-5);
+      const Vector2d span = shape_target_->hi().head(2) - target_top_grid_lo_;
+      target_top_grid_.resize(static_cast<int>(span(0) / kTopGrid) + 1,
+                              static_cast<int>(span(1) / kTopGrid) + 1);
+      for (int i = 0; i < target_top_grid_.rows(); i++) {
+        for (int j = 0; j < target_top_grid_.cols(); j++) {
+          target_top_grid_(i, j) =
+              TargetTopZ(target_top_grid_lo_(0) + i * kTopGrid,
+                         target_top_grid_lo_(1) + j * kTopGrid)
+                  .value_or(-std::numeric_limits<double>::infinity());
+        }
+      }
+    }
     press_commit_ =
         elastoplastic_sc3_options_.candidate_press_commit.value_or(false);
     const int n_push = press_candidates_.size() -
@@ -1161,17 +1176,24 @@ std::optional<double> ElastoPlasticSC3Controller::PressFloorZ(double x,
   const std::optional<double> top = TargetTopZ(x, y);
   if (!top.has_value()) return top;
   if (!press_tool_floor_) return *top + press_floor_offset_;
-  // Rest the sphere on the target: over points d within its radius, the
-  // center must be at least sqrt(r^2 - |d|^2) above the target surface.
+  // Rest the sphere on the target: over surface points d within its radius,
+  // the center must be at least sqrt(r^2 - |d|^2) above the surface.
   double z = *top + kEERadius;
-  for (int ring = 1; ring <= 4; ring++) {
-    const double d = 0.24 * ring * kEERadius;
-    const double lift = std::sqrt(kEERadius * kEERadius - d * d);
-    for (int k = 0; k < 12; k++) {
-      const double a = 2 * M_PI * k / 12;
-      const std::optional<double> t =
-          TargetTopZ(x + d * std::cos(a), y + d * std::sin(a));
-      if (t.has_value()) z = std::max(z, *t + lift);
+  const auto& g = target_top_grid_;
+  const auto range = [](double c, double lo, int n) {
+    return std::pair<int, int>(
+        std::max(0, static_cast<int>(std::ceil((c - kEERadius - lo) / kTopGrid))),
+        std::min(n - 1,
+                 static_cast<int>(std::floor((c + kEERadius - lo) / kTopGrid))));
+  };
+  const auto [i0, i1] = range(x, target_top_grid_lo_(0), g.rows());
+  const auto [j0, j1] = range(y, target_top_grid_lo_(1), g.cols());
+  for (int i = i0; i <= i1; i++) {
+    const double dx = target_top_grid_lo_(0) + i * kTopGrid - x;
+    for (int j = j0; j <= j1; j++) {
+      const double dy = target_top_grid_lo_(1) + j * kTopGrid - y;
+      const double h2 = kEERadius * kEERadius - dx * dx - dy * dy;
+      if (h2 > 0) z = std::max(z, g(i, j) + std::sqrt(h2));  // -inf: no target
     }
   }
   return z - (kEERadius - press_floor_offset_);

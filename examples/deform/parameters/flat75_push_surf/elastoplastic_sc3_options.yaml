@@ -253,3 +253,4 @@ reposition_when_plan_holds: 0.01   # T-035: reposition after 2 plans that predic
 surface_sample_fraction: 0.6   # T-042
 surface_sample_excess_power: 1.0   # T-042
 candidate_press_tool_floor: true   # T-042
+sample_buffer_local_retention: 0.002   # T-042: drop samples whose nearest dough moved

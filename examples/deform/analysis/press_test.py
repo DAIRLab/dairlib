@@ -74,13 +74,23 @@ def sphere_rest_height(points, xy):
     return (points[2, s] + np.sqrt(R_EE ** 2 - d2[s])).max() if s.any() else np.nan
 
 
-def top_surface_samples(V, F, step=0.0025):
+def top_surface_samples(V, F, step=0.0015):
     """(3 x N) samples of the mesh's top surface on an xy grid."""
-    out = []
-    for x in np.arange(V[:, 0].min() + 1e-4, V[:, 0].max(), step):
-        for y in np.arange(V[:, 1].min() + 1e-4, V[:, 1].max(), step):
-            out.append((x, y, top_height(V, F, np.array([x, y]))))
-    return np.array(out).T
+    T = V[F]
+    a, b, c = T[:, 0], T[:, 1], T[:, 2]
+    d = ((b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) -
+         (c[:, 0] - a[:, 0]) * (b[:, 1] - a[:, 1]))
+    a, b, c, d = (q[np.abs(d) > 1e-14] for q in (a, b, c, d))
+    ax = [np.arange(V[:, k].min() + 1e-5, V[:, k].max(), step) for k in (0, 1)]
+    X = np.stack(np.meshgrid(*ax, indexing="ij"), -1).reshape(-1, 1, 2)
+    dx, dy = X[..., 0] - a[:, 0], X[..., 1] - a[:, 1]
+    u = (dx * (c[:, 1] - a[:, 1]) - (c[:, 0] - a[:, 0]) * dy) / d
+    v = ((b[:, 0] - a[:, 0]) * dy - dx * (b[:, 1] - a[:, 1])) / d
+    z = a[:, 2] + u * (b[:, 2] - a[:, 2]) + v * (c[:, 2] - a[:, 2])
+    z[(u < -1e-9) | (v < -1e-9) | (u + v > 1 + 1e-9)] = -np.inf
+    z = z.max(axis=1)
+    ok = np.isfinite(z)
+    return np.c_[X[ok, 0], z[ok]].T
 
 
 def block(name, t, pts):

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include "common/file_utils.h"
 
 #include "drake/common/yaml/yaml_read_archive.h"
@@ -44,6 +46,11 @@ struct SamplingC3RepositionParams {
 
   /// Piecewise-linear-specific parameters.
   double pwl_waypoint_height;
+  /// Optional (T-039): if set, the waypoints sit this far above the higher of
+  /// the current EE height and the target height, capped at
+  /// pwl_waypoint_height, so short hops between samples on top of an object
+  /// do not climb to the fixed waypoint height.
+  std::optional<double> pwl_waypoint_clearance;
 
   double max_tilt_angle;  // angle of ee tilt in degrees
 
@@ -59,6 +66,7 @@ struct SamplingC3RepositionParams {
     a->Visit(DRAKE_NVP(circle_radius));
     a->Visit(DRAKE_NVP(circle_height));
     a->Visit(DRAKE_NVP(pwl_waypoint_height));
+    a->Visit(DRAKE_NVP(pwl_waypoint_clearance));
     a->Visit(DRAKE_NVP(max_tilt_angle));
   }
 };

@@ -1,4 +1,5 @@
 #include "reposition.h"
+#include <algorithm>
 
 #include "drake/common/trajectories/piecewise_polynomial.h"
 
@@ -398,10 +399,16 @@ void RepositionPiecewiseLinear(
   Eigen::Vector3d current_ee_location = x_lcs.head(3);
 
   // Define the waypoints for the three-leg repositioning.
+  double waypoint_height = reposition_params.pwl_waypoint_height;
+  if (reposition_params.pwl_waypoint_clearance.has_value()) {
+    waypoint_height = std::min(
+        waypoint_height, std::max(current_ee_location(2), repos_target(2)) +
+                             *reposition_params.pwl_waypoint_clearance);
+  }
   Eigen::Vector3d waypoint_above_ee = current_ee_location;
-  waypoint_above_ee(2) = reposition_params.pwl_waypoint_height;
+  waypoint_above_ee(2) = waypoint_height;
   Eigen::Vector3d waypoint_above_sample = repos_target;
-  waypoint_above_sample(2) = reposition_params.pwl_waypoint_height;
+  waypoint_above_sample(2) = waypoint_height;
 
   knots.col(0) = x_lcs;
   int i = 1;
@@ -440,7 +447,7 @@ void RepositionPiecewiseLinear(
   // repos_target. Really this doesn't even get used because it enters
   // the use_straight_line condition before then.
   int leg2_i = i;
-  double dstep1 = (i - leg1_i) * step_size - dist_to_wp2;
+  double dstep1 = dstep0 + (i - leg1_i) * step_size - dist_to_wp2;
   double dist_to_goal = (waypoint_above_sample - repos_target).norm();
   while ((dstep1 + (i - leg2_i) * step_size < dist_to_goal) && (i < N)) {
     Eigen::Vector3d straight_line_point =

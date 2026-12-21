@@ -147,6 +147,7 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
       elastoplastic_sc3_options_.reposition_when_plan_holds.value_or(-1);
   stall_requires_better_sample_ =
       elastoplastic_sc3_options_.stall_requires_better_sample.value_or(false);
+  t039_diag_ = std::getenv("DEFORM_T039_DIAG") != nullptr;
   if (plan_holds_margin_ >= 0) {
     std::cout << "T-035: reposition when the current plan predicts less than "
               << 100 * plan_holds_margin_ << "% improvement over holding"
@@ -571,6 +572,17 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
         std::tie(best_press_cost, best_XX) = CalcCostFromPlan(
             cost_type, test_system, lcs_candidates_for_cost.at(i), c3_costmat,
             x_desired, best_x, best_u, force_tracking_disabled, false);
+      }
+      if (t039_diag_ && i == SampleIndex::kCurrentLocation) {
+        // T-039 diagnostic: why a press wins or not at the current location.
+        const std::optional<double> top = TargetTopZ(test_state(0), test_state(1));
+        std::cout << "T-039: " << (is_doing_c3_ ? "C3" : "repos")
+                  << " ee_meas " << ee_position_curr_.transpose()
+                  << " x0 " << test_state.head(3).transpose() << " top "
+                  << (top ? *top : -1.0) << " floor "
+                  << (top ? *top + press_floor_offset_ : -1.0) << " press "
+                  << (best_press >= 0 ? best_press_cost : -1.0) << " c3 "
+                  << c3_cost << " hold " << hold_costs[i] << std::endl;
       }
       if (best_press >= 0 &&
           best_press_cost < c3_cost - press_win_margin_ * std::abs(c3_cost)) {

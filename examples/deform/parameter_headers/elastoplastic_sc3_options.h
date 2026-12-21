@@ -59,6 +59,8 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // Creep acts on net force minus the rest load under gravity (see
   // ElastoPlasticLCSFactoryOptions::plastic_creep_gravity_compensation).
   std::optional<bool> plastic_creep_gravity_compensation;
+  // No push-out for external contacts that start in penetration (T-025).
+  std::optional<bool> clamp_penetration;
 
   int num_internal_contacts;  // resolved from g_internal_slack.size()
   ElastoPlasticLCSFactoryOptions ep_lcs_factory_options;
@@ -81,6 +83,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(plastic_flow_damping));
     a->Visit(DRAKE_NVP(plastic_creep_compliance));
     a->Visit(DRAKE_NVP(plastic_creep_gravity_compensation));
+    a->Visit(DRAKE_NVP(clamp_penetration));
 
     num_internal_contacts = g_internal_slack.size();
 
@@ -270,5 +273,6 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     ep_lcs_factory_options->plastic_creep_compliance = plastic_creep_compliance;
     ep_lcs_factory_options->plastic_creep_gravity_compensation =
         plastic_creep_gravity_compensation;
+    ep_lcs_factory_options->clamp_penetration = clamp_penetration;
   }
 };

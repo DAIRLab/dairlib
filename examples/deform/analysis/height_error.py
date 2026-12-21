@@ -40,6 +40,7 @@ class HeightTarget:
               for a, b in zip(self.lo[:2], self.hi[:2])]
         self.xy = np.stack(np.meshgrid(*ax, indexing="ij"), -1).reshape(-1, 2)
         z = np.array([top_height(target, x, y) for x, y in self.xy])
+        self.h_raw = z  # target surface height, not probed
         self.h = self.probed(np.c_[self.xy, z])
         self.carved = self.h < self.hi[2] - 0.005
         self.rim = ~self.carved

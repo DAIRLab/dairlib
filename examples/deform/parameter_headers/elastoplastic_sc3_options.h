@@ -77,6 +77,10 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // the scripted press grid; default 0.0175).  E-056: without it, presses dug
   // the EE to the platform.  No press where no target lies under the EE.
   std::optional<double> candidate_press_floor_offset;
+  // T-048: if true, rollouts of the hold, press and push plans first try the
+  // contact modes of recent solves (c3 LCSSimulateConfig::mode_guesses), which
+  // is several times faster than Lemke.
+  std::optional<bool> rollout_guesses_contact_mode;
   // T-046, ablation: if true, the C3 plan of every sample is replaced by
   // holding still, so only the press and push primitives act on the dough.
   std::optional<bool> ablate_c3_plan;
@@ -195,6 +199,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(candidate_press_forces));
     a->Visit(DRAKE_NVP(candidate_press_depths));
     a->Visit(DRAKE_NVP(candidate_press_floor_offset));
+    a->Visit(DRAKE_NVP(rollout_guesses_contact_mode));
     a->Visit(DRAKE_NVP(ablate_c3_plan));
     a->Visit(DRAKE_NVP(candidate_press_taper_force));
     a->Visit(DRAKE_NVP(candidate_press_commit));

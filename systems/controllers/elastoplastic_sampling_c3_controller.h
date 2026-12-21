@@ -68,8 +68,8 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
       const std::vector<Eigen::VectorXd>& x_desired,
       const std::vector<Eigen::VectorXd>& x_plan,
       const std::vector<Eigen::VectorXd>& u_plan,
-      const bool& force_tracking_disabled,
-      const bool& print_cost_breakdown) const;
+      const bool& force_tracking_disabled, const bool& print_cost_breakdown,
+      std::vector<std::vector<int>>* mode_guesses = nullptr) const;
 
   // T-032: the press plan (x_ref, u_ref) for a sample state: EE reference
   // descending by depth over the horizon, but not below the press floor

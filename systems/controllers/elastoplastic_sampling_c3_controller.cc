@@ -568,32 +568,38 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
       test_c3_object->Solve(test_state);
     }
 
-    std::pair<double, vector<VectorXd>> cost_trajectory_pair = CalcCost(
-        cost_type, lcs_candidates_for_cost.at(i), c3_costmat, test_c3_object,
-        force_tracking_disabled, print_cost_breakdown || verbose_);
+    // T-048: recent contact modes on the planning LCS and on the cost LCS.
+    // Kept per sample, so that plans do not depend on thread scheduling.
+    vector<vector<int>> plan_modes, cost_modes;
+    const bool guess_modes =
+        elastoplastic_sc3_options_.rollout_guesses_contact_mode.value_or(false);
+    vector<vector<int>>* plan_guesses = guess_modes ? &plan_modes : nullptr;
+    vector<vector<int>>* cost_guesses = guess_modes ? &cost_modes : nullptr;
 
-    double c3_cost = cost_trajectory_pair.first;
-    all_sample_dynamically_feasible_plans_.at(i) = cost_trajectory_pair.second;
+    double c3_cost = 0;
+    const bool ablate_c3 =
+        elastoplastic_sc3_options_.ablate_c3_plan.value_or(false);
+    if (!ablate_c3) {
+      std::tie(c3_cost, all_sample_dynamically_feasible_plans_.at(i)) =
+          CalcCost(cost_type, lcs_candidates_for_cost.at(i), c3_costmat,
+                   test_c3_object, force_tracking_disabled,
+                   print_cost_breakdown || verbose_);
+    }
     if (need_hold_costs) {
       // Holding still at the sample: the EE reference stays at x0.
       vector<VectorXd> x_hold(N_ + 1, test_state);
       for (int k = 1; k <= N_; k++) x_hold[k].segment(n_q_, 3).setZero();
-      hold_costs[i] =
-          CalcCostFromPlan(cost_type, test_system,
-                           lcs_candidates_for_cost.at(i), c3_costmat,
-                           x_desired, x_hold,
-                           vector<VectorXd>(N_, VectorXd::Zero(n_u_)),
-                           force_tracking_disabled, false)
-              .first;
+      const vector<VectorXd> u_hold(N_, VectorXd::Zero(n_u_));
+      auto [hold_cost, XX_hold] = CalcCostFromPlan(
+          cost_type, test_system, lcs_candidates_for_cost.at(i), c3_costmat,
+          x_desired, x_hold, u_hold, force_tracking_disabled, false,
+          cost_guesses);
+      hold_costs[i] = hold_cost;
       // T-046 ablation: holding still takes the place of the C3 plan.
-      if (elastoplastic_sc3_options_.ablate_c3_plan.value_or(false)) {
-        const vector<VectorXd> u_hold(N_, VectorXd::Zero(n_u_));
+      if (ablate_c3) {
         test_c3_object->OverrideSolution(x_hold, u_hold);
-        std::tie(c3_cost, all_sample_dynamically_feasible_plans_.at(i)) =
-            CalcCostFromPlan(cost_type, test_system,
-                             lcs_candidates_for_cost.at(i), c3_costmat,
-                             x_desired, x_hold, u_hold,
-                             force_tracking_disabled, false);
+        c3_cost = hold_cost;
+        all_sample_dynamically_feasible_plans_.at(i) = XX_hold;
       }
     }
 
@@ -613,7 +619,8 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
       if (!at_floor && press_latch_age_ < max_age) {
         std::tie(cost_l, XX_l) = CalcCostFromPlan(
             cost_type, test_system, lcs_candidates_for_cost.at(i), c3_costmat,
-            x_desired, x_ref, u_ref, force_tracking_disabled, false);
+            x_desired, x_ref, u_ref, force_tracking_disabled, false,
+            cost_guesses);
       }
       // T-040: a push also ends once it predicts no improvement over holding.
       const bool push_holds =
@@ -638,7 +645,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
         const double cost_k =
             CalcCostFromPlan(cost_type, test_system, test_system, c3_costmat,
                              x_desired, x_ref, u_ref, force_tracking_disabled,
-                             false)
+                             false, plan_guesses)
                 .first;
         if (cost_k < best_screen) {
           best_screen = cost_k;
@@ -652,7 +659,8 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
       if (best_press >= 0) {
         std::tie(best_press_cost, best_XX) = CalcCostFromPlan(
             cost_type, test_system, lcs_candidates_for_cost.at(i), c3_costmat,
-            x_desired, best_x, best_u, force_tracking_disabled, false);
+            x_desired, best_x, best_u, force_tracking_disabled, false,
+            cost_guesses);
       }
       if (t039_diag_ && i == SampleIndex::kCurrentLocation) {
         // T-039 diagnostic: why a press wins or not at the current location.
@@ -1374,7 +1382,8 @@ ElastoPlasticSC3Controller::CalcCostFromPlan(
     const c3::LCS& lcs_for_cost, const c3::C3::CostMatrices& cost_mats,
     const vector<VectorXd>& x_desired, const vector<VectorXd>& x_plan,
     const vector<VectorXd>& u_plan, const bool& force_tracking_disabled,
-    const bool& print_cost_breakdown) const {
+    const bool& print_cost_breakdown,
+    vector<vector<int>>* mode_guesses) const {
   DRAKE_THROW_UNLESS(static_cast<int>(x_plan.size()) == N_ + 1);
   DRAKE_THROW_UNLESS(static_cast<int>(u_plan.size()) == N_);
   // Initialize the cost-driving trajectories to match the plan.
@@ -1389,6 +1398,7 @@ ElastoPlasticSC3Controller::CalcCostFromPlan(
   auto simulate_config = c3::LCSSimulateConfig();
   simulate_config.regularized = true;
   simulate_config.min_exp = -8;
+  simulate_config.mode_guesses = mode_guesses;
 
   // Compute the states and controls to use for cost computation, and change the
   // cost matrices if necessary.

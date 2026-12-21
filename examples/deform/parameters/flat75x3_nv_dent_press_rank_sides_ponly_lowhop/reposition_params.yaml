@@ -32,5 +32,5 @@ max_tilt_angle: 20
 
 # Piecewise-linear-specific parameters.
 pwl_waypoint_height: 0.25
-pwl_waypoint_clearance: 0.03  # T-039: hop 3 cm above the higher endpoint, capped at the height above
+pwl_waypoint_clearance: 0.04  # T-039: waypoint max(target z + 4 cm, EE z), capped at the height above
 

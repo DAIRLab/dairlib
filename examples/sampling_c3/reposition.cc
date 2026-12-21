@@ -401,9 +401,14 @@ void RepositionPiecewiseLinear(
   // Define the waypoints for the three-leg repositioning.
   double waypoint_height = reposition_params.pwl_waypoint_height;
   if (reposition_params.pwl_waypoint_clearance.has_value()) {
+    // Clearance is added to the target height only: this trajectory is
+    // replanned every control step, so a clearance over the current EE height
+    // would ratchet up to the cap while the EE climbs.  An EE already higher
+    // keeps its height for the lateral leg (never descend before it).
     waypoint_height = std::min(
-        waypoint_height, std::max(current_ee_location(2), repos_target(2)) +
-                             *reposition_params.pwl_waypoint_clearance);
+        waypoint_height,
+        std::max(repos_target(2) + *reposition_params.pwl_waypoint_clearance,
+                 current_ee_location(2)));
   }
   Eigen::Vector3d waypoint_above_ee = current_ee_location;
   waypoint_above_ee(2) = waypoint_height;

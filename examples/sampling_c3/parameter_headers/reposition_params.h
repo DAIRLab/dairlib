@@ -46,10 +46,10 @@ struct SamplingC3RepositionParams {
 
   /// Piecewise-linear-specific parameters.
   double pwl_waypoint_height;
-  /// Optional (T-039): if set, the waypoints sit this far above the higher of
-  /// the current EE height and the target height, capped at
-  /// pwl_waypoint_height, so short hops between samples on top of an object
-  /// do not climb to the fixed waypoint height.
+  /// Optional (T-039): if set, the waypoints sit at max(target height + this
+  /// clearance, current EE height), capped at pwl_waypoint_height, so short
+  /// hops between samples on top of an object do not climb to the fixed
+  /// waypoint height.
   std::optional<double> pwl_waypoint_clearance;
 
   double max_tilt_angle;  // angle of ee tilt in degrees

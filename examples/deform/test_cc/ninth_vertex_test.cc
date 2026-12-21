@@ -120,6 +120,28 @@ TEST_F(NinthVertexTest, PAtACornerKeepsPositiveYieldForces) {
   }
 }
 
+TEST_F(NinthVertexTest, DentJointsResistTheFaceNormalWithTheGivenYield) {
+  // p on the middle of the top face (z = +0.03): the dent joints go to the
+  // 4 bottom nodes, and their yields' normal components sum to dent_yield.
+  const Vector3d p(0, 0, 0.03);
+  const auto att = AttachNinthVertex(topo_, nodes_, Particles(p), p);
+  auto conn = NinthVertexDynamics(att, nodes_, 2e4, 1e3, 1000, 1e-6, 0.01,
+                                  SpringConstantMethods::kVanGelder);
+  const double mass = conn.mass;
+  ApplyNinthVertexDentJoints(att, nodes_, 2.2, 2e4, 1e3, 0.01, &conn);
+  double normal = 0;
+  for (int c = 0; c < 4; c++) {
+    const Vector3d e = nodes_.col(conn.nodes[c]) - p;
+    EXPECT_LT(nodes_(2, conn.nodes[c]), 0);  // a bottom node
+    EXPECT_NEAR(conn.rest_lengths[c], e.norm(), 1e-12);
+    EXPECT_NEAR(conn.spring_constants[c],
+                conn.yield_forces[c] * 2e4 / (e.norm() * 1e3), 1e-9);
+    normal += conn.yield_forces[c] * std::abs(e.normalized()(2));
+  }
+  EXPECT_NEAR(normal, 2.2, 1e-9);
+  EXPECT_EQ(conn.mass, mass);
+}
+
 TEST(ClosestPointOnBoxSurfaceTest, OutsideClampsInsideGoesToNearestFace) {
   const Vector3d lo(0, 0, 0), hi(1, 2, 3);
   EXPECT_TRUE(ClosestPointOnBoxSurface(lo, hi, Vector3d(0.5, 1, 5))

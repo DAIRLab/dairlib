@@ -228,6 +228,42 @@ NinthVertexConnections NinthVertexDynamics(
   return conn;
 }
 
+void ApplyNinthVertexDentJoints(const NinthVertexAttachment& attachment,
+                                const Matrix3Xd& nodes, double dent_yield,
+                                double youngs_modulus, double yield_stress,
+                                double min_length,
+                                NinthVertexConnections* conn) {
+  const auto& t = attachment.face_triangles[0];
+  Eigen::Vector3d n = (nodes.col(t[1]) - nodes.col(t[0]))
+                          .cross(nodes.col(t[2]) - nodes.col(t[0]));
+  if (n.norm() < 1e-12) return;  // degenerate face: keep the face joints
+  n.normalize();
+  std::array<int, 4> others{};
+  int m = 0;
+  for (int i = 0; i < nodes.cols() && m < 4; i++) {
+    if (std::find(attachment.face_nodes.begin(), attachment.face_nodes.end(),
+                  i) == attachment.face_nodes.end()) {
+      others[m++] = i;
+    }
+  }
+  if (m != 4) return;
+  std::array<double, 4> lengths{};
+  double normal_sum = 0;
+  for (int c = 0; c < 4; c++) {
+    const Eigen::Vector3d e = nodes.col(others[c]) - attachment.p;
+    lengths[c] = std::max(e.norm(), min_length);
+    normal_sum += std::abs(n.dot(e)) / lengths[c];
+  }
+  if (normal_sum < 1e-6) return;
+  conn->nodes = others;
+  for (int c = 0; c < 4; c++) {
+    conn->rest_lengths[c] = lengths[c];
+    conn->yield_forces[c] = dent_yield / normal_sum;
+    conn->spring_constants[c] = conn->yield_forces[c] * youngs_modulus /
+                                (lengths[c] * yield_stress);
+  }
+}
+
 Eigen::Vector3d ClosestPointOnBoxSurface(const Eigen::Vector3d& lo,
                                          const Eigen::Vector3d& hi,
                                          const Eigen::Vector3d& q) {

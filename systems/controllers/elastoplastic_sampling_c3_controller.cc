@@ -2,6 +2,7 @@
 
 #include <cstdlib>
 #include <fstream>
+#include <cmath>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -1304,12 +1305,21 @@ void ElastoPlasticSC3Controller::AttachNinthVertexToSamples(
     const Vector3d ee = state.head(3);
     const NinthVertexAttachment attachment =
         AttachNinthVertex(*ninth_vertex_topology_, hex_nodes, particles, ee);
-    const NinthVertexConnections connections = NinthVertexDynamics(
+    NinthVertexConnections connections = NinthVertexDynamics(
         attachment, hex_nodes, reduced_model_params_.youngs_modulus,
         reduced_model_params_.yield_stress, reduced_model_params_.density,
         reduced_model_params_.ninth_vertex_min_volume,
         reduced_model_params_.ninth_vertex_min_mass,
         reduced_model_params_.spring_constant_method);
+    if (reduced_model_params_.ninth_vertex_dent_yield.value_or(0) > 0) {
+      ApplyNinthVertexDentJoints(
+          attachment, hex_nodes,
+          reduced_model_params_.ninth_vertex_dent_yield.value(),
+          reduced_model_params_.youngs_modulus,
+          reduced_model_params_.yield_stress,
+          std::cbrt(reduced_model_params_.ninth_vertex_min_volume),
+          &connections);
+    }
     state.segment(3 + 3 * p_node, 3) = attachment.p;
     state.segment(n_q_ + 3 + 3 * p_node, 3).setZero();
 

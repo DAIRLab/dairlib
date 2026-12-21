@@ -87,6 +87,22 @@ NinthVertexConnections NinthVertexDynamics(
     double youngs_modulus, double yield_stress, double density,
     double min_volume, double min_mass, SpringConstantMethods method);
 
+/// T-031: dent joints.  p's face-corner connections lie nearly in the face
+/// plane, so in the linearized LCS pushing p along the face normal costs no
+/// force at all (lengths change only to second order).  This replaces them by
+/// connections from p to the 4 nodes NOT on its face (the opposite face),
+/// which run through the body, and sets their yield forces f_i so that the
+/// summed resistance along the face normal n is `dent_yield`:
+/// f_i = dent_yield / sum_j |n . e_j| (e_j: unit vector p -> node j).  The
+/// MPM press tests (E-041, E-042) give a 2.1-2.4 N plateau for the EE sphere.
+/// Spring constants follow from the yields, k = f E / (l sigma_y), as for the
+/// other connections; the mass is unchanged.
+void ApplyNinthVertexDentJoints(const NinthVertexAttachment& attachment,
+                                const Eigen::Matrix3Xd& nodes,
+                                double dent_yield, double youngs_modulus,
+                                double yield_stress, double min_length,
+                                NinthVertexConnections* connections);
+
 /// T-007 (1): the C3 target of p.  p is the dough point closest to a query
 /// point q (the EE or a sample), so its target is the point of the target
 /// shape's surface closest to q.  For an axis-aligned box target [lo, hi]:

@@ -1,6 +1,7 @@
 #include "mpm_model_reducer.h"
 
 #include <algorithm>
+#include <cmath>
 #include <iostream>
 
 #include "common/eigen_utils.h"
@@ -382,10 +383,16 @@ void NinthVertexAugmenter::OutputNetwork(
   }
   const NinthVertexAttachment attachment =
       AttachNinthVertex(topology_, nodes, particles, ee_position);
-  const NinthVertexConnections connections = NinthVertexDynamics(
+  NinthVertexConnections connections = NinthVertexDynamics(
       attachment, nodes, params_.youngs_modulus, params_.yield_stress,
       params_.density, params_.ninth_vertex_min_volume,
       params_.ninth_vertex_min_mass, params_.spring_constant_method);
+  if (params_.ninth_vertex_dent_yield.value_or(0) > 0) {
+    ApplyNinthVertexDentJoints(
+        attachment, nodes, params_.ninth_vertex_dent_yield.value(),
+        params_.youngs_modulus, params_.yield_stress,
+        std::cbrt(params_.ninth_vertex_min_volume), &connections);
+  }
 
   output->num_points = n_hex + 1;
   output->points.push_back({static_cast<float>(attachment.p(0)),

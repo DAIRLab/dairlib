@@ -1,4 +1,6 @@
 
+#include <exception>
+#include <iostream>
 #include <dairlib/lcmt_elastoplastic_network.hpp>
 #include <dairlib/lcmt_material_points.hpp>
 #include <dairlib/lcmt_radio_out.hpp>
@@ -517,4 +519,22 @@ int DoMain(int argc, char* argv[]) {
 
 }  // namespace dairlib
 
-int main(int argc, char* argv[]) { return dairlib::DoMain(argc, argv); }
+int main(int argc, char* argv[]) {
+  // Print the exception that reaches std::terminate (e.g. one thrown inside
+  // an OpenMP region), which otherwise aborts without a message.
+  std::set_terminate([]() {
+    if (auto e = std::current_exception()) {
+      try {
+        std::rethrow_exception(e);
+      } catch (const std::exception& ex) {
+        std::cerr << "[franka_deform_controller] terminate: " << ex.what()
+                  << std::endl;
+      } catch (...) {
+        std::cerr << "[franka_deform_controller] terminate: unknown exception"
+                  << std::endl;
+      }
+    }
+    std::abort();
+  });
+  return dairlib::DoMain(argc, argv);
+}

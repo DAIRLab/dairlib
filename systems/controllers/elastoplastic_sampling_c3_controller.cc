@@ -2,6 +2,9 @@
 
 #include <cstdlib>
 #include <fstream>
+#include <limits>
+#include <stdexcept>
+#include <string>
 
 #include "c3/core/c3_miqp.h"
 #include "c3/core/c3_plus.h"
@@ -352,8 +355,13 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
 
   // Parallelize over computing C3 costs for each sample.
   auto c3_start = std::chrono::high_resolution_clock::now();
+  // An exception must not escape the OpenMP region (that calls
+  // std::terminate, which killed runs in E-031 and E-035).  Catch it per
+  // sample, record it, and handle it after the loop.
+  vector<std::string> sample_errors(num_total_samples);
 #pragma omp parallel for num_threads(num_threads_to_use_)
   for (int i = 0; i < num_total_samples; i++) {
+   try {
     bool print_cost_breakdown =
         radio_out->channel[7] && (i == SampleIndex::kCurrentLocation);
 
@@ -469,6 +477,23 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
       all_sample_costs_[i] += progress_params_.finished_reposition_cost;
       finished_reposition_flag_ = false;
     }
+   } catch (const std::exception& e) {
+    sample_errors[i] = e.what();
+   } catch (...) {
+    sample_errors[i] = "unknown exception";
+   }
+  }
+  // A failed sample other than the current location gets infinite cost so it
+  // is never chosen; a failed current-location sample cannot be recovered.
+  for (int i = 0; i < num_total_samples; i++) {
+    if (sample_errors[i].empty()) continue;
+    std::cerr << "[ElastoPlasticSamplingC3] sample " << i
+              << " failed: " << sample_errors[i] << std::endl;
+    if (i == SampleIndex::kCurrentLocation) {
+      throw std::runtime_error("current-location sample failed: " +
+                               sample_errors[i]);
+    }
+    all_sample_costs_[i] = std::numeric_limits<double>::infinity();
   }
   auto c3_end = std::chrono::high_resolution_clock::now();
   std::chrono::duration<double, std::milli> duration_ms = c3_end - c3_start;
@@ -681,6 +706,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
   // Update C3 objects and intermediates for current and best samples.
   c3_curr_plan_ = c3_objects.at(SampleIndex::kCurrentLocation);
   c3_best_plan_ = c3_objects.at(best_sample_index_);
+  if (c3_best_plan_ == nullptr) c3_best_plan_ = c3_curr_plan_;  // all failed
 
   // TODO If doing warmstarting, will need to save z, delta, and w vectors.
 

@@ -51,7 +51,9 @@ def find_log(path):
 
 
 def load_goal(run_dir):
-    goal_file = op.join(run_dir, "goal_params.yaml")
+    goal_file = op.join(run_dir, "c3_params_override", "goal_params.yaml")
+    if not op.exists(goal_file):  # override sets without their own goal
+        goal_file = op.join(run_dir, "goal_params.yaml")
     if not op.exists(goal_file):
         goal_file = op.join(DAIR_PATH, "examples/deform/parameters/goal_params.yaml")
         print(f"warning: using current {goal_file}, not the run's copy")

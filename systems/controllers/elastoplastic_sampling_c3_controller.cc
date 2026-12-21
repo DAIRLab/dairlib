@@ -1118,14 +1118,8 @@ ElastoPlasticSC3Controller::PushPlan(const VectorXd& x0, double force,
   if (dir.norm() < 0.01) return {};
   if (along_goal) {
     // Push along the goal displacement, from behind the dough only.
-    Eigen::Vector2d goal = Eigen::Vector2d::Zero();
-    int n = 0;
-    for (const Eigen::Matrix3d& T : shape_target_->triangles()) {
-      for (int c = 0; c < 3; c++) goal += T.col(c).head(2);
-      n += 3;
-    }
-    if (n == 0) return {};
-    Eigen::Vector2d disp = goal / n - centroid;
+    if (shape_target_->triangles().empty()) return {};
+    Eigen::Vector2d disp = TargetCentroidXY() - centroid;
     if (disp.norm() < 0.005) return {};
     disp.normalize();
     if (dir.dot(disp) <= 0) return {};  // the EE is not behind the dough
@@ -1199,6 +1193,46 @@ std::optional<double> ElastoPlasticSC3Controller::PressFloorZ(double x,
   return z - (kEERadius - press_floor_offset_);
 }
 
+Vector2d ElastoPlasticSC3Controller::TargetCentroidXY() const {
+  Vector2d goal = Vector2d::Zero();
+  int n = 0;
+  for (const Eigen::Matrix3d& T : shape_target_->triangles()) {
+    for (int c = 0; c < 3; c++) goal += T.col(c).head(2);
+    n += 3;
+  }
+  return goal / std::max(n, 1);
+}
+
+Vector3d ElastoPlasticSC3Controller::SideSurfaceSample(
+    const Eigen::Matrix3Xd& particles) const {
+  const Vector2d centroid = particles.topRows(2).rowwise().mean();
+  const double z =
+      particles.row(2).minCoeff() +
+      elastoplastic_sc3_options_.surface_side_height.value_or(0.025);
+  const Vector2d disp = TargetCentroidXY() - centroid;
+  Vector2d d;
+  while (true) {  // rejection sampling; acceptance is at least 1/11
+    const double a = RandomUniform(-M_PI, M_PI);
+    d << std::cos(a), std::sin(a);
+    if (disp.norm() < 0.005) break;
+    const double c = std::max(-d.dot(disp.normalized()), 0.0);
+    if (RandomUniform(0, 1.1) < 0.1 + c * c) break;
+  }
+  // Slide the sphere in along -d until it touches the particles.
+  double reach = 0;
+  for (int j = 0; j < particles.cols(); j++) {
+    const Vector2d r = particles.col(j).head(2) - centroid;
+    const double lateral = d.x() * r.y() - d.y() * r.x();
+    const double dz = particles(2, j) - z;
+    const double h2 = kEERadius * kEERadius - lateral * lateral - dz * dz;
+    if (h2 > 0) reach = std::max(reach, r.dot(d) + std::sqrt(h2));
+  }
+  Vector3d ee;
+  ee << centroid + d * (reach + sampling_params_.sample_projection_clearance),
+      z;
+  return ee;
+}
+
 void ElastoPlasticSC3Controller::ReplaceWithSurfaceSamples(
     const Eigen::Matrix3Xd& particles, vector<VectorXd>* states) const {
   DRAKE_THROW_UNLESS(shape_target_.has_value());
@@ -1250,7 +1284,23 @@ void ElastoPlasticSC3Controller::ReplaceWithSurfaceSamples(
     return cells[std::min<size_t>(it - cdf.begin(), cells.size() - 1)];
   };
   for (VectorXd& state : *states) {
-    if (RandomUniform(0, 1) >= fraction) continue;
+    if (RandomUniform(0, 1) >= fraction) {
+      if (RandomUniform(0, 1) >=
+          elastoplastic_sc3_options_.surface_side_fraction.value_or(0)) {
+        continue;
+      }
+      for (int k = 0; k < sampling_params_.max_attempts; k++) {
+        VectorXd candidate = state;
+        candidate.head(3) = SideSurfaceSample(particles);
+        if (SampleIsAcceptable(candidate, sampling_params_,
+                               elastoplastic_sc3_options_,
+                               unsuccessful_sample_buffer_)) {
+          state = candidate;
+          break;
+        }
+      }
+      continue;
+    }
     for (int attempt = 0; attempt < sampling_params_.max_attempts; attempt++) {
       const Vector2d xy =
           draw_cell() + kCell * Vector2d(RandomUniform(-0.5, 0.5),

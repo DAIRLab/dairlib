@@ -215,6 +215,10 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   Eigen::Vector2d target_top_grid_lo_;
   Eigen::MatrixXd target_top_grid_;
   static constexpr double kEERadius{0.0195};
+  // Mean of the target triangles' vertices, xy (as PushPlan's goal).
+  Eigen::Vector2d TargetCentroidXY() const;
+  // T-044: a sample beside the dough's outline (see surface_side_fraction).
+  Eigen::Vector3d SideSurfaceSample(const Eigen::Matrix3Xd& particles) const;
   // T-042: with probability surface_sample_fraction, moves each candidate
   // state's EE over the dough's top surface (see the option).
   void ReplaceWithSurfaceSamples(const Eigen::Matrix3Xd& particles,

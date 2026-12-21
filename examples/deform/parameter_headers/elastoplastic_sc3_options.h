@@ -138,6 +138,16 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // EE would travel from touching the dough to the press floor.  0 (default):
   // uniform over the footprint.
   std::optional<double> surface_sample_excess_power;
+  // T-044: of the samples not placed on top, this fraction is placed beside
+  // the dough's outline instead of near a support node: the EE center sits
+  // surface_side_height above the lowest particle, sample_projection_clearance
+  // from touching the particles, on the ray from the particles' xy centroid in
+  // a direction drawn with weight 0.1 + max(cos a, 0)^2, a being the angle
+  // to the side opposite the goal displacement (uniform once the centroid is
+  // within 5 mm of the target's).  E-108: the first push, by far the most
+  // valuable plan, was proposed only after 5 presses had spread the dough.
+  std::optional<double> surface_side_fraction;
+  std::optional<double> surface_side_height;  // [m], default 0.025
   // T-042: if true, the press floor is the lowest EE height at which the EE
   // sphere (less candidate_press_floor_offset's 2 mm overshoot) stays out of
   // the target shape, not just out of the target right under its center.  The
@@ -184,6 +194,8 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(stall_requires_better_sample));
     a->Visit(DRAKE_NVP(surface_sample_fraction));
     a->Visit(DRAKE_NVP(surface_sample_excess_power));
+    a->Visit(DRAKE_NVP(surface_side_fraction));
+    a->Visit(DRAKE_NVP(surface_side_height));
     a->Visit(DRAKE_NVP(candidate_press_tool_floor));
     a->Visit(DRAKE_NVP(sample_buffer_local_retention));
 

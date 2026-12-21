@@ -52,7 +52,14 @@ def find_log(path):
 
 def load_goal(run_dir):
     goal_file = op.join(run_dir, "c3_params_override", "goal_params.yaml")
-    if not op.exists(goal_file):  # override sets without their own goal
+    override = op.join(run_dir, "c3_params_override",
+                       "deform_controller_params.yaml")
+    if not op.exists(goal_file) and op.exists(override):
+        # An override set that points at another set's goal (e.g. flat75/).
+        with open(override) as f:
+            path = yaml.safe_load(f)["goal_params_file"]
+        goal_file = op.join(DAIR_PATH, path)
+    if not op.exists(goal_file):
         goal_file = op.join(run_dir, "goal_params.yaml")
     if not op.exists(goal_file):
         goal_file = op.join(DAIR_PATH, "examples/deform/parameters/goal_params.yaml")

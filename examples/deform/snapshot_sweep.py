@@ -57,6 +57,10 @@ DAIRLIB_COPY = [
     "examples/sampling_c3/shared_parameters",
     "common/parameters",
     "bazel-bin/examples/deform/franka_deform_controller",
+    # c3's solver yamls are read during solves; the live runfiles link into
+    # the bazel cache's external/c3+, which a c3 re-pin re-fetches (E-037
+    # seed 29 died on a missing solver_options_default.yaml, Dec 21).
+    "bazel-bin/examples/deform/franka_deform_controller.runfiles/c3+",
     "bazel-bin/examples/deform/franka_osc_controller",
     "bazel-bin/examples/deform/franka_visualizer",
 ]

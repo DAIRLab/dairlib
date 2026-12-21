@@ -235,4 +235,4 @@ u_eta_position_list: [[]]
 
 # T-022: viscoplastic flow [N s/m] and creep compliance [(m/s)/N].
 plastic_flow_damping: 50
-plastic_creep_compliance: 0.05
+plastic_creep_compliance: 0.05   # net-force form since c3 92acca8

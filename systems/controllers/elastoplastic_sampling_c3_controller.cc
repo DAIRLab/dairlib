@@ -1213,6 +1213,20 @@ void ElastoPlasticSC3Controller::KeepTrackOfC3ModeProgress(
   } else if (best_progress_steps_ago_ > num_control_loops_to_wait) {
     met_minimum_progress = false;
   }
+  // Regression guard (T-027): a C3 segment that makes the node cost clearly
+  // worse is cut off at once instead of after the whole progress window.
+  if (progress_params_.max_c3_cost_increase_frac.has_value() &&
+      progress_params_.max_c3_cost_increase_frac.value() > 0 &&
+      lowest_node_current_cost_ > 0 &&
+      curr_node_cost >
+          (1.0 + progress_params_.max_c3_cost_increase_frac.value()) *
+              lowest_node_current_cost_) {
+    if (met_minimum_progress) {
+      std::cout << "C3 made the node cost " << curr_node_cost / lowest_node_current_cost_
+                << "x its segment minimum" << std::endl;
+    }
+    met_minimum_progress = false;
+  }
 }
 
 void ElastoPlasticSC3Controller::ResetProgressMetrics() const {

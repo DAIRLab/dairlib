@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include "common/file_utils.h"
 
 #include "drake/common/yaml/yaml_read_archive.h"
@@ -65,6 +67,11 @@ struct SamplingC3ProgressParams {
   double hyst_c3_to_repos_frac_position;
   double hyst_repos_to_c3_frac_position;
   double hyst_repos_to_repos_frac_position;
+  // Optional (deform, T-027): leave C3 mode as soon as the configuration
+  // (node) cost exceeds its lowest value in the current C3 segment by this
+  // fraction, instead of waiting out the progress window.  Unset or <= 0:
+  // off.
+  std::optional<double> max_c3_cost_increase_frac;
 
   template <typename Archive>
   void Serialize(Archive* a) {
@@ -91,5 +98,6 @@ struct SamplingC3ProgressParams {
     a->Visit(DRAKE_NVP(hyst_c3_to_repos_frac_position));
     a->Visit(DRAKE_NVP(hyst_repos_to_c3_frac_position));
     a->Visit(DRAKE_NVP(hyst_repos_to_repos_frac_position));
+    a->Visit(DRAKE_NVP(max_c3_cost_increase_frac));
   }
 };

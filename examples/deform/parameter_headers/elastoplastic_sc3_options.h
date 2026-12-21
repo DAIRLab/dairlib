@@ -84,6 +84,17 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // without it, presses alternate with C3 holds and each press segment waits
   // out the whole progress window.
   std::optional<bool> candidate_press_commit;
+  // T-040: candidate push plans, scored and committed like press plans.  At
+  // a sample whose EE is below the highest support node (beside the dough),
+  // the EE reference moves horizontally toward the support nodes' xy
+  // centroid by distance [m] over the horizon, with a feedforward horizontal
+  // force [N] in that direction.  E-075: C3's own lateral pushes stay at
+  // 0.5-0.9 N, below the ~1.5 N that slides the MPM dough (E-072), so the
+  // dough never translates after the first 30 s.  A committed push ends
+  // after 8 plans, once it no longer predicts an improvement over holding,
+  // or when the EE is no longer beside the dough.
+  std::optional<std::vector<double>> candidate_push_forces;
+  std::optional<std::vector<double>> candidate_push_distances;
   // T-032 / T-007: if true, samples are ranked by their predicted improvement
   // over doing nothing: cost_i - hold_i + hold_current, where hold_i is the
   // ranking cost of holding the EE still at sample i (same rollout, same
@@ -129,6 +140,8 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(candidate_press_depths));
     a->Visit(DRAKE_NVP(candidate_press_floor_offset));
     a->Visit(DRAKE_NVP(candidate_press_commit));
+    a->Visit(DRAKE_NVP(candidate_push_forces));
+    a->Visit(DRAKE_NVP(candidate_push_distances));
     a->Visit(DRAKE_NVP(rank_by_predicted_improvement));
     a->Visit(DRAKE_NVP(reposition_when_plan_holds));
     a->Visit(DRAKE_NVP(stall_requires_better_sample));

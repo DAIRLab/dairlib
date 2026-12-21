@@ -78,6 +78,15 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   // floor.
   std::pair<std::vector<Eigen::VectorXd>, std::vector<Eigen::VectorXd>>
   PressPlan(const Eigen::VectorXd& x0, double force, double depth) const;
+  // T-040: the push plan: EE reference moving horizontally toward the
+  // support nodes' xy centroid by distance over the horizon, feedforward
+  // horizontal force toward it.  Empty unless the EE is below the highest
+  // support node and at least 1 cm (xy) from the centroid.
+  std::pair<std::vector<Eigen::VectorXd>, std::vector<Eigen::VectorXd>>
+  PushPlan(const Eigen::VectorXd& x0, double force, double distance) const;
+  // Candidate k (press or push) at a sample state.
+  std::pair<std::vector<Eigen::VectorXd>, std::vector<Eigen::VectorXd>>
+  CandidatePlan(const Eigen::VectorXd& x0, int k) const;
 
   // Don't override the parent class version, since they differ in input
   // arguments.  Instead, keep the parent and child versions private from each
@@ -171,6 +180,8 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
 
   // T-032: candidate press plans (empty: off).
   std::vector<std::pair<double, double>> press_candidates_;  // (force, depth)
+  std::vector<char> candidate_is_push_;  // T-040: per press_candidates_ entry
+  static constexpr int kMaxPushLatchPlans{8};
   double press_floor_offset_{0.0175};
   bool press_commit_{false};
   // The committed press (index into press_candidates_) and its age in plans.

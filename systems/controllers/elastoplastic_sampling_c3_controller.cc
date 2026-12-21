@@ -122,6 +122,16 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
     for (double f : *elastoplastic_sc3_options_.candidate_press_forces) {
       for (double d : *elastoplastic_sc3_options_.candidate_press_depths) {
         press_candidates_.emplace_back(f, d);
+        candidate_is_push_.push_back(0);
+      }
+    }
+  }
+  if (elastoplastic_sc3_options_.candidate_push_forces.has_value() &&
+      elastoplastic_sc3_options_.candidate_push_distances.has_value()) {
+    for (double f : *elastoplastic_sc3_options_.candidate_push_forces) {
+      for (double d : *elastoplastic_sc3_options_.candidate_push_distances) {
+        press_candidates_.emplace_back(f, d);
+        candidate_is_push_.push_back(1);
       }
     }
   }
@@ -139,8 +149,11 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
             0.0175);
     press_commit_ =
         elastoplastic_sc3_options_.candidate_press_commit.value_or(false);
-    std::cout << "T-032: scoring " << press_candidates_.size()
-              << " candidate press plans per sample" << std::endl;
+    const int n_push = std::count(candidate_is_push_.begin(),
+                                  candidate_is_push_.end(), 1);
+    std::cout << "T-032: scoring " << press_candidates_.size() - n_push
+              << " candidate press plans and " << n_push
+              << " push plans (T-040) per sample" << std::endl;
   }
 
   plan_holds_margin_ =
@@ -530,16 +543,26 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
     // plan was, and keep it if it is cheaper by a margin (ties happen when
     // the EE is off the dough: both plans then leave the object as it is).
     if (latch >= 0 && i == SampleIndex::kCurrentLocation) {
-      auto [x_ref, u_ref] = PressPlan(test_state, press_candidates_[latch].first,
-                                      press_candidates_[latch].second);
+      auto [x_ref, u_ref] = CandidatePlan(test_state, latch);
+      const bool is_push = candidate_is_push_[latch];
       const bool at_floor =
-          x_ref.empty() || x_ref.back()(2) >= test_state(2) - kPressFloorTolerance;
-      if (at_floor || press_latch_age_ >= kMaxPressLatchPlans) {
-        latch_done = true;
-      } else {
-        auto [cost_l, XX_l] = CalcCostFromPlan(
+          x_ref.empty() ||
+          (!is_push && x_ref.back()(2) >= test_state(2) - kPressFloorTolerance);
+      const int max_age = is_push ? kMaxPushLatchPlans : kMaxPressLatchPlans;
+      double cost_l = 0;
+      vector<VectorXd> XX_l;
+      if (!at_floor && press_latch_age_ < max_age) {
+        std::tie(cost_l, XX_l) = CalcCostFromPlan(
             cost_type, test_system, lcs_candidates_for_cost.at(i), c3_costmat,
             x_desired, x_ref, u_ref, force_tracking_disabled, false);
+      }
+      // T-040: a push also ends once it predicts no improvement over holding.
+      const bool push_holds =
+          is_push && need_hold_costs && !XX_l.empty() &&
+          cost_l > hold_costs[i] - press_win_margin_ * std::abs(hold_costs[i]);
+      if (at_floor || press_latch_age_ >= max_age || push_holds) {
+        latch_done = true;
+      } else {
         test_c3_object->OverrideSolution(x_ref, u_ref);
         all_sample_dynamically_feasible_plans_.at(i) = XX_l;
         c3_cost = cost_l;
@@ -551,8 +574,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
       int best_press = -1;
       vector<VectorXd> best_x, best_u;
       for (size_t k = 0; k < press_candidates_.size(); k++) {
-        auto [x_ref, u_ref] = PressPlan(test_state, press_candidates_[k].first,
-                                        press_candidates_[k].second);
+        auto [x_ref, u_ref] = CandidatePlan(test_state, k);
         if (x_ref.empty()) continue;
         const double cost_k =
             CalcCostFromPlan(cost_type, test_system, test_system, c3_costmat,
@@ -589,7 +611,9 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
         test_c3_object->OverrideSolution(best_x, best_u);
         all_sample_dynamically_feasible_plans_.at(i) = best_XX;
         if (i == SampleIndex::kCurrentLocation) {
-          std::cout << "T-032: press plan (" << press_candidates_[best_press].first
+          std::cout << "T-032: "
+                    << (candidate_is_push_[best_press] ? "push" : "press")
+                    << " plan (" << press_candidates_[best_press].first
                     << " N, " << 1e3 * press_candidates_[best_press].second
                     << " mm) beats C3 at the current location: "
                     << best_press_cost << " vs " << c3_cost << std::endl;
@@ -1034,6 +1058,40 @@ ElastoPlasticSC3Controller::PressPlan(const VectorXd& x0, double force,
   }
   for (int k = 0; k < N_; k++) u_ref[k](2) = -force;
   return {x_ref, u_ref};
+}
+
+std::pair<vector<VectorXd>, vector<VectorXd>>
+ElastoPlasticSC3Controller::PushPlan(const VectorXd& x0, double force,
+                                     double distance) const {
+  // Support nodes: positions 3 .. 3 + 3 n_hex of the LCS state.
+  double top = -std::numeric_limits<double>::infinity();
+  Eigen::Vector2d centroid = Eigen::Vector2d::Zero();
+  for (int j = 0; j < n_hex_nodes_; j++) {
+    const Eigen::Vector3d node = x0.segment(3 + 3 * j, 3);
+    top = std::max(top, node(2));
+    centroid += node.head(2) / n_hex_nodes_;
+  }
+  if (x0(2) >= top) return {};
+  Eigen::Vector2d dir = centroid - x0.head(2);
+  if (dir.norm() < 0.01) return {};
+  dir.normalize();
+  vector<VectorXd> x_ref(N_ + 1, x0);
+  vector<VectorXd> u_ref(N_, VectorXd::Zero(n_u_));
+  for (int k = 1; k <= N_; k++) {
+    x_ref[k].head(2) = x0.head(2) + dir * distance * k / N_;
+    x_ref[k].segment(n_q_, 3).setZero();
+    x_ref[k].segment(n_q_, 2) = dir * distance / (N_ * dt_);
+  }
+  for (int k = 0; k < N_; k++) u_ref[k].head(2) = force * dir;
+  return {x_ref, u_ref};
+}
+
+std::pair<vector<VectorXd>, vector<VectorXd>>
+ElastoPlasticSC3Controller::CandidatePlan(const VectorXd& x0, int k) const {
+  if (candidate_is_push_[k]) {
+    return PushPlan(x0, press_candidates_[k].first, press_candidates_[k].second);
+  }
+  return PressPlan(x0, press_candidates_[k].first, press_candidates_[k].second);
 }
 
 std::optional<double> ElastoPlasticSC3Controller::TargetTopZ(double x,

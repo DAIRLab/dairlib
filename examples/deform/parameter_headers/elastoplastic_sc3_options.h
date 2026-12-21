@@ -145,6 +145,10 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // EE would travel from touching the dough to the press floor.  0 (default):
   // uniform over the footprint.
   std::optional<double> surface_sample_excess_power;
+  // T-047: if true, every fresh draw has at least one sample beside the dough
+  // and one on top (the rest stay random), so a press never wins only because
+  // no pushing position was drawn.
+  std::optional<bool> surface_sample_stratified;
   // T-044: of the samples not placed on top, this fraction is placed beside
   // the dough's outline instead of near a support node: the EE center sits
   // surface_side_height above the lowest particle, sample_projection_clearance
@@ -203,6 +207,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(stall_requires_better_sample));
     a->Visit(DRAKE_NVP(surface_sample_fraction));
     a->Visit(DRAKE_NVP(surface_sample_excess_power));
+    a->Visit(DRAKE_NVP(surface_sample_stratified));
     a->Visit(DRAKE_NVP(surface_side_fraction));
     a->Visit(DRAKE_NVP(surface_side_height));
     a->Visit(DRAKE_NVP(candidate_press_tool_floor));

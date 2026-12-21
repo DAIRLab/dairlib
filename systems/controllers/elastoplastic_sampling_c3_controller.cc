@@ -558,7 +558,14 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
 
     // Solve C3, store resulting object and cost.
     test_c3_object->SetSolverOptions(solver_options_);
-    test_c3_object->Solve(test_state);
+    if (elastoplastic_sc3_options_.ablate_c3_plan.value_or(false)) {
+      // T-046: no solve needed, the hold plan below replaces the solution.
+      test_c3_object->OverrideSolution(
+          vector<VectorXd>(N_, test_state),
+          vector<VectorXd>(N_, VectorXd::Zero(n_u_)));
+    } else {
+      test_c3_object->Solve(test_state);
+    }
 
     std::pair<double, vector<VectorXd>> cost_trajectory_pair = CalcCost(
         cost_type, lcs_candidates_for_cost.at(i), c3_costmat, test_c3_object,
@@ -1305,12 +1312,17 @@ void ElastoPlasticSC3Controller::ReplaceWithSurfaceSamples(
     const auto it = std::upper_bound(cdf.begin(), cdf.end(), r);
     return cells[std::min<size_t>(it - cdf.begin(), cells.size() - 1)];
   };
-  for (VectorXd& state : *states) {
-    if (RandomUniform(0, 1) >= fraction) {
-      if (RandomUniform(0, 1) >=
-          elastoplastic_sc3_options_.surface_side_fraction.value_or(0)) {
-        continue;
-      }
+  const double side_fraction =
+      elastoplastic_sc3_options_.surface_side_fraction.value_or(0);
+  const bool stratify =
+      elastoplastic_sc3_options_.surface_sample_stratified.value_or(false);
+  for (size_t s = 0; s < states->size(); s++) {
+    VectorXd& state = states->at(s);
+    // T-047: the first sample is beside the dough, the second on top.
+    const bool force_side = stratify && s == 0;
+    const bool force_top = stratify && s == 1;
+    if (force_side || (!force_top && RandomUniform(0, 1) >= fraction)) {
+      if (!force_side && RandomUniform(0, 1) >= side_fraction) continue;
       for (int k = 0; k < sampling_params_.max_attempts; k++) {
         VectorXd candidate = state;
         candidate.head(3) = SideSurfaceSample(particles);

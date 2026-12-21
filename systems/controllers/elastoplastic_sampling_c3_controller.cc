@@ -1073,13 +1073,17 @@ ElastoPlasticSC3Controller::PushPlan(const VectorXd& x0, double force,
                                      double distance, bool along_goal) const {
   // Support nodes: positions 3 .. 3 + 3 n_hex of the LCS state.
   double top = -std::numeric_limits<double>::infinity();
+  double bottom = std::numeric_limits<double>::infinity();
   Eigen::Vector2d centroid = Eigen::Vector2d::Zero();
   for (int j = 0; j < n_hex_nodes_; j++) {
     const Eigen::Vector3d node = x0.segment(3 + 3 * j, 3);
     top = std::max(top, node(2));
+    bottom = std::min(bottom, node(2));
     centroid += node.head(2) / n_hex_nodes_;
   }
   if (x0(2) >= top) return {};
+  const auto& max_h = elastoplastic_sc3_options_.candidate_push_max_height;
+  if (max_h.has_value() && x0(2) > bottom + *max_h) return {};
   Eigen::Vector2d dir = centroid - x0.head(2);
   if (dir.norm() < 0.01) return {};
   if (along_goal) {

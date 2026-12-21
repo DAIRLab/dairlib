@@ -454,6 +454,12 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
   const bool rank_by_improvement =
       elastoplastic_sc3_options_.rank_by_predicted_improvement.value_or(false);
   const bool need_hold_costs = rank_by_improvement || plan_holds_margin_ >= 0;
+  if (elastoplastic_sc3_options_.ablate_c3_plan.value_or(false) &&
+      !need_hold_costs) {
+    throw std::runtime_error(
+        "ablate_c3_plan needs improvement ranking or "
+        "reposition_when_plan_holds, which compute the hold plans");
+  }
   vector<double> hold_costs(num_total_samples, 0.0);
   // T-032 commit: the latched press, replanned at the current location.
   const int latch = (press_commit_ && is_doing_c3_) ? press_latch_ : -1;
@@ -571,6 +577,16 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
                            vector<VectorXd>(N_, VectorXd::Zero(n_u_)),
                            force_tracking_disabled, false)
               .first;
+      // T-046 ablation: holding still takes the place of the C3 plan.
+      if (elastoplastic_sc3_options_.ablate_c3_plan.value_or(false)) {
+        const vector<VectorXd> u_hold(N_, VectorXd::Zero(n_u_));
+        test_c3_object->OverrideSolution(x_hold, u_hold);
+        std::tie(c3_cost, all_sample_dynamically_feasible_plans_.at(i)) =
+            CalcCostFromPlan(cost_type, test_system,
+                             lcs_candidates_for_cost.at(i), c3_costmat,
+                             x_desired, x_hold, u_hold,
+                             force_tracking_disabled, false);
+      }
     }
 
     // T-032: screen the press plans with the same rollout and cost on the

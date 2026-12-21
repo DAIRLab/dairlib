@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <queue>
 #include <string>
 #include <vector>
@@ -79,6 +81,18 @@ class SamplingC3Controller : public drake::systems::LeafSystem<double> {
           contact_geoms,
       SamplingC3ControllerParams controller_params, bool verbose = false,
       int n_lambda_internal = 0, bool declare_actor_object_plan_ports = true);
+
+  /// Use a fixed solve time (sim seconds) instead of the measured, filtered
+  /// wall-clock solve time when timestamping plans, predicting the current
+  /// state and capping EE acceleration.  For lockstep simulation, where sim
+  /// time stands still while the controller computes, the true latency is 0:
+  /// timestamping plans by the wall-clock solve time instead tells the robot
+  /// to hold its current state for that long (each plan starts at the
+  /// current state), i.e. most of each control period with slow solves.
+  void UseFixedSolveTime(double solve_time) {
+    fixed_solve_time_ = solve_time;
+    filtered_solve_time_ = solve_time;
+  }
 
   // Input ports
   const drake::systems::InputPort<double>& get_input_port_target() const {
@@ -366,6 +380,7 @@ class SamplingC3Controller : public drake::systems::LeafSystem<double> {
   mutable Eigen::Vector3d ee_position_curr_;
 
   mutable double filtered_solve_time_ = 0;
+  std::optional<double> fixed_solve_time_;
   double solve_time_filter_constant_;
   drake::systems::DiscreteStateIndex plan_start_time_index_;
 

@@ -31,6 +31,11 @@
 # SIGABRT; gdb then prints every thread's backtrace into proc_sampling_c3.txt
 # and the run stops.  (Attaching gdb later is not allowed: ptrace_scope = 1.)
 #
+# Sweep snapshots: run this script from a snapshot made by snapshot_sweep.py
+# (<snap>/dairlib/examples/deform/run_sim_headless.sh, or that run_sweep.sh)
+# to use frozen binaries and parameters; <snap>/dairlib/snapshot_env.sh then
+# points the simulator at its frozen copy.
+#
 # Mirrors franka_sim.pmd's start_experiment script: OSC, then sampling C3, then
 # (50 ms later) the MPM simulator, plus the LCM logger.  Every process's stdout
 # and stderr go to <run dir>/proc_<name>.txt.  The simulator binary runs
@@ -113,6 +118,8 @@ echo "[run_sim_headless] run directory: $RUNDIR"
   echo "c3_args: $C3_ARGS"
   echo "lcm_url: $LCM_URL"
   echo "sim_env: $SIM_ENV"
+  echo "dairlib: $DAIRLIB"
+  [[ -f $DAIRLIB/snapshot_env.sh ]] && echo "snapshot: $(dirname "$DAIRLIB")"
 } >"$RUNDIR/run_info.txt"
 
 # start_logging.py copied the default parameter files; also keep the override's
@@ -146,9 +153,16 @@ sleep 0.05
 #   bash -ic 'conda activate mpm_drake_env && cd ~/mpm_drake/elastoplastic_drake \
 #     && bazel build examples/multibody/deformable/elastoplastic --config=omp'
 SIMBIN=$SIMREPO/bazel-bin/examples/multibody/deformable/elastoplastic
+SIM_SNAP_ENV=""
+if [[ -f $DAIRLIB/snapshot_env.sh ]]; then
+  # Frozen simulator: its own copy of the binary, its bazel shared libraries
+  # (searched before the binary's RUNPATH) and its parameter yamls.
+  source "$DAIRLIB/snapshot_env.sh"
+  SIM_SNAP_ENV="LD_LIBRARY_PATH=$SIM_LIB:\$LD_LIBRARY_PATH DRAKE_RESOURCE_ROOT=$SIM_RESOURCE_ROOT"
+fi
 [[ -x $SIMBIN ]] || { echo "[run_sim_headless] build $SIMBIN first"; exit 1; }
 start simulator bash -ic "conda activate mpm_drake_env && cd $SIMREPO && \
-  exec env $SIM_ENV $SIMBIN $SIM_ARGS '$LCM_ARG'"
+  exec env $SIM_ENV $SIM_SNAP_ENV $SIMBIN $SIM_ARGS '$LCM_ARG'"
 
 # 3. Wait, stopping early if a controller or the simulator dies.
 END=$((SECONDS + WALL_SECONDS))

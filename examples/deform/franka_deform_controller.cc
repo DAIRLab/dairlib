@@ -75,6 +75,11 @@ DEFINE_int32(seed, -1,
 DEFINE_bool(lockstep, false,
             "Drive the controller from <robot_state_channel>_LOCKSTEP, which "
             "the MPM simulator publishes only at its lockstep boundaries.");
+DEFINE_double(lockstep_solve_time, 0.0,
+              "With --lockstep: the solve time [s of sim time] used to "
+              "timestamp plans (the sim is paused while the controller "
+              "computes, so the true latency is 0).  Negative: use the "
+              "measured wall-clock solve time (the behavior before Dec 20).");
 DEFINE_string(lcm_url, "udpm://239.255.76.67:7667?ttl=0",
               "LCM URL with IP, port, and TTL settings");
 
@@ -274,6 +279,11 @@ int DoMain(int argc, char* argv[]) {
       plant_lcs, &plant_lcs_context, *plant_lcs_autodiff,
       plant_lcs_context_ad.get(), external_contact_pair_lists,
       internal_contact_geometries, deform_controller_params);
+  if (FLAGS_lockstep && FLAGS_lockstep_solve_time >= 0) {
+    controller->UseFixedSolveTime(FLAGS_lockstep_solve_time);
+    std::cout << "Lockstep: plans timestamped with a fixed solve time of "
+              << FLAGS_lockstep_solve_time << " s" << std::endl;
+  }
 
   // Wire the controller to existing systems.
   builder.Connect(franka_kinematics->get_output_port_lcs_state(),

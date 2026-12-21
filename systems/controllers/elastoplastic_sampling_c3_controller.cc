@@ -696,8 +696,11 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
   double solve_time =
       std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count() /
       1e6;
-  filtered_solve_time_ = (1 - solve_time_filter_constant_) * solve_time +
-                         (solve_time_filter_constant_)*filtered_solve_time_;
+  filtered_solve_time_ =
+      fixed_solve_time_.has_value()
+          ? *fixed_solve_time_
+          : (1 - solve_time_filter_constant_) * solve_time +
+                (solve_time_filter_constant_)*filtered_solve_time_;
 
   return drake::systems::EventStatus::Succeeded();
 }

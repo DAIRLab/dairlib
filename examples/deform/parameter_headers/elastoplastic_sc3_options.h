@@ -97,6 +97,11 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // cost for 2 plans in a row (not during a committed press).  The progress
   // window (8.8 s) otherwise waits out plans that predict holding (E-064).
   std::optional<double> reposition_when_plan_holds;
+  // T-038: if true, a finished committed press or a T-035 hold repositions
+  // only when some sample predicts more improvement than the current
+  // location (E-073: two thirds of repositions went to samples no better
+  // than staying, then switched straight back).
+  std::optional<bool> stall_requires_better_sample;
 
   int num_internal_contacts;  // resolved from g_internal_slack.size()
   ElastoPlasticLCSFactoryOptions ep_lcs_factory_options;
@@ -126,6 +131,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(candidate_press_commit));
     a->Visit(DRAKE_NVP(rank_by_predicted_improvement));
     a->Visit(DRAKE_NVP(reposition_when_plan_holds));
+    a->Visit(DRAKE_NVP(stall_requires_better_sample));
 
     num_internal_contacts = g_internal_slack.size();
 

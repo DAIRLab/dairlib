@@ -181,6 +181,7 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   // improvement over holding for kPlanHoldsStreak plans (negative: off).
   double plan_holds_margin_{-1};
   mutable int plan_holds_streak_{0};
+  bool stall_requires_better_sample_{false};  // T-038
   static constexpr int kPlanHoldsStreak{2};
   static constexpr double kPressFloorTolerance{0.002};
   // Highest point of the target surface on the vertical line through (x, y).

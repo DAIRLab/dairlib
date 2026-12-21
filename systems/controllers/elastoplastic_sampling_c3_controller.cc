@@ -145,6 +145,8 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
 
   plan_holds_margin_ =
       elastoplastic_sc3_options_.reposition_when_plan_holds.value_or(-1);
+  stall_requires_better_sample_ =
+      elastoplastic_sc3_options_.stall_requires_better_sample.value_or(false);
   if (plan_holds_margin_ >= 0) {
     std::cout << "T-035: reposition when the current plan predicts less than "
               << 100 * plan_holds_margin_ << "% improvement over holding"
@@ -707,7 +709,16 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
     bool print_current_node_cost = radio_out->channel[6];
     KeepTrackOfC3ModeProgress(x_lcs_curr, x_lcs_final_des, met_minimum_progress,
                               print_current_node_cost);
-    if (press_finished_now) met_minimum_progress = false;  // T-032 commit
+    // T-038: with stall_requires_better_sample, a finished press or a plan
+    // that predicts holding repositions only to a sample that predicts more
+    // improvement than the current location; otherwise C3 mode stays (new
+    // samples are drawn every plan).
+    const bool stall_needs_better = stall_requires_better_sample_;
+    bool stalled = false;
+    if (press_finished_now) {  // T-032 commit
+      if (stall_needs_better) stalled = true;
+      else met_minimum_progress = false;
+    }
     // T-035: the plan at the current location predicts holding.
     if (plan_holds_margin_ >= 0) {
       const double hold = hold_costs[SampleIndex::kCurrentLocation];
@@ -716,8 +727,9 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
       plan_holds_streak_ = (holds && !press_latched_now) ? plan_holds_streak_ + 1 : 0;
       if (plan_holds_streak_ >= kPlanHoldsStreak) {
         std::cout << "T-035: plan predicts holding (" << current_plan_cost
-                  << " vs hold " << hold << "); repositioning" << std::endl;
-        met_minimum_progress = false;
+                  << " vs hold " << hold << ")" << std::endl;
+        if (stall_needs_better) stalled = true;
+        else met_minimum_progress = false;
         plan_holds_streak_ = 0;
       }
     }
@@ -735,6 +747,14 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
       mode_switch_reason_ = ModeSwitchReason::kToReposUnproductive;
       std::cout << "Repositioning after not making progress in C3" << std::endl;
     }
+    // T-038: stalled, and some sample predicts more improvement.
+    else if (stalled && !force_c3_mode && best_other_cost < curr_cost &&
+             (sampling_params_.num_additional_samples_c3 > 0)) {
+      is_doing_c3_ = false;
+      mode_switch_reason_ = ModeSwitchReason::kToReposUnproductive;
+      std::cout << "T-038: stalled; repositioning to a better sample ("
+                << best_other_cost << " vs " << curr_cost << ")" << std::endl;
+    }
 
     // Switch to repositioning if one of the other samples is better, with
     // hysteresis.
@@ -751,6 +771,15 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
 
     // Reset progress metrics if switching to repositioning.
     if (!is_doing_c3_) {
+      if (need_hold_costs && best_sample_index_ < num_total_samples) {
+        // T-035 diagnostic: what the chosen sample promised.
+        const int b = best_sample_index_;
+        std::cout << "T-035 diag: repos to sample " << b << " ("
+                  << (press_won[b] ? "press" : "C3") << " plan): ranked "
+                  << all_sample_costs_[b] << " vs current " << curr_cost
+                  << " (hold " << hold_costs[SampleIndex::kCurrentLocation]
+                  << "); its own hold " << hold_costs[b] << std::endl;
+      }
       finished_reposition_flag_ = false;
       ResetProgressMetrics();
 
@@ -855,6 +884,13 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
               !sampling_params_.ee_z_close)) {
       is_doing_c3_ = true;
       finished_reposition_flag_ = false;
+      if (need_hold_costs) {
+        std::cout << "T-035 diag: to C3 with a "
+                  << (press_won[SampleIndex::kCurrentLocation] ? "press" : "C3")
+                  << " plan: " << curr_cost << " vs hold "
+                  << hold_costs[SampleIndex::kCurrentLocation]
+                  << "; repos target ranked " << repos_target_cost << std::endl;
+      }
       if (repos_target_cost > progress_params_.finished_reposition_cost) {
         mode_switch_reason_ = ModeSwitchReason::kToC3ReachedReposTarget;
         std::cout << "Switching to C3 because reached repositioning target"

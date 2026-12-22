@@ -81,6 +81,10 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // contact modes of recent solves (c3 LCSSimulateConfig::mode_guesses), which
   // is several times faster than Lemke.
   std::optional<bool> rollout_guesses_contact_mode;
+  // T-050: if true, rollouts solve their LCPs with c3's condensed-tableau Lemke
+  // (LCSSimulateConfig::fast_lemke) and fall back to Drake's solver.  Same
+  // results, about 30 times faster; makes rollout_guesses_contact_mode moot.
+  std::optional<bool> rollout_fast_lemke;
   // T-046, ablation: if true, the C3 plan of every sample is replaced by
   // holding still, so only the press and push primitives act on the dough.
   std::optional<bool> ablate_c3_plan;
@@ -200,6 +204,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(candidate_press_depths));
     a->Visit(DRAKE_NVP(candidate_press_floor_offset));
     a->Visit(DRAKE_NVP(rollout_guesses_contact_mode));
+    a->Visit(DRAKE_NVP(rollout_fast_lemke));
     a->Visit(DRAKE_NVP(ablate_c3_plan));
     a->Visit(DRAKE_NVP(candidate_press_taper_force));
     a->Visit(DRAKE_NVP(candidate_press_commit));

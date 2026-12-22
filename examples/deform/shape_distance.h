@@ -58,10 +58,15 @@ class ShapeTarget {
  private:
   ShapeTarget() = default;
   void Init(std::vector<Eigen::Matrix3d> triangles);
+  /// The point of triangles_ closest to x.  Skips triangles whose bounding
+  /// sphere is farther than the best point so far.
+  Eigen::Vector3d ClosestMeshPoint(const Eigen::Vector3d& x) const;
 
   bool is_box_{true};
   Eigen::Vector3d lo_, hi_;
   std::vector<Eigen::Matrix3d> triangles_;
+  Eigen::Matrix3Xd centers_;  // bounding spheres of triangles_
+  Eigen::RowVectorXd radii_;
   Eigen::Matrix3Xd surface_points_;
   Eigen::VectorXd surface_weights_;
 };
@@ -75,9 +80,12 @@ std::vector<Eigen::Matrix3d> ReducedSurfaceTriangles(
     const NinthVertexTopology& topology, const Eigen::Matrix3Xd& hex_nodes,
     const Eigen::Vector3d* p = nullptr);
 
-/// Area-weighted quadrature on triangles: 21 points per triangle.
+/// Area-weighted quadrature on triangles: 21 points per triangle, or, with
+/// max_spacing > 0 [m], as few rows of points per triangle (1 to 6) as keep
+/// them that close together (T-050: fine meshes do not need 21 per triangle).
 void TriangleQuadrature(const std::vector<Eigen::Matrix3d>& triangles,
-                        Eigen::Matrix3Xd* points, Eigen::VectorXd* weights);
+                        Eigen::Matrix3Xd* points, Eigen::VectorXd* weights,
+                        double max_spacing = 0);
 
 /// Distance from a point to a triangle (corners as columns).
 double PointTriangleDistance(const Eigen::Vector3d& x,

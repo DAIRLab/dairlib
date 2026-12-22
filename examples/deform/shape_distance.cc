@@ -22,6 +22,7 @@ using std::vector;
 namespace {
 
 constexpr int kQuadratureLevel = 6;  // 21 points per triangle
+constexpr double kMeshQuadratureSpacing = 0.0065;  // [m]
 
 vector<Matrix3d> BoxTriangles(const Vector3d& lo, const Vector3d& hi) {
   Vector3d c[8];
@@ -45,18 +46,33 @@ vector<Matrix3d> BoxTriangles(const Vector3d& lo, const Vector3d& hi) {
 }  // namespace
 
 void TriangleQuadrature(const vector<Matrix3d>& triangles, Matrix3Xd* points,
-                        VectorXd* weights) {
-  const int per = kQuadratureLevel * (kQuadratureLevel + 1) / 2;
-  points->resize(3, per * triangles.size());
-  weights->resize(per * triangles.size());
+                        VectorXd* weights, double max_spacing) {
+  vector<int> levels(triangles.size(), kQuadratureLevel);
+  int total = 0;
+  for (size_t i = 0; i < triangles.size(); i++) {
+    if (max_spacing > 0) {
+      const Matrix3d& t = triangles[i];
+      const double edge = std::max({(t.col(1) - t.col(0)).norm(),
+                                    (t.col(2) - t.col(1)).norm(),
+                                    (t.col(0) - t.col(2)).norm()});
+      levels[i] = std::clamp(static_cast<int>(std::ceil(edge / max_spacing)),
+                             1, kQuadratureLevel);
+    }
+    total += levels[i] * (levels[i] + 1) / 2;
+  }
+  points->resize(3, total);
+  weights->resize(total);
   int k = 0;
-  for (const Matrix3d& t : triangles) {
+  for (size_t n = 0; n < triangles.size(); n++) {
+    const Matrix3d& t = triangles[n];
+    const int level = levels[n];
+    const int per = level * (level + 1) / 2;
     const Vector3d a = t.col(0), ab = t.col(1) - a, ac = t.col(2) - a;
     const double area = 0.5 * ab.cross(ac).norm();
-    for (int i = 0; i < kQuadratureLevel; i++) {
-      for (int j = 0; j < kQuadratureLevel - i; j++) {
-        const double u = (i + 1.0 / 3.0) / kQuadratureLevel;
-        const double v = (j + 1.0 / 3.0) / kQuadratureLevel;
+    for (int i = 0; i < level; i++) {
+      for (int j = 0; j < level - i; j++) {
+        const double u = (i + 1.0 / 3.0) / level;
+        const double v = (j + 1.0 / 3.0) / level;
         points->col(k) = a + u * ab + v * ac;
         (*weights)(k) = area / per;
         k++;
@@ -106,6 +122,7 @@ ShapeTarget::ShapeTarget(const Matrix3Xd& points) {
   const Vector3d hi = points.rowwise().maxCoeff();
   Init(BoxTriangles(lo, hi));
   is_box_ = true;
+  TriangleQuadrature(triangles_, &surface_points_, &surface_weights_);
 }
 
 ShapeTarget ShapeTarget::FromTriangles(vector<Matrix3d> triangles) {
@@ -113,6 +130,8 @@ ShapeTarget ShapeTarget::FromTriangles(vector<Matrix3d> triangles) {
   ShapeTarget target;
   target.Init(std::move(triangles));
   target.is_box_ = false;
+  TriangleQuadrature(target.triangles_, &target.surface_points_,
+                     &target.surface_weights_, kMeshQuadratureSpacing);
   return target;
 }
 
@@ -164,31 +183,42 @@ void ShapeTarget::Init(vector<Matrix3d> triangles) {
     lo_ = lo_.cwiseMin(t.rowwise().minCoeff());
     hi_ = hi_.cwiseMax(t.rowwise().maxCoeff());
   }
-  TriangleQuadrature(triangles_, &surface_points_, &surface_weights_);
-}
-
-double ShapeTarget::SurfaceDistance(const Vector3d& x) const {
-  if (is_box_) return std::abs(BoxSignedDistance(x, lo_, hi_));
-  double d = std::numeric_limits<double>::infinity();
-  for (const Matrix3d& t : triangles_) {
-    d = std::min(d, PointTriangleDistance(x, t));
+  centers_.resize(3, triangles_.size());
+  radii_.resize(triangles_.size());
+  for (size_t i = 0; i < triangles_.size(); i++) {
+    centers_.col(i) = triangles_[i].rowwise().mean();
+    radii_(i) =
+        (triangles_[i].colwise() - centers_.col(i)).colwise().norm().maxCoeff();
   }
-  return d;
 }
 
-Vector3d ShapeTarget::ClosestSurfacePoint(const Vector3d& q) const {
-  if (is_box_) return ClosestPointOnBoxSurface(lo_, hi_, q);
-  Vector3d best = triangles_[0].col(0);
-  double best_d = std::numeric_limits<double>::infinity();
-  for (const Matrix3d& t : triangles_) {
-    const Vector3d c = ClosestPointOnTriangle(q, t);
-    const double d = (q - c).squaredNorm();
+Vector3d ShapeTarget::ClosestMeshPoint(const Vector3d& x) const {
+  const Eigen::RowVectorXd bounds =
+      (centers_.colwise() - x).colwise().norm() - radii_;
+  int first;
+  bounds.minCoeff(&first);
+  Vector3d best = ClosestPointOnTriangle(x, triangles_[first]);
+  double best_d = (x - best).norm();
+  for (int i = 0; i < bounds.size(); i++) {
+    if (bounds(i) >= best_d || i == first) continue;
+    const Vector3d c = ClosestPointOnTriangle(x, triangles_[i]);
+    const double d = (x - c).norm();
     if (d < best_d) {
       best_d = d;
       best = c;
     }
   }
   return best;
+}
+
+double ShapeTarget::SurfaceDistance(const Vector3d& x) const {
+  if (is_box_) return std::abs(BoxSignedDistance(x, lo_, hi_));
+  return (x - ClosestMeshPoint(x)).norm();
+}
+
+Vector3d ShapeTarget::ClosestSurfacePoint(const Vector3d& q) const {
+  if (is_box_) return ClosestPointOnBoxSurface(lo_, hi_, q);
+  return ClosestMeshPoint(q);
 }
 
 double ShapeTarget::ShapeDistance(const vector<Matrix3d>& triangles) const {

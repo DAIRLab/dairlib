@@ -145,6 +145,54 @@ TEST_F(MeshTargetTest, DentNeedsTheNinthNode) {
   EXPECT_LT(c(2), center_(2) + 0.03 - 0.008);
 }
 
+// Splits every triangle into 4, `levels` times.
+std::vector<Eigen::Matrix3d> Subdivide(std::vector<Eigen::Matrix3d> triangles,
+                                       int levels) {
+  for (int level = 0; level < levels; level++) {
+    std::vector<Eigen::Matrix3d> next;
+    for (const auto& t : triangles) {
+      const Vector3d a = t.col(0), b = t.col(1), c = t.col(2);
+      const Vector3d ab = (a + b) / 2, bc = (b + c) / 2, ca = (c + a) / 2;
+      const Vector3d corners[4][3] = {
+          {a, ab, ca}, {ab, b, bc}, {ca, bc, c}, {ab, bc, ca}};
+      for (const auto& v : corners) {
+        Eigen::Matrix3d m;
+        m << v[0], v[1], v[2];
+        next.push_back(m);
+      }
+    }
+    triangles = next;
+  }
+  return triangles;
+}
+
+// T-050: a fine mesh uses fewer quadrature points per triangle and skips far
+// triangles.  The first must not cost accuracy, the second must be exact.
+TEST_F(MeshTargetTest, FineMesh) {
+  const auto fine = Subdivide(dented_.triangles(), 3);
+  const ShapeTarget mesh = ShapeTarget::FromTriangles(fine);
+  std::srand(3);
+  for (int k = 0; k < 200; k++) {
+    const Vector3d q = center_ + 0.06 * Vector3d::Random();
+    double brute = 1;
+    for (const auto& t : fine) {
+      brute = std::min(brute, PointTriangleDistance(q, t));
+    }
+    EXPECT_NEAR(mesh.SurfaceDistance(q), brute, 1e-12);
+    EXPECT_NEAR(mesh.SurfaceDistance(q), dented_.SurfaceDistance(q), 1e-9);
+  }
+  const ShapeTarget reference =
+      ShapeTarget::FromTriangles(Subdivide(dented_.triangles(), 5));
+  const Matrix3Xd shifted = nodes_.colwise() + Vector3d(0.005, -0.002, 0.001);
+  EXPECT_NEAR(RmsMm(mesh, nodes_), RmsMm(reference, nodes_), 0.02);
+  EXPECT_NEAR(RmsMm(mesh, shifted), RmsMm(reference, shifted), 0.02);
+  EXPECT_NEAR(RmsMm(mesh, shifted, &dent_p_),
+              RmsMm(reference, shifted, &dent_p_), 0.02);
+  // The 21 points on each of the 14 large triangles do worse.
+  EXPECT_NEAR(RmsMm(dented_, shifted, &dent_p_),
+              RmsMm(reference, shifted, &dent_p_), 0.1);
+}
+
 TEST_F(MeshTargetTest, ObjRoundTrip) {
   const char* tmp = std::getenv("TEST_TMPDIR");
   const std::string path =

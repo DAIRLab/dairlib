@@ -1418,6 +1418,8 @@ ElastoPlasticSC3Controller::CalcCostFromPlan(
   simulate_config.regularized = true;
   simulate_config.min_exp = -8;
   simulate_config.mode_guesses = mode_guesses;
+  simulate_config.fast_lemke =
+      elastoplastic_sc3_options_.rollout_fast_lemke.value_or(false);
 
   // Compute the states and controls to use for cost computation, and change the
   // cost matrices if necessary.

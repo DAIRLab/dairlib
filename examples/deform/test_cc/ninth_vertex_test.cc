@@ -142,6 +142,45 @@ TEST_F(NinthVertexTest, DentJointsResistTheFaceNormalWithTheGivenYield) {
   EXPECT_EQ(conn.mass, mass);
 }
 
+// T-060
+TEST(SphereContactAreaTest, GrowsWithDepthUpToTheCrossSection) {
+  // Dough filling x >= 0, 2.5 mm particle spacing; the sphere moves along +x.
+  std::vector<Eigen::Vector3d> points;
+  for (double x = 0; x < 0.06; x += 0.0025) {
+    for (double y = -0.03; y <= 0.03; y += 0.0025) {
+      for (double z = -0.03; z <= 0.03; z += 0.0025) {
+        points.emplace_back(x, y, z);
+      }
+    }
+  }
+  const Eigen::Matrix3Xd P =
+      Eigen::Map<Eigen::Matrix3Xd>(points[0].data(), 3, points.size());
+  const double r = 0.0195, cross_section = M_PI * r * r;
+  const Eigen::Vector3d dir(1, 0, 0);
+  const auto area = [&](double depth) {
+    return SphereContactArea(P, Eigen::Vector3d(depth - r, 0, 0), dir, r);
+  };
+  EXPECT_EQ(area(-0.001), 0);
+  // Sphere cap: pi (2 r d - d^2).
+  for (double d : {0.004, 0.008, 0.012}) {
+    EXPECT_NEAR(area(d), M_PI * (2 * r * d - d * d), 0.12 * cross_section);
+  }
+  EXPECT_NEAR(area(0.022), cross_section, 0.1 * cross_section);
+}
+
+TEST_F(NinthVertexTest, SoftPKeepsTheDistanceAndAveragesTheDirection) {
+  Eigen::Matrix3Xd particles(3, 2);
+  particles.col(0) << 0.05, 0.01, 0;
+  particles.col(1) << 0.05, -0.0101, 0;
+  const Eigen::Vector3d query(0.08, 0, 0);
+  const auto hard = AttachNinthVertex(topo_, nodes_, particles, query);
+  const auto soft =
+      AttachNinthVertex(topo_, nodes_, particles, query, 0.004);
+  EXPECT_NEAR((soft.p - query).norm(), (hard.p - query).norm(), 1e-12);
+  EXPECT_NEAR(hard.p(1), 0.01, 1e-12);
+  EXPECT_NEAR(soft.p(1), 0, 2e-4);
+}
+
 TEST(ClosestPointOnBoxSurfaceTest, OutsideClampsInsideGoesToNearestFace) {
   const Vector3d lo(0, 0, 0), hi(1, 2, 3);
   EXPECT_TRUE(ClosestPointOnBoxSurface(lo, hi, Vector3d(0.5, 1, 5))

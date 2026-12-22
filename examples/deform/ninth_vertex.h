@@ -54,11 +54,22 @@ struct NinthVertexAttachment {
 
 /// Picks p = the particle closest to `query` and attaches it to the face of
 /// the hexahedron (current `nodes`, 3 x 8) that the ray from the nodes'
-/// centroid through p crosses.  `particles` is 3 x N, N >= 1.
+/// centroid through p crosses.  `particles` is 3 x N, N >= 1.  With
+/// softness > 0 [m] (T-060), p lies in the mean direction of the particles
+/// near `query`, weighted by exp(-(distance - closest) / softness), at the
+/// distance of the closest one.
 NinthVertexAttachment AttachNinthVertex(const NinthVertexTopology& topology,
                                         const Eigen::Matrix3Xd& nodes,
                                         const Eigen::Matrix3Xd& particles,
-                                        const Eigen::Vector3d& query);
+                                        const Eigen::Vector3d& query,
+                                        double softness = 0);
+
+/// T-060: area [m^2], projected along the unit vector `dir`, of the front of a
+/// sphere moving along `dir` that has reached the dough and still has dough
+/// ahead.  Python twin: contact_area in analysis/node_motion_study.py.
+double SphereContactArea(const Eigen::Matrix3Xd& particles,
+                         const Eigen::Vector3d& center,
+                         const Eigen::Vector3d& dir, double radius);
 
 /// Signed volume of the shape: sum of |V| over the hex tetrahedra plus the
 /// two signed volumes of the attachment.

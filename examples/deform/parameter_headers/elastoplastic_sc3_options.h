@@ -53,6 +53,17 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // the EE touches the dough; that hid the gains of presses.  The rollout then gives the EE's motion,
   // and holding costs exactly the current shape error.  Default true.
   std::optional<bool> full_shape_node_motion;
+  // T-060: if true, full_shape_push_slide is added to the node motion (the far
+  // field of a dent, for a node motion that only has the sliding).  Default:
+  // the slide rule replaces the node motion for pushes.
+  std::optional<bool> full_shape_push_slide_adds;
+
+  // T-060: if true, the dough rests where it is observed: in the LCS, the
+  // ground contacts of the 4 lowest support nodes start closed, and those of p
+  // and the other nodes start at the gap of the lowest particle.  The MPM dough
+  // hovers about 8 mm over the table (particle and grid size), so without this
+  // the whole network falls in every rollout.
+  std::optional<bool> rest_ground_contacts;
 
   // T-009: if set, the target shape for the full-shape cost and for the 9th
   // node's C3 target is this closed triangle mesh (Wavefront OBJ, meters,
@@ -227,6 +238,8 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(full_shape_ranking_cost));
     a->Visit(DRAKE_NVP(full_shape_push_slide));
     a->Visit(DRAKE_NVP(full_shape_node_motion));
+    a->Visit(DRAKE_NVP(full_shape_push_slide_adds));
+    a->Visit(DRAKE_NVP(rest_ground_contacts));
     a->Visit(DRAKE_NVP(target_mesh_file));
     a->Visit(DRAKE_NVP(plastic_flow_damping));
     a->Visit(DRAKE_NVP(plastic_creep_compliance));

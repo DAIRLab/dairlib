@@ -114,7 +114,8 @@ NinthVertexTopology NinthVertexTopology::FromTetrahedra(
 NinthVertexAttachment AttachNinthVertex(const NinthVertexTopology& topology,
                                         const Matrix3Xd& nodes,
                                         const Matrix3Xd& particles,
-                                        const Vector3d& query) {
+                                        const Vector3d& query,
+                                        double softness) {
   if (particles.cols() < 1) {
     throw std::runtime_error("AttachNinthVertex: no particles.");
   }
@@ -123,6 +124,15 @@ NinthVertexAttachment AttachNinthVertex(const NinthVertexTopology& topology,
   (particles.colwise() - query).colwise().squaredNorm().minCoeff(&best);
   att.particle_index = static_cast<int>(best);
   att.p = particles.col(best);
+  if (softness > 0) {
+    const double closest = (att.p - query).norm();
+    Vector3d mean = Vector3d::Zero();
+    for (int j = 0; j < particles.cols(); j++) {
+      const Vector3d r = particles.col(j) - query;
+      mean += std::exp(-(r.norm() - closest) / softness) * r;
+    }
+    if (mean.norm() > 1e-9) att.p = query + closest * mean.normalized();
+  }
 
   // The face crossed by the ray from the centroid through p.  If p is at the
   // centroid, or the ray slips between triangles numerically, fall back to
@@ -170,6 +180,49 @@ NinthVertexAttachment AttachNinthVertex(const NinthVertexTopology& topology,
         SignedPyramidVolume(att.p, nodes, att.face_triangles[k]);
   }
   return att;
+}
+
+double SphereContactArea(const Matrix3Xd& particles, const Vector3d& center,
+                         const Vector3d& dir, double radius) {
+  constexpr double kCell = 0.004;    // [m]
+  constexpr double kColumn = 0.005;  // [m]
+  Vector3d a = dir.cross(std::abs(dir(2)) < 0.9 ? Vector3d(0, 0, 1)
+                                                : Vector3d(1, 0, 0));
+  a.normalize();
+  const Vector3d b = dir.cross(a);
+  const int n = static_cast<int>(radius / kCell);
+  const int width = 2 * n + 1;
+  constexpr double kInf = std::numeric_limits<double>::infinity();
+  // Nearest and farthest particle ahead, per column along dir.
+  std::vector<double> lo(width * width, kInf), hi(width * width, -kInf);
+  for (int j = 0; j < particles.cols(); j++) {
+    const Vector3d q = particles.col(j) - center;
+    const double s = q.dot(dir), u = q.dot(a), w = q.dot(b);
+    if (std::abs(u) > radius + kColumn || std::abs(w) > radius + kColumn) {
+      continue;
+    }
+    for (int i = -n; i <= n; i++) {
+      for (int k = -n; k <= n; k++) {
+        const double du = u - i * kCell, dw = w - k * kCell;
+        if (du * du + dw * dw >= kColumn * kColumn) continue;
+        const int cell = (i + n) * width + k + n;
+        lo[cell] = std::min(lo[cell], s);
+        hi[cell] = std::max(hi[cell], s);
+      }
+    }
+  }
+  int count = 0;
+  for (int i = -n; i <= n; i++) {
+    for (int k = -n; k <= n; k++) {
+      const double front2 =
+          radius * radius - (i * i + k * k) * kCell * kCell;
+      if (front2 <= 0) continue;
+      const double front = std::sqrt(front2);
+      const int cell = (i + n) * width + k + n;
+      if (lo[cell] < front && front < hi[cell] + kColumn) count++;
+    }
+  }
+  return count * kCell * kCell;
 }
 
 double ShapeVolumeWithNinthVertex(const Matrix3Xd& nodes,

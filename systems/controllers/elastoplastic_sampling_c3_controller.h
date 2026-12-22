@@ -79,7 +79,17 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
       const std::vector<Eigen::VectorXd>& x_plan,
       const std::vector<Eigen::VectorXd>& u_plan,
       const bool& force_tracking_disabled, const bool& print_cost_breakdown,
-      std::vector<std::vector<int>>* mode_guesses = nullptr) const;
+      std::vector<std::vector<int>>* mode_guesses = nullptr,
+      bool dent_yield_applied = false) const;
+
+  // T-060: the ground contacts of the dough start closed where the dough is
+  // observed (rest_ground_contacts).
+  void RestGroundContacts(const Eigen::VectorXd& x0, int n_internal,
+                          c3::LCS* lcs) const;
+  // T-060: lcs with the yield force of p's joints set, per knot, to
+  // ninth_vertex_contact_pressure times the EE's contact area along x_ref.
+  c3::LCS WithDentYield(const c3::LCS& lcs,
+                        const std::vector<Eigen::VectorXd>& x_ref) const;
 
   // T-032: the press plan (x_ref, u_ref) for a sample state: EE reference
   // descending by depth over the horizon, but not below the press floor
@@ -144,6 +154,7 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
       lcs_thread_contexts_;
   // Latest MPM particles (set each plan when the 9th node is used).
   mutable Eigen::Matrix3Xd particles_curr_;
+  mutable int n_internal_pairs_{0};
 
   void PruneOutdatedSamplesFromBuffer(
       const Eigen::VectorXd& x_lcs, int* num_in_buffer,
@@ -200,6 +211,7 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   bool full_shape_ranking_cost_{false};  // T-056
   std::optional<Eigen::Vector2d> push_slide_;  // T-057
   bool full_shape_node_motion_{true};          // T-057
+  bool push_slide_adds_{false};                // T-060
   std::optional<ShapeTarget> shape_target_;
   // Sum over plan steps of scale * n_hex * Q_node(t) * E(S(x_t), target).
   double ShapeRankingCost(const std::vector<Eigen::VectorXd>& XX,

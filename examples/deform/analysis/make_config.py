@@ -2,11 +2,12 @@
 """Clone a parameter set under examples/deform/parameters (T-042).
 
 Usage: make_config.py <src> <dst> [--mesh targets/<x>.obj [--inset 0.003]]
-           [--opt "key: value"]...
+           [--opt "key: value"]... [--model-opt "key: value"]...
 Copies parameters/<src> to parameters/<dst>, repoints the yaml paths, sets
 target_mesh_file and the 8 node targets (the mesh's bounding box, inset like
 flat75: 3 mm in xy, node bottom 4 mm above the table), and appends or
-replaces each --opt line in elastoplastic_sc3_options.yaml.
+replaces each --opt line in elastoplastic_sc3_options.yaml and each --model-opt
+line in reduced_model_params.yaml.
 """
 import argparse
 import os.path as op
@@ -28,6 +29,7 @@ def main():
     ap.add_argument("--mesh")
     ap.add_argument("--inset", type=float, default=0.003)
     ap.add_argument("--opt", action="append", default=[])
+    ap.add_argument("--model-opt", action="append", default=[])
     a = ap.parse_args()
     dst = op.join(ROOT, a.dst)
     shutil.copytree(op.join(ROOT, a.src), dst, dirs_exist_ok=True)
@@ -48,14 +50,16 @@ def main():
                        open(f).read(), flags=re.S)
         assert n == 1, n
         open(f, "w").write(s)
-    f = op.join(dst, "elastoplastic_sc3_options.yaml")
-    s = open(f).read().rstrip("\n") + "\n"
-    for o in opts:
-        key = o.split(":")[0]
-        s, n = re.subn(rf"(?m)^{key}:.*$", o, s)
-        if n == 0:
-            s += o + "\n"
-    open(f, "w").write(s)
+    for name, lines in (("elastoplastic_sc3_options.yaml", opts),
+                        ("reduced_model_params.yaml", a.model_opt)):
+        f = op.join(dst, name)
+        s = open(f).read().rstrip("\n") + "\n"
+        for o in lines:
+            key = o.split(":")[0]
+            s, n = re.subn(rf"(?m)^{key}:.*$", o, s)
+            if n == 0:
+                s += o + "\n"
+        open(f, "w").write(s)
     print(op.normpath(dst))
 
 

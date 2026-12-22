@@ -45,6 +45,15 @@ struct ReducedModelParams {
   // T-031: if > 0, p connects through the body with this total normal yield
   // force [N] (ApplyNinthVertexDentJoints) instead of to its face's corners.
   std::optional<double> ninth_vertex_dent_yield;
+  // T-060: if > 0 [Pa] (with ninth_vertex_dent_yield), the yield force of p's
+  // joints in a rollout is this pressure times the area of the EE sphere that
+  // is in contact with the dough along the planned path.  A shallow dent then
+  // gives way before the dough slides, a deep one carries the dough along.
+  std::optional<double> ninth_vertex_contact_pressure;
+  // T-060: if > 0 [m], p lies in the mean direction of the particles near the
+  // EE (weights exp(-(distance - closest) / this)), at the closest distance,
+  // instead of at the closest particle.  Particles are 7 mm apart.
+  std::optional<double> ninth_vertex_softness;
   // T-022: LCS node collision sphere radius [m]; <= 0 keeps the URDF's 1 cm.
   double lcs_node_collision_radius{-1};
   // T-054: mass of the LCS end effector [kg], without gravity.  The OSC
@@ -99,6 +108,8 @@ struct ReducedModelParams {
     a->Visit(DRAKE_NVP(ninth_vertex_min_volume));
     a->Visit(DRAKE_NVP(ninth_vertex_min_mass));
     a->Visit(DRAKE_NVP(ninth_vertex_dent_yield));
+    a->Visit(DRAKE_NVP(ninth_vertex_contact_pressure));
+    a->Visit(DRAKE_NVP(ninth_vertex_softness));
     a->Visit(DRAKE_NVP(lcs_node_collision_radius));
     a->Visit(DRAKE_NVP(ee_effective_mass));
     a->Visit(DRAKE_NVP(ee_contacts_ninth_vertex_only));

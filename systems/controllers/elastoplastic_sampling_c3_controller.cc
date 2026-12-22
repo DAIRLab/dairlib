@@ -127,6 +127,9 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
       if (slide.has_value()) {
         DRAKE_THROW_UNLESS(slide->size() == 2);
         push_slide_ = Vector2d(slide->at(0), slide->at(1));
+        push_slide_adds_ =
+            elastoplastic_sc3_options_.full_shape_push_slide_adds.value_or(
+                false);
         std::cout << "T-057: pushes slide the dough by max(" << slide->at(0)
                   << " D, D - " << slide->at(1) << " m)" << std::endl;
       }
@@ -451,6 +454,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
     DRAKE_DEMAND(material_points->num_points > 0);
     particles_curr_ = MaterialPointsToMatrix(*material_points);
   }
+  n_internal_pairs_ = internal_contact_pairs.size();
   if (use_ninth_vertex_) {
     AttachNinthVertexToSamples(
         particles_curr_, x_lcs_curr,
@@ -735,7 +739,8 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
                       << 1e6 * shape_target_->ParticleDistance(PredictParticles(
                                    particles_curr_, n0, skin ? nt : n0,
                                    path.leftCols(t + 1), kEERadius,
-                                   shape_target_->lo()(2), push_slide_));
+                                   shape_target_->lo()(2), push_slide_,
+                                   push_slide_adds_));
                 }
               }
               std::cout << " | T2 with nodes" << with.str() << " | without"
@@ -1562,6 +1567,81 @@ void ElastoPlasticSC3Controller::ReplaceWithSurfaceSamples(
   }
 }
 
+void ElastoPlasticSC3Controller::RestGroundContacts(const VectorXd& x0,
+                                                    int n_internal,
+                                                    LCS* lcs) const {
+  const double plane = shape_target_->lo()(2) +
+                       std::max(0.0, reduced_model_params_
+                                         .lcs_node_collision_radius);
+  vector<std::pair<double, int>> order;
+  for (int j = 0; j < n_hex_nodes_; j++) {
+    order.emplace_back(x0(3 + 3 * j + 2), j);
+  }
+  std::sort(order.begin(), order.end());
+  // How far each node starts above its rest height's plane.
+  VectorXd offset = VectorXd::Constant(
+      n_nodes_, std::max(0.0, particles_curr_.row(2).minCoeff() - plane));
+  for (int k = 0; k < 4; k++) {
+    offset(order[k].second) = std::max(0.0, order[k].first - plane);
+  }
+  const int n_external = lcs->num_lambdas() - 3 * n_internal;
+  const MatrixXd& E = lcs->E()[0];
+  vector<VectorXd> c = lcs->c();
+  for (int r = 0; r < n_external; r++) {
+    // Ground contacts of the dough: the EE's columns are empty.
+    if (!E.row(r).head(3).isZero(1e-9)) continue;
+    for (int j = 0; j < n_nodes_; j++) {
+      const double gap_gain = E(r, 3 + 3 * j + 2);
+      if (std::abs(gap_gain) < 1e-9) continue;
+      for (VectorXd& ck : c) ck(r) -= gap_gain * offset(j);
+    }
+  }
+  lcs->set_c(c);
+}
+
+LCS ElastoPlasticSC3Controller::WithDentYield(
+    const LCS& lcs, const vector<VectorXd>& x_ref) const {
+  const Vector3d start = x_ref.front().head(3);
+  const Vector3d travel = x_ref.back().head(3) - start;
+  if (travel.norm() < 1e-3) return lcs;
+  const Vector3d dir = travel.normalized();
+  const double pressure = *reduced_model_params_.ninth_vertex_contact_pressure;
+  VectorXd force(x_ref.size());  // [N], at the reference's knots
+  for (size_t t = 0; t < x_ref.size(); t++) {
+    force(t) = std::max(
+        0.05, pressure * SphereContactArea(particles_curr_, x_ref[t].head(3),
+                                           dir, kEERadius));
+  }
+  // The internal rows are [slack (n), slide +/- (2 n)]; p's joints are the
+  // last 4.  A slack row is scale (yield + flow slack - sum(slide forces)).
+  const int n = n_internal_pairs_;
+  const int first = lcs.num_lambdas() - 3 * n;
+  const int p_velocity = n_q_ + 3 + 3 * (n_nodes_ - 1);
+  const MatrixXd& E = lcs.E()[0];
+  const MatrixXd& F = lcs.F()[0];
+  double along = 0;
+  for (int j = n - 4; j < n; j++) {
+    const int slide = first + n + 2 * j;
+    const Vector3d d = E.row(slide).segment(p_velocity, 3);
+    along += std::abs(d.normalized().dot(dir));
+  }
+  if (along < 1e-6) return lcs;
+  LCS out = lcs;
+  vector<VectorXd> c = lcs.c();
+  const double steps_per_knot = lcs.dt() / dt_;
+  for (size_t k = 0; k < c.size(); k++) {
+    const double t = std::min((k + 1) * steps_per_knot, x_ref.size() - 1.0);
+    const int i = std::min<int>(t, x_ref.size() - 2);
+    const double f = force(i) + (t - i) * (force(i + 1) - force(i));
+    for (int j = n - 4; j < n; j++) {
+      const double scale = -F(first + j, first + n + 2 * j);
+      c[k](first + j) = scale * f / along;
+    }
+  }
+  out.set_c(c);
+  return out;
+}
+
 std::pair<double, vector<VectorXd>>
 ElastoPlasticSC3Controller::CalcCostFromPlan(
     C3CostComputationType cost_type, const c3::LCS& lcs_for_plan,
@@ -1569,9 +1649,17 @@ ElastoPlasticSC3Controller::CalcCostFromPlan(
     const vector<VectorXd>& x_desired, const vector<VectorXd>& x_plan,
     const vector<VectorXd>& u_plan, const bool& force_tracking_disabled,
     const bool& print_cost_breakdown,
-    vector<vector<int>>* mode_guesses) const {
+    vector<vector<int>>* mode_guesses, bool dent_yield_applied) const {
   DRAKE_THROW_UNLESS(static_cast<int>(x_plan.size()) == N_ + 1);
   DRAKE_THROW_UNLESS(static_cast<int>(u_plan.size()) == N_);
+  if (reduced_model_params_.ninth_vertex_contact_pressure.value_or(0) > 0 &&
+      !dent_yield_applied) {
+    return CalcCostFromPlan(
+        cost_type, WithDentYield(lcs_for_plan, x_plan),
+        WithDentYield(lcs_for_cost, x_plan), cost_mats, x_desired, x_plan,
+        u_plan, force_tracking_disabled, print_cost_breakdown, mode_guesses,
+        true);
+  }
   // Initialize the cost-driving trajectories to match the plan.
   vector<VectorXd> XX = x_plan;
   vector<VectorXd> UU = u_plan;
@@ -1816,6 +1904,11 @@ ElastoPlasticSC3Controller::CreateLCSObjectsForSamples(
                                 yield_forces.at(i),
                                 eplcs_factory_options_for_cost)
             .GenerateLCS();
+    if (elastoplastic_sc3_options_.rest_ground_contacts.value_or(false)) {
+      const int n_internal = internal_contact_pairs.at(i).size();
+      RestGroundContacts(candidate_states[i], n_internal, &*built[i]);
+      RestGroundContacts(candidate_states[i], n_internal, &*built_for_cost[i]);
+    }
   };
 
   if (lcs_thread_contexts_.empty()) {
@@ -2160,7 +2253,9 @@ void ElastoPlasticSC3Controller::AttachNinthVertexToSamples(
     VectorXd& state = candidate_states->at(s);
     const Vector3d ee = state.head(3);
     const NinthVertexAttachment attachment =
-        AttachNinthVertex(*ninth_vertex_topology_, hex_nodes, particles, ee);
+        AttachNinthVertex(
+            *ninth_vertex_topology_, hex_nodes, particles, ee,
+            reduced_model_params_.ninth_vertex_softness.value_or(0));
     NinthVertexConnections connections = NinthVertexDynamics(
         attachment, hex_nodes, reduced_model_params_.youngs_modulus,
         reduced_model_params_.yield_stress, reduced_model_params_.density,
@@ -2217,7 +2312,7 @@ double ElastoPlasticSC3Controller::ShapeRankingCost(
                   particles_curr_, hex_nodes_start,
                   full_shape_node_motion_ ? hex_nodes : hex_nodes_start,
                   ee_path.leftCols(t + 1), kEERadius, shape_target_->lo()(2),
-                  push_slide_));
+                  push_slide_, push_slide_adds_));
       continue;
     }
     Vector3d p;

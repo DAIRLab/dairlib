@@ -382,7 +382,8 @@ void NinthVertexAugmenter::OutputNetwork(
     for (int j = 0; j < 3; j++) nodes(j, i) = network->points[i][j];
   }
   const NinthVertexAttachment attachment =
-      AttachNinthVertex(topology_, nodes, particles, ee_position);
+      AttachNinthVertex(topology_, nodes, particles, ee_position,
+                        params_.ninth_vertex_softness.value_or(0));
   NinthVertexConnections connections = NinthVertexDynamics(
       attachment, nodes, params_.youngs_modulus, params_.yield_stress,
       params_.density, params_.ninth_vertex_min_volume,

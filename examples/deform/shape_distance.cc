@@ -323,7 +323,8 @@ Matrix3Xd PredictParticles(const Matrix3Xd& particles,
                            const Matrix3Xd& nodes_start,
                            const Matrix3Xd& nodes_end, const Matrix3Xd& ee_path,
                            double ee_radius, double table_z,
-                           const std::optional<Eigen::Vector2d>& push_slide) {
+                           const std::optional<Eigen::Vector2d>& push_slide,
+                           bool slide_adds) {
   constexpr double kRidge = 1e-5;       // [m^2], 8 nodes ~3 cm from the center
   constexpr double kMinLayer = 0.01;    // [m]
   constexpr double kCell = 0.004;       // [m]
@@ -337,25 +338,9 @@ Matrix3Xd PredictParticles(const Matrix3Xd& particles,
   const bool slide = push_slide.has_value() && !downward &&
                      total_travel.head(2).norm() > kMinStep;
 
-  // 1. Skin, or for pushes the slide rule.
+  // 1. Skin and, for pushes, the slide rule (instead or on top).
   const Matrix3Xd motion = nodes_end - nodes_start;
-  if (slide) {
-    Vector3d dir(total_travel(0), total_travel(1), 0);
-    dir.normalize();
-    const Vector3d end = ee_path.col(ee_path.cols() - 1);
-    double depth = 0;
-    for (int j = 0; j < particles.cols(); j++) {
-      const Vector3d q = particles.col(j) - end;
-      const double s = q.dot(dir);
-      const double front2 =
-          ee_radius * ee_radius - (q.squaredNorm() - s * s);
-      if (front2 > 0 && s > -total_travel.norm()) {
-        depth = std::max(depth, std::sqrt(front2) - s);
-      }
-    }
-    out.colwise() +=
-        std::max((*push_slide)(0) * depth, depth - (*push_slide)(1)) * dir;
-  } else if (motion.cwiseAbs().maxCoeff() > kMinStep) {
+  if ((!slide || slide_adds) && motion.cwiseAbs().maxCoeff() > kMinStep) {
     const Vector3d center = nodes_start.rowwise().mean();
     const Matrix3Xd arm = nodes_start.colwise() - center;
     const Vector3d shift = motion.rowwise().mean();
@@ -366,6 +351,23 @@ Matrix3Xd PredictParticles(const Matrix3Xd& particles,
     out += linear * (particles.colwise() - center);
     out.colwise() += shift;
     out.row(2) = out.row(2).cwiseMax(table_z);
+  }
+  if (slide) {
+    Vector3d dir(total_travel(0), total_travel(1), 0);
+    dir.normalize();
+    const Vector3d end = ee_path.col(ee_path.cols() - 1);
+    double depth = 0;
+    for (int j = 0; j < out.cols(); j++) {
+      const Vector3d q = out.col(j) - end;
+      const double s = q.dot(dir);
+      const double front2 =
+          ee_radius * ee_radius - (q.squaredNorm() - s * s);
+      if (front2 > 0 && s > -total_travel.norm()) {
+        depth = std::max(depth, std::sqrt(front2) - s);
+      }
+    }
+    out.colwise() +=
+        std::max((*push_slide)(0) * depth, depth - (*push_slide)(1)) * dir;
   }
 
   // 2. Imprint.

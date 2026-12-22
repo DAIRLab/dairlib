@@ -102,6 +102,8 @@ class ShapeTarget {
 /// measured rule (T-057): the dough shifts rigidly by max(a D, D - d0), where
 /// D is how deep the sphere's final position lies inside the current dough.
 /// It dents first, and slides once the push beats the table's friction.
+/// With slide_adds (T-060), that shift is applied after step 1 instead, with D
+/// measured on the moved particles.
 /// With no motion the particles are returned unchanged, so holding costs the
 /// true shape error for every sample.
 /// Python twin: examples/deform/analysis/skin_cost_study.py.
@@ -111,7 +113,8 @@ Eigen::Matrix3Xd PredictParticles(const Eigen::Matrix3Xd& particles,
                                   const Eigen::Matrix3Xd& ee_path,
                                   double ee_radius, double table_z,
                                   const std::optional<Eigen::Vector2d>&
-                                      push_slide = std::nullopt);
+                                      push_slide = std::nullopt,
+                                  bool slide_adds = false);
 
 /// The name used before mesh targets existed.
 using BoxShapeTarget = ShapeTarget;

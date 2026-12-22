@@ -58,6 +58,18 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // the slide rule replaces the node motion for pushes.
   std::optional<bool> full_shape_push_slide_adds;
 
+  // T-061: if true, the full-shape cost of a plan is that of its last knot
+  // (times the number of knots, to keep the scale).  The sum over the knots
+  // hides strokes that spend most of the 0.25 s reaching the dough: on a stuck
+  // bowl run, 19% of the sampled strokes end > 1% better than holding, but only
+  // 0.8% are > 1% better in the sum.
+  std::optional<bool> full_shape_terminal_cost;
+
+  // T-061: if true, the EE starts at rest in every sample but the current
+  // location.  Otherwise samples inherit the current EE velocity (up to 0.2 m/s
+  // while repositioning), and an EE that "holds" there may run into the dough.
+  std::optional<bool> samples_start_at_rest;
+
   // T-060: if true, the dough rests where it is observed: in the LCS, the
   // ground contacts of the 4 lowest support nodes start closed, and those of p
   // and the other nodes start at the gap of the lowest particle.  The MPM dough
@@ -240,6 +252,8 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(full_shape_node_motion));
     a->Visit(DRAKE_NVP(full_shape_push_slide_adds));
     a->Visit(DRAKE_NVP(rest_ground_contacts));
+    a->Visit(DRAKE_NVP(full_shape_terminal_cost));
+    a->Visit(DRAKE_NVP(samples_start_at_rest));
     a->Visit(DRAKE_NVP(target_mesh_file));
     a->Visit(DRAKE_NVP(plastic_flow_damping));
     a->Visit(DRAKE_NVP(plastic_creep_compliance));

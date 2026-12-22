@@ -121,6 +121,8 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
     if (full_shape_ranking_cost_) {
       DRAKE_THROW_UNLESS(shape_ranking_cost_scale_ > 0);
       shape_target_->PrepareParticleDistance();
+      full_shape_terminal_cost_ =
+          elastoplastic_sc3_options_.full_shape_terminal_cost.value_or(false);
       full_shape_node_motion_ =
           elastoplastic_sc3_options_.full_shape_node_motion.value_or(true);
       const auto& slide = elastoplastic_sc3_options_.full_shape_push_slide;
@@ -432,6 +434,11 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
   // Insert the current location at the beginning of the candidate states.
   candidate_states.insert(candidate_states.begin(), x_lcs_curr);
   int num_total_samples = candidate_states.size();
+  if (elastoplastic_sc3_options_.samples_start_at_rest.value_or(false)) {
+    for (int i = 1; i < num_total_samples; i++) {
+      candidate_states[i].segment(n_q_, 3).setZero();
+    }
+  }
 
   // Update the set of sample locations under consideration.
   all_sample_locations_.clear();
@@ -628,6 +635,25 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
           x_desired, x_hold, u_hold, force_tracking_disabled, false,
           cost_guesses);
       hold_costs[i] = hold_cost;
+      if (t039_diag_) {
+        const VectorXd moved = XX_hold.back() - XX_hold.front();
+#pragma omp critical
+        std::cout << "T-061 hold: sample " << i << " cost " << hold_cost
+                  << " ee " << test_state.head(3).transpose() << " ee moved [mm] "
+                  << 1e3 * moved.head(3).transpose() << " nodes moved [mm] "
+                  << 1e3 * moved.segment(3, 3 * n_hex_nodes_).cwiseAbs().maxCoeff()
+                  << " p moved [mm] "
+                  << 1e3 * moved.segment(3 + 3 * n_hex_nodes_, 3).transpose()
+                  << " p-ee [mm] "
+                  << 1e3 * (test_state.segment(3 + 3 * n_hex_nodes_, 3) -
+                            test_state.head(3)).norm()
+                  << " v_ee " << test_state.segment(n_q_, 3).norm()
+                  << " shape "
+                  << (shape_ranking_cost_scale_ > 0
+                          ? ShapeRankingCost(XX_hold, c3_costmat.Q)
+                          : -1.0)
+                  << std::endl;
+      }
       // T-046 ablation: holding still takes the place of the C3 plan.
       if (ablate_c3) {
         test_c3_object->OverrideSolution(x_hold, u_hold);
@@ -2307,7 +2333,12 @@ double ElastoPlasticSC3Controller::ShapeRankingCost(
       // T-056: the observed particles, moved as the rollout predicts.
       if (t == 0) hex_nodes_start = hex_nodes;
       ee_path.col(t) = XX[t].head(3);
-      cost += shape_ranking_cost_scale_ * n_hex_nodes_ * Q_cost[t](3, 3) *
+      double weight = 1;
+      if (full_shape_terminal_cost_) {
+        if (t + 1 < XX.size()) continue;
+        weight = XX.size();
+      }
+      cost += weight * shape_ranking_cost_scale_ * n_hex_nodes_ * Q_cost[t](3, 3) *
               shape_target_->ParticleDistance(PredictParticles(
                   particles_curr_, hex_nodes_start,
                   full_shape_node_motion_ ? hex_nodes : hex_nodes_start,

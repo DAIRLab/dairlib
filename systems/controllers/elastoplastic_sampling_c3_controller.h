@@ -34,6 +34,16 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
           internal_contact_geometries,
       DeformControllerParams controller_params, bool verbose = false);
 
+  /// Build the samples' LCSs on one thread per added pair of contexts (T-053).
+  /// `context` and `context_ad` belong to the constructor's plants, must differ
+  /// from the constructor's contexts and from each other, and must outlive this
+  /// controller.  Without any, the LCSs are built one after another.
+  void AddLCSThreadContexts(
+      drake::systems::Context<double>* context,
+      drake::systems::Context<drake::AutoDiffXd>* context_ad) {
+    lcs_thread_contexts_.emplace_back(context, context_ad);
+  }
+
   // Additional elastoplastic input port.
   const drake::systems::InputPort<double>& get_input_port_elastoplastic()
       const {
@@ -121,6 +131,13 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
       std::vector<Eigen::Vector3d>* ninth_vertex_targets) const;
 
   void SetNodeMass(int node, double mass) const;
+  void SetNodeMass(int node, double mass,
+                   drake::systems::Context<double>* context,
+                   drake::systems::Context<drake::AutoDiffXd>* context_ad) const;
+  // T-053: contexts for building the samples' LCSs in parallel; empty = serial.
+  std::vector<std::pair<drake::systems::Context<double>*,
+                        drake::systems::Context<drake::AutoDiffXd>*>>
+      lcs_thread_contexts_;
   // Latest MPM particles (set each plan when the 9th node is used).
   mutable Eigen::Matrix3Xd particles_curr_;
 

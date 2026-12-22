@@ -1,5 +1,7 @@
 #include "systems/controllers/elastoplastic_sampling_c3_controller.h"
 
+#include <omp.h>
+
 #include <cstdlib>
 #include <fstream>
 #include <algorithm>
@@ -1588,38 +1590,40 @@ ElastoPlasticSC3Controller::CreateLCSObjectsForSamples(
     const vector<double>& ninth_vertex_masses,
     const ElastoPlasticLCSFactoryOptions& eplcs_factory_options) const {
   // Build the LCS candidates.
-  vector<LCS> lcs_candidates;
-  vector<LCS> lcs_candidates_for_cost;
+  const int num_total_samples = candidate_states.size();
+  vector<std::optional<LCS>> built(num_total_samples);
+  vector<std::optional<LCS>> built_for_cost(num_total_samples);
 
-  int num_total_samples = candidate_states.size();
-  for (int i = 0; i < num_total_samples; i++) {
+  // Builds sample i's two LCSs in the given contexts, which must not be in use
+  // by another thread.
+  auto build_sample = [&](int i, Context<double>* context,
+                          Context<drake::AutoDiffXd>* context_ad) {
     // Context needs to be updated to create the LCS objects.
-    UpdateContext(n_q_, n_v_, n_u_, plant_, context_, plant_ad_, context_ad_,
+    UpdateContext(n_q_, n_v_, n_u_, plant_, context, plant_ad_, context_ad,
                   candidate_states[i]);
     if (!ninth_vertex_masses.empty()) {
-      SetNodeMass(n_nodes_ - 1, ninth_vertex_masses.at(i));
+      SetNodeMass(n_nodes_ - 1, ninth_vertex_masses.at(i), context, context_ad);
     }
 
     // Resolve external contact pairs and create the LCS.
     vector<SortedPair<GeometryId>> resolved_external_contact_pairs =
         GetResolvedContactPairs(
-            plant_, *context_, contact_pairs_,
+            plant_, *context, contact_pairs_,
             elastoplastic_sc3_options_.resolve_contacts_to,
             elastoplastic_sc3_options_.num_friction_directions_per_contact
                 .value(),
             verbose_);
-    LCS lcs_object_sample =
-        ElastoPlasticLCSFactory(plant_, *context_, plant_ad_, *context_ad_,
+    built[i] =
+        ElastoPlasticLCSFactory(plant_, *context, plant_ad_, *context_ad,
                                 resolved_external_contact_pairs,
                                 internal_contact_pairs.at(i),
                                 yield_forces.at(i), eplcs_factory_options)
             .GenerateLCS();
-    lcs_candidates.push_back(lcs_object_sample);
 
     // Create different LCS objects for cost calculation.
     vector<SortedPair<GeometryId>> resolved_external_contact_pairs_for_cost =
         GetResolvedContactPairs(
-            plant_, *context_, contact_pairs_,
+            plant_, *context, contact_pairs_,
             elastoplastic_sc3_options_.resolve_contacts_to_for_cost,
             elastoplastic_sc3_options_.num_friction_directions_per_contact
                 .value(),
@@ -1641,14 +1645,43 @@ ElastoPlasticSC3Controller::CreateLCSObjectsForSamples(
         elastoplastic_sc3_options_.mu_for_cost;
     eplcs_factory_options_for_cost.planar_normal_direction =
         elastoplastic_sc3_options_.planar_normal_direction;
-    LCS lcs_object_sample_for_cost =
-        ElastoPlasticLCSFactory(plant_, *context_, plant_ad_, *context_ad_,
+    built_for_cost[i] =
+        ElastoPlasticLCSFactory(plant_, *context, plant_ad_, *context_ad,
                                 resolved_external_contact_pairs_for_cost,
                                 internal_contact_pairs.at(i),
                                 yield_forces.at(i),
                                 eplcs_factory_options_for_cost)
             .GenerateLCS();
-    lcs_candidates_for_cost.push_back(lcs_object_sample_for_cost);
+  };
+
+  if (lcs_thread_contexts_.empty()) {
+    for (int i = 0; i < num_total_samples; i++) {
+      build_sample(i, context_, context_ad_);
+    }
+  } else {
+    // T-053: one pair of contexts per thread, with the current node masses (the
+    // only context parameters this controller changes).
+    for (auto& [context, context_ad] : lcs_thread_contexts_) {
+      for (int node = 0; node < n_nodes_; node++) {
+        SetNodeMass(node,
+                    plant_.get_body(node_body_indices_[node]).get_mass(*context_),
+                    context, context_ad);
+      }
+    }
+#pragma omp parallel for num_threads(lcs_thread_contexts_.size()) \
+    schedule(dynamic, 1)
+    for (int i = 0; i < num_total_samples; i++) {
+      auto& [context, context_ad] =
+          lcs_thread_contexts_[omp_get_thread_num()];
+      build_sample(i, context, context_ad);
+    }
+  }
+
+  vector<LCS> lcs_candidates;
+  vector<LCS> lcs_candidates_for_cost;
+  for (int i = 0; i < num_total_samples; i++) {
+    lcs_candidates.push_back(std::move(*built[i]));
+    lcs_candidates_for_cost.push_back(std::move(*built_for_cost[i]));
   }
 
   // Reset the context to the current lcs state.
@@ -1933,9 +1966,15 @@ void ElastoPlasticSC3Controller::SetNodeMasses(
 }
 
 void ElastoPlasticSC3Controller::SetNodeMass(int node, double mass) const {
-  plant_.get_body(node_body_indices_[node]).SetMass(context_, mass);
+  SetNodeMass(node, mass, context_, context_ad_);
+}
+
+void ElastoPlasticSC3Controller::SetNodeMass(
+    int node, double mass, drake::systems::Context<double>* context,
+    drake::systems::Context<drake::AutoDiffXd>* context_ad) const {
+  plant_.get_body(node_body_indices_[node]).SetMass(context, mass);
   plant_ad_.get_body(node_body_indices_[node])
-      .SetMass(context_ad_, drake::AutoDiffXd(mass));
+      .SetMass(context_ad, drake::AutoDiffXd(mass));
 }
 
 void ElastoPlasticSC3Controller::AttachNinthVertexToSamples(

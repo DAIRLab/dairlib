@@ -296,6 +296,21 @@ int DoMain(int argc, char* argv[]) {
       plant_lcs, &plant_lcs_context, *plant_lcs_autodiff,
       plant_lcs_context_ad.get(), external_contact_pair_lists,
       internal_contact_geometries, deform_controller_params);
+  // T-053: contexts for building the samples' LCSs on several threads.
+  const int num_lcs_threads =
+      std::min(12, deform_controller_params.sampling_c3_controller_params
+                       .sampling_c3_options.num_outer_threads);
+  vector<std::unique_ptr<Context<double>>> lcs_thread_contexts;
+  vector<std::unique_ptr<Context<AutoDiffXd>>> lcs_thread_contexts_ad;
+  for (int i = 0; i < num_lcs_threads && num_lcs_threads > 1; i++) {
+    lcs_thread_contexts.push_back(plant_lcs_diagram->CreateDefaultContext());
+    lcs_thread_contexts_ad.push_back(
+        plant_lcs_autodiff->CreateDefaultContext());
+    controller->AddLCSThreadContexts(
+        &plant_lcs_diagram->GetMutableSubsystemContext(
+            plant_lcs, lcs_thread_contexts.back().get()),
+        lcs_thread_contexts_ad.back().get());
+  }
   if (FLAGS_lockstep && FLAGS_lockstep_solve_time >= 0) {
     controller->UseFixedSolveTime(FLAGS_lockstep_solve_time);
     std::cout << "Lockstep: plans timestamped with a fixed solve time of "

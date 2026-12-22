@@ -13,8 +13,9 @@ import json
 
 from scipy.stats import spearmanr
 
-from dairlib import lcmt_c3_state
+# skin_cost_study puts the lcm types on the path, so it comes first.
 from skin_cost_study import R_EE, glob, lcm, mp, np, op, re, sd, sr, sys
+from dairlib import lcmt_c3_state  # isort: skip
 
 LOW = 0.028  # [m] above the table
 

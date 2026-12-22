@@ -6,6 +6,8 @@ Depth [mm] = EE radius + horizontal distance of the EE centre inside the
 target's bounding box, over times when the EE is low (less than 28 mm above
 the table), before and after 5 s.  Prints one line per run and, per target
 with at least 5 runs, the rank correlation of each depth with the final T.
+Deep presses into a carved part (the pit of the bowl) also count as low, so
+the depth after 5 s can be large without any push.
 
 Usage: entry_depth.py <run_dir> [...]   (scored by score_runs.py first)
 """

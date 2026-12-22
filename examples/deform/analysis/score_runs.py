@@ -36,6 +36,10 @@ TARGETS = {"groove": "groove_d20", "groove_x3": "groove_d20_x3",
            "cross": "cross_d20", "bowl": "bowl_d20", "flat75": "box_flat75",
            "flat75x3": "box_flat75_x3"}
 FLOOR, SUCCESS = 4.5, 6.0
+# T-018, targets named *_fine (215 cm^3): MPM grid of 0.9 cm, 3765 particles,
+# so half the particle spacing and with it half the bias, and a floor of 2.6 mm
+# (E-021).
+FLOOR_FINE = 2.6
 # T0 is taken here: the dough has dropped and settled (0.3 s), and no controller
 # has touched it yet (SC3's first press can come before 1 s).
 T_START = 0.5
@@ -56,7 +60,10 @@ def score(job):
     note, exp, config, seed, ended = describe(run)
     if target_name is None:
         target_name = TARGETS.get(re.sub(r"_(surf|nv).*", "", config))
+        if target_name and re.search(r"_fine(_|$)", config):
+            target_name += "_fine"
         names = {v: v for v in TARGETS.values()}
+        names.update({v + "_fine": v + "_fine" for v in TARGETS.values()})
         names.update({"flat75": "box_flat75", "flat75_x3": "box_flat75_x3"})
         for name, mesh in names.items():
             if target_name is None and re.search(rf"\b{name}\b", note):
@@ -79,12 +86,13 @@ def score(job):
     t = [f[0] for f in frames]
     rms = [1e3 * float(np.sqrt(target.particle_distance(P))) for _, P in frames]
     hit = [ti for ti, r in zip(t, rms) if r <= SUCCESS]
-    H, C, _ = HeightTarget(target, bias=BIAS).score(frames[-1][1])
+    fine = target_name.endswith("_fine")
+    H, C, _ = HeightTarget(target, bias=BIAS / 2 if fine else BIAS).score(frames[-1][1])
     out = dict(run=run, note=note, exp=exp, config=config, seed=seed,
                target=target_name, every=every, t_start=T_START,
                t_end=t[-1], T0=rms[0],
                Tf=rms[-1], Tmin=min(rms), success=hit[0] if hit else None,
-               gap=(rms[0] - rms[-1]) / max(rms[0] - FLOOR, 1e-9),
+               gap=(rms[0] - rms[-1]) / max(rms[0] - (FLOOR_FINE if fine else FLOOR), 1e-9),
                H=float(H), C=float(C), t=t, T=rms)
     if ended:
         json.dump(out, open(cache, "w"))

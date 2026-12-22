@@ -1253,14 +1253,34 @@ ElastoPlasticSC3Controller::PushPlan(const VectorXd& x0, double force,
     dir = disp;
   }
   dir.normalize();
+  const double step = distance / N_;
+  const auto& max_entry = elastoplastic_sc3_options_.push_max_target_entry;
+  if (max_entry.has_value() && !shape_target_->triangles().empty()) {
+    // T-058: stop where the sphere is max_entry past the target's side faces
+    // (its bounding box).  Going on carves the target region itself.
+    const auto entry = [&](double s) {
+      const Eigen::Vector2d q = x0.head(2) + dir * s;
+      return kEERadius +
+             std::min((q - shape_target_->lo().head(2)).minCoeff(),
+                      (shape_target_->hi().head(2) - q).minCoeff());
+    };
+    double s = 0;
+    constexpr double ds = 1e-3;  // [m]
+    while (s + ds <= distance + 1e-9 && entry(s + ds) <= *max_entry) s += ds;
+    distance = s;
+    if (distance < kPressFloorTolerance) return {};
+  }
   vector<VectorXd> x_ref(N_ + 1, x0);
   vector<VectorXd> u_ref(N_, VectorXd::Zero(n_u_));
+  double previous = 0;
   for (int k = 1; k <= N_; k++) {
-    x_ref[k].head(2) = x0.head(2) + dir * distance * k / N_;
+    const double s = std::min(step * k, distance);
+    x_ref[k].head(2) = x0.head(2) + dir * s;
     x_ref[k].segment(n_q_, 3).setZero();
-    x_ref[k].segment(n_q_, 2) = dir * distance / (N_ * dt_);
+    x_ref[k].segment(n_q_, 2) = dir * (s - previous) / dt_;
+    u_ref[k - 1].head(2) = force * dir * (s - previous) / step;
+    previous = s;
   }
-  for (int k = 0; k < N_; k++) u_ref[k].head(2) = force * dir;
   return {x_ref, u_ref};
 }
 

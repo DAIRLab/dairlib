@@ -134,6 +134,12 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // bottom).  E-086/E-096: a scripted push 2.5 cm up spreads the dough less
   // than SC3's pushes, which landed 3.5-4.6 cm up the 5.4 cm face.
   std::optional<double> candidate_push_max_height;
+  // T-058: if set, pushes stop where the EE sphere is this far [m] past the
+  // side faces of the target's bounding box (0: resting on the face, negative:
+  // short of it).  The ranking cost looks 0.25 s ahead, where ploughing into
+  // the target region can still lower T^2 (moved bowl: 265 to 205 mm^2), but
+  // the lost corner is not recovered later (surf16, E-191).
+  std::optional<double> push_max_target_entry;
   // T-057: pushes from beside the target toward its nearest side face, at
   // candidate_push_to_target_speed (default 0.1 m/s), that end where the EE
   // sphere rests on that face, one per feedforward force [N].  Once chosen
@@ -238,6 +244,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(candidate_push_distances));
     a->Visit(DRAKE_NVP(candidate_push_along_goal));
     a->Visit(DRAKE_NVP(candidate_push_max_height));
+    a->Visit(DRAKE_NVP(push_max_target_entry));
     a->Visit(DRAKE_NVP(candidate_push_to_target_forces));
     a->Visit(DRAKE_NVP(candidate_push_to_target_speed));
     a->Visit(DRAKE_NVP(rank_by_predicted_improvement));

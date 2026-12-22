@@ -199,6 +199,7 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   double shape_ranking_cost_scale_{0};
   bool full_shape_ranking_cost_{false};  // T-056
   std::optional<Eigen::Vector2d> push_slide_;  // T-057
+  bool full_shape_node_motion_{true};          // T-057
   std::optional<ShapeTarget> shape_target_;
   // Sum over plan steps of scale * n_hex * Q_node(t) * E(S(x_t), target).
   double ShapeRankingCost(const std::vector<Eigen::VectorXd>& XX,

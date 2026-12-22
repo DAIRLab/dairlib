@@ -9,6 +9,7 @@
 #include <limits>
 #include <numeric>
 #include <stdexcept>
+#include <sstream>
 #include <string>
 #include <optional>
 #include <tuple>
@@ -120,6 +121,8 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
     if (full_shape_ranking_cost_) {
       DRAKE_THROW_UNLESS(shape_ranking_cost_scale_ > 0);
       shape_target_->PrepareParticleDistance();
+      full_shape_node_motion_ =
+          elastoplastic_sc3_options_.full_shape_node_motion.value_or(true);
       const auto& slide = elastoplastic_sc3_options_.full_shape_push_slide;
       if (slide.has_value()) {
         DRAKE_THROW_UNLESS(slide->size() == 2);
@@ -700,6 +703,48 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
                   << " press "
                   << (best_press >= 0 ? best_press_cost : -1.0) << " c3 "
                   << c3_cost << " hold " << hold_costs[i] << std::endl;
+      }
+      if (t039_diag_) {
+#pragma omp critical
+        {
+          std::cout << "T-057 diag: sample " << i << " ee "
+                    << test_state.head(3).transpose() << " hold "
+                    << hold_costs[i] << " base " << c3_cost << " best "
+                    << best_press << " screen " << best_screen << " cost "
+                    << best_press_cost;
+          if (best_press >= 0) {
+            std::cout << " ref end " << best_x.back().head(3).transpose()
+                      << " rollout end "
+                      << best_XX.back().head(3).transpose();
+            if (full_shape_ranking_cost_) {
+              // T^2 [mm^2] per knot, with and without the node motion.
+              Eigen::Matrix3Xd n0(3, n_hex_nodes_), nt(3, n_hex_nodes_);
+              Eigen::Matrix3Xd path(3, best_XX.size());
+              std::ostringstream with, without;
+              double max_motion = 0;
+              for (size_t t = 0; t < best_XX.size(); t++) {
+                for (int j = 0; j < n_hex_nodes_; j++) {
+                  nt.col(j) = best_XX[t].segment(3 + 3 * j, 3);
+                }
+                if (t == 0) n0 = nt;
+                max_motion = (nt - n0).colwise().norm().maxCoeff();
+                path.col(t) = best_XX[t].head(3);
+                for (int skin = 0; skin < 2; skin++) {
+                  (skin ? with : without)
+                      << " "
+                      << 1e6 * shape_target_->ParticleDistance(PredictParticles(
+                                   particles_curr_, n0, skin ? nt : n0,
+                                   path.leftCols(t + 1), kEERadius,
+                                   shape_target_->lo()(2), push_slide_));
+                }
+              }
+              std::cout << " | T2 with nodes" << with.str() << " | without"
+                        << without.str() << " | node motion "
+                        << 1e3 * max_motion << " mm";
+            }
+          }
+          std::cout << std::endl;
+        }
       }
       if (best_press >= 0 &&
           best_press_cost < c3_cost - press_win_margin_ * std::abs(c3_cost)) {
@@ -2149,7 +2194,8 @@ double ElastoPlasticSC3Controller::ShapeRankingCost(
       ee_path.col(t) = XX[t].head(3);
       cost += shape_ranking_cost_scale_ * n_hex_nodes_ * Q_cost[t](3, 3) *
               shape_target_->ParticleDistance(PredictParticles(
-                  particles_curr_, hex_nodes_start, hex_nodes,
+                  particles_curr_, hex_nodes_start,
+                  full_shape_node_motion_ ? hex_nodes : hex_nodes_start,
                   ee_path.leftCols(t + 1), kEERadius, shape_target_->lo()(2),
                   push_slide_));
       continue;

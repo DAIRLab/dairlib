@@ -47,6 +47,11 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // T-057: [a, d0 in m], predict pushes by the measured slide rule instead of
   // the reduced model's node motion (PredictParticles).
   std::optional<std::vector<double>> full_shape_push_slide;
+  // T-057: false drops the reduced model's node motion from the predicted full
+  // shape.  Its rest state jumps up to 8 mm before the EE touches the dough,
+  // which hid the gains of presses.  The rollout then gives the EE's motion,
+  // and holding costs exactly the current shape error.  Default true.
+  std::optional<bool> full_shape_node_motion;
 
   // T-009: if set, the target shape for the full-shape cost and for the 9th
   // node's C3 target is this closed triangle mesh (Wavefront OBJ, meters,
@@ -214,6 +219,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(shape_ranking_cost_scale));
     a->Visit(DRAKE_NVP(full_shape_ranking_cost));
     a->Visit(DRAKE_NVP(full_shape_push_slide));
+    a->Visit(DRAKE_NVP(full_shape_node_motion));
     a->Visit(DRAKE_NVP(target_mesh_file));
     a->Visit(DRAKE_NVP(plastic_flow_damping));
     a->Visit(DRAKE_NVP(plastic_creep_compliance));

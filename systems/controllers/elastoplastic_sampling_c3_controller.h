@@ -219,6 +219,12 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   Eigen::Vector2d TargetCentroidXY() const;
   // T-044: a sample beside the dough's outline (see surface_side_fraction).
   Eigen::Vector3d SideSurfaceSample(const Eigen::Matrix3Xd& particles) const;
+
+  // T-049: EE center height at which the sphere, moved in a straight line from
+  // start to target, stays pwl_object_clearance above every particle.  0 if
+  // that option is not set or there are no particles.
+  double MinRepositioningHeight(const Eigen::Vector3d& start,
+                                const Eigen::Vector3d& target) const override;
   // T-042: with probability surface_sample_fraction, moves each candidate
   // state's EE over the dough's top surface (see the option).
   void ReplaceWithSurfaceSamples(const Eigen::Matrix3Xd& particles,

@@ -17,7 +17,8 @@ Eigen::MatrixXd Reposition(const int& n_q, const int& n_x, const int& N,
                            const double& dt, const bool& is_doing_c3,
                            bool& finished_reposition_flag,
                            const SamplingC3RepositionParams& reposition_params,
-                           const SamplingC3Options& sampling_c3_options) {
+                           const SamplingC3Options& sampling_c3_options,
+                           double min_lateral_height) {
   Eigen::MatrixXd knots = Eigen::MatrixXd::Zero(n_x, N);
 
   Eigen::Vector3d current_ee_location = x_lcs.head(3);
@@ -65,7 +66,8 @@ Eigen::MatrixXd Reposition(const int& n_q, const int& n_x, const int& N,
                        finished_reposition_flag, reposition_params);
   } else if (traj_type == RepositioningTrajectoryType::kPiecewiseLinear) {
     RepositionPiecewiseLinear(knots, N, x_lcs, repos_target, dt, is_doing_c3,
-                              finished_reposition_flag, reposition_params);
+                              finished_reposition_flag, reposition_params,
+                              min_lateral_height);
   }
 
   if (!allow_ground_penetration) {
@@ -395,7 +397,8 @@ void RepositionPiecewiseLinear(
     Eigen::MatrixXd& knots, const int& N, const Eigen::VectorXd& x_lcs,
     const Eigen::Vector3d& repos_target, const double& dt,
     const bool& is_doing_c3, bool& finished_reposition_flag,
-    const SamplingC3RepositionParams& reposition_params) {
+    const SamplingC3RepositionParams& reposition_params,
+    double min_lateral_height) {
   Eigen::Vector3d current_ee_location = x_lcs.head(3);
 
   // Define the waypoints for the three-leg repositioning.
@@ -407,8 +410,8 @@ void RepositionPiecewiseLinear(
     // keeps its height for the lateral leg (never descend before it).
     waypoint_height = std::min(
         waypoint_height,
-        std::max(repos_target(2) + *reposition_params.pwl_waypoint_clearance,
-                 current_ee_location(2)));
+        std::max({repos_target(2) + *reposition_params.pwl_waypoint_clearance,
+                  current_ee_location(2), min_lateral_height}));
   }
   Eigen::Vector3d waypoint_above_ee = current_ee_location;
   waypoint_above_ee(2) = waypoint_height;

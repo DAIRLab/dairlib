@@ -51,6 +51,11 @@ struct SamplingC3RepositionParams {
   /// hops between samples on top of an object do not climb to the fixed
   /// waypoint height.
   std::optional<double> pwl_waypoint_clearance;
+  /// Optional (T-049): with pwl_waypoint_clearance, the lateral leg also keeps
+  /// the EE this far above the object along the rest of the path.  Without it,
+  /// a hop to a low target on the other side of the object goes through the
+  /// object.  Only controllers that override MinRepositioningHeight() use it.
+  std::optional<double> pwl_object_clearance;
 
   double max_tilt_angle;  // angle of ee tilt in degrees
 
@@ -67,6 +72,7 @@ struct SamplingC3RepositionParams {
     a->Visit(DRAKE_NVP(circle_height));
     a->Visit(DRAKE_NVP(pwl_waypoint_height));
     a->Visit(DRAKE_NVP(pwl_waypoint_clearance));
+    a->Visit(DRAKE_NVP(pwl_object_clearance));
     a->Visit(DRAKE_NVP(max_tilt_angle));
   }
 };

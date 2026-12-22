@@ -1818,7 +1818,9 @@ void SamplingC3Controller::UpdateRepositioningExecutionTrajectory(
   // Generate knot points according to the repositioning strategy.
   MatrixXd knots = Reposition(n_q_, n_x_, N_, x_lcs, best_sample_location, dt_,
                               is_doing_c3_, finished_reposition_flag_,
-                              reposition_params_, sampling_c3_options_);
+                              reposition_params_, sampling_c3_options_,
+                              MinRepositioningHeight(x_lcs.head(3),
+                                                     best_sample_location));
 
   // Update predicted next state if in this mode.
   if (!is_doing_c3_) {

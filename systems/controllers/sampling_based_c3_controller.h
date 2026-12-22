@@ -282,6 +282,13 @@ class SamplingC3Controller : public drake::systems::LeafSystem<double> {
   void UpdateRepositioningExecutionTrajectory(const Eigen::VectorXd& x_lcs,
                                               const double& t_context) const;
 
+  /// Lowest EE height that keeps the lateral leg of a piecewise linear
+  /// repositioning move from `start` to `target` clear of the object (T-049).
+  virtual double MinRepositioningHeight(const Eigen::Vector3d& start,
+                                        const Eigen::Vector3d& target) const {
+    return 0;
+  }
+
   /// Variables that are accessible to child classes.
   drake::systems::InputPortIndex radio_port_;
   drake::systems::InputPortIndex final_target_input_port_;

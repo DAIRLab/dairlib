@@ -1285,6 +1285,25 @@ Vector3d ElastoPlasticSC3Controller::SideSurfaceSample(
   return ee;
 }
 
+double ElastoPlasticSC3Controller::MinRepositioningHeight(
+    const Vector3d& start, const Vector3d& target) const {
+  if (!reposition_params_.pwl_object_clearance.has_value()) return 0;
+  const Vector2d a = start.head(2);
+  const Vector2d ab = target.head(2) - a;
+  const double length2 = std::max(ab.squaredNorm(), 1e-12);
+  double height = 0;
+  for (int j = 0; j < particles_curr_.cols(); j++) {
+    const Vector2d r = particles_curr_.col(j).head(2) - a;
+    const double s = std::clamp(r.dot(ab) / length2, 0.0, 1.0);
+    const double d2 = (r - s * ab).squaredNorm();
+    if (d2 >= kEERadius * kEERadius) continue;
+    height = std::max(height, particles_curr_(2, j) +
+                                  std::sqrt(kEERadius * kEERadius - d2) +
+                                  *reposition_params_.pwl_object_clearance);
+  }
+  return height;
+}
+
 void ElastoPlasticSC3Controller::ReplaceWithSurfaceSamples(
     const Eigen::Matrix3Xd& particles, vector<VectorXd>* states) const {
   DRAKE_THROW_UNLESS(shape_target_.has_value());

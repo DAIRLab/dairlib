@@ -10,3 +10,10 @@ for t in flat75x3 groove_x3 cross_y3 bowl_xy25; do
       --opt "full_shape_centroid_weight: $w.0   # T-075"
   done
 done
+# _cen1_low: also side samples 2.1 instead of 2.5 cm above the lowest particle.
+# 8% of the dough ends as a skirt outside the target, mostly below 1.5 cm,
+# where a sphere of 1.95 cm radius centred at 2.5 cm hardly reaches.
+for t in flat75x3 groove_x3 cross_y3 bowl_xy25; do
+  python3 examples/deform/analysis/make_config.py ${t}_surf21_noc3_12_cen1 ${t}_surf21_noc3_12_cen1_low \
+    --opt "surface_side_height: 0.021   # T-075"
+done

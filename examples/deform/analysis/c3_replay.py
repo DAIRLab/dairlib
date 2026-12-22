@@ -149,8 +149,16 @@ def main():
                     if abs(k - ut) <= 2000 and "debug" in v and "F_ee" in v:
                         return v
                 return None
+            resend = time.time() + 5
             while time.time() < deadline and match() is None:
                 lc.handle_timeout(100)
+                if not got and time.time() > resend:
+                    # Still starting up (busy machine): it missed them all.
+                    for _ in range(3):
+                        lc.publish(POINTS_CH, first)
+                        time.sleep(0.05)
+                    lc.publish(STATE_CH, states[ut])
+                    resend = time.time() + 5
             r = match() or {}
             if "debug" not in r:
                 print(f"{ut * 1e-6:6.2f}  (no plan within {args.timeout} s; "

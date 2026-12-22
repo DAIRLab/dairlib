@@ -3,7 +3,7 @@
 
 Usage: make_config.py <src> <dst> [--mesh targets/<x>.obj [--inset 0.003]]
            [--opt "key: value"]... [--model-opt "key: value"]...
-Copies parameters/<src> to parameters/<dst>, repoints the yaml paths, sets
+Copies parameters/<src> to parameters/<dst> (which may be the same), repoints the yaml paths, sets
 target_mesh_file and the 8 node targets (the mesh's bounding box, inset like
 flat75: 3 mm in xy, node bottom 4 mm above the table), and appends or
 replaces each --opt line in elastoplastic_sc3_options.yaml and each --model-opt
@@ -32,7 +32,8 @@ def main():
     ap.add_argument("--model-opt", action="append", default=[])
     a = ap.parse_args()
     dst = op.join(ROOT, a.dst)
-    shutil.copytree(op.join(ROOT, a.src), dst, dirs_exist_ok=True)
+    if a.src != a.dst:
+        shutil.copytree(op.join(ROOT, a.src), dst, dirs_exist_ok=True)
     f = op.join(dst, "deform_controller_params.yaml")
     s = open(f).read().replace(f"parameters/{a.src}/", f"parameters/{a.dst}/")
     open(f, "w").write(s)

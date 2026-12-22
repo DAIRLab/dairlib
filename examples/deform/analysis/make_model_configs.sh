@@ -3,8 +3,10 @@
 # the full-shape prediction).  See analysis/node_motion_study.py.
 set -e
 cd "$(dirname "$0")/../../.."
-for t in flat75x3 groove_x3 cross_y3 bowl_xy25 flat75 groove cross bowl; do
-  src=${t}_surf19_noc3_12; dst=${t}_surf20_noc3_12
+#   make_model_configs.sh              surf20 for all eight targets
+#   make_model_configs.sh <src> <dst>  the same changes to one other config
+repair() {
+  local src=$1 dst=$2
   python3 examples/deform/analysis/make_config.py $src $dst \
     --opt "rest_ground_contacts: true   # T-060" \
     --opt "plastic_flow_damping: 1.0   # T-060: the MPM dough is rate independent" \
@@ -20,4 +22,8 @@ for t in flat75x3 groove_x3 cross_y3 bowl_xy25 flat75 groove cross bowl; do
   # ... and C3's weights for the 5th contact (only used when C3 solves)
   python3 examples/deform/analysis/extend_c3_weights.py \
     examples/deform/parameters/$dst/elastoplastic_sc3_options.yaml
+}
+if [ $# = 2 ]; then repair "$1" "$2"; exit; fi
+for t in flat75x3 groove_x3 cross_y3 bowl_xy25 flat75 groove cross bowl; do
+  repair ${t}_surf19_noc3_12 ${t}_surf20_noc3_12
 done

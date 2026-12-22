@@ -67,6 +67,7 @@ cc_test(
     name = "shape_distance_test",
     size = "small",
     srcs = ["test_cc/shape_distance_test.cc"],
+    data = glob(["targets/*.obj"]),
     deps = [
         ":shape_distance",
         "@googletest//:gtest_main",

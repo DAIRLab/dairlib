@@ -49,6 +49,18 @@ class ShapeTarget {
   /// Unsigned distance from x to the target surface.
   double SurfaceDistance(const Eigen::Vector3d& x) const;
 
+  /// T-056: two-sided error of a particle cloud [m^2]: the mean squared
+  /// distance from the target surface to the nearest particle, plus the mean
+  /// squared depth of the particles outside the target.  This is the T^2 the
+  /// experiments report.  Needs PrepareParticleDistance first.
+  double ParticleDistance(const Eigen::Matrix3Xd& particles) const;
+
+  /// Tabulates the depth outside the target on a grid (a few seconds of CPU).
+  void PrepareParticleDistance(double spacing = 0.0025, double margin = 0.05);
+
+  /// Distance of x from the target solid (0 inside), from the grid.
+  double DepthOutside(const Eigen::Vector3d& x) const;
+
   bool is_box() const { return is_box_; }
   /// The bounding box.
   const Eigen::Vector3d& lo() const { return lo_; }
@@ -69,7 +81,30 @@ class ShapeTarget {
   Eigen::RowVectorXd radii_;
   Eigen::Matrix3Xd surface_points_;
   Eigen::VectorXd surface_weights_;
+
+  // Grid of depths outside the target (PrepareParticleDistance).
+  Eigen::Vector3d grid_lo_, grid_hi_;
+  Eigen::Vector3i grid_n_{0, 0, 0};
+  double grid_h_{0};
+  std::vector<float> grid_depth_;
 };
+
+/// T-056: the full dough shape after a planned motion, from the observed
+/// particles and a rollout of the reduced model:
+///  1. skin:  the particles move with the affine map that best fits the
+///     support nodes' displacements;
+///  2. imprint:  the EE sphere, moving along ee_path (3 x K), pushes the
+///     particles it overlaps to its front;
+///  3. flow:  if the EE went down, the volume it displaced leaves radially
+///     through the layer below it (incompressible).
+/// With no motion the particles are returned unchanged, so holding costs the
+/// true shape error for every sample.
+/// Python twin: examples/deform/analysis/skin_cost_study.py.
+Eigen::Matrix3Xd PredictParticles(const Eigen::Matrix3Xd& particles,
+                                  const Eigen::Matrix3Xd& nodes_start,
+                                  const Eigen::Matrix3Xd& nodes_end,
+                                  const Eigen::Matrix3Xd& ee_path,
+                                  double ee_radius, double table_z);
 
 /// The name used before mesh targets existed.
 using BoxShapeTarget = ShapeTarget;

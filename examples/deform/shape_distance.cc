@@ -246,6 +246,161 @@ double ShapeTarget::ShapeDistance(const vector<Matrix3d>& triangles) const {
   return target_term + shape_term;
 }
 
+void ShapeTarget::PrepareParticleDistance(double spacing, double margin) {
+  grid_h_ = spacing;
+  grid_lo_ = lo_ - Vector3d::Constant(margin);
+  for (int i = 0; i < 3; i++) {
+    grid_n_(i) = static_cast<int>(
+                     std::ceil((hi_(i) - lo_(i) + 2 * margin) / spacing)) + 1;
+  }
+  grid_hi_ = grid_lo_ + spacing * (grid_n_.cast<double>() - Vector3d::Ones());
+  // Orientation for the winding number (outward: positive volume).
+  double volume = 0;
+  for (const Matrix3d& t : triangles_) volume += t.determinant();
+  const double sign = volume < 0 ? -1 : 1;
+  grid_depth_.assign(static_cast<size_t>(grid_n_.prod()), 0);
+  for (int i = 0; i < grid_n_(0); i++) {
+    for (int j = 0; j < grid_n_(1); j++) {
+      for (int k = 0; k < grid_n_(2); k++) {
+        const Vector3d x = grid_lo_ + spacing * Vector3d(i, j, k);
+        double w = 0;  // van Oosterom-Strackee
+        for (const Matrix3d& t : triangles_) {
+          const Vector3d a = t.col(0) - x, b = t.col(1) - x, c = t.col(2) - x;
+          const double la = a.norm(), lb = b.norm(), lc = c.norm();
+          w += 2 * std::atan2(a.dot(b.cross(c)),
+                              la * lb * lc + a.dot(b) * lc + b.dot(c) * la +
+                                  c.dot(a) * lb);
+        }
+        if (sign * w / (4 * M_PI) < 0.5) {
+          grid_depth_[(i * grid_n_(1) + j) * grid_n_(2) + k] =
+              SurfaceDistance(x);
+        }
+      }
+    }
+  }
+}
+
+double ShapeTarget::DepthOutside(const Vector3d& x) const {
+  const Vector3d c = x.cwiseMax(grid_lo_).cwiseMin(grid_hi_);
+  const Vector3d s = (c - grid_lo_) / grid_h_;
+  int n[3];
+  double f[3];
+  for (int i = 0; i < 3; i++) {
+    n[i] = std::min(static_cast<int>(s(i)), grid_n_(i) - 2);
+    f[i] = s(i) - n[i];
+  }
+  double depth = 0;
+  for (int b = 0; b < 8; b++) {
+    const int i = b & 1, j = (b >> 1) & 1, k = b >> 2;
+    depth += (i ? f[0] : 1 - f[0]) * (j ? f[1] : 1 - f[1]) *
+             (k ? f[2] : 1 - f[2]) *
+             grid_depth_[((n[0] + i) * grid_n_(1) + n[1] + j) * grid_n_(2) +
+                         n[2] + k];
+  }
+  return depth + (x - c).norm();
+}
+
+double ShapeTarget::ParticleDistance(const Matrix3Xd& particles) const {
+  DRAKE_THROW_UNLESS(!grid_depth_.empty() && particles.cols() > 0);
+  double target_term = 0;
+  for (int k = 0; k < surface_points_.cols(); k++) {
+    target_term += surface_weights_(k) *
+                   (particles.colwise() - surface_points_.col(k))
+                       .colwise()
+                       .squaredNorm()
+                       .minCoeff();
+  }
+  target_term /= surface_weights_.sum();
+  double depth_term = 0;
+  for (int j = 0; j < particles.cols(); j++) {
+    const double d = DepthOutside(particles.col(j));
+    depth_term += d * d;
+  }
+  return target_term + depth_term / particles.cols();
+}
+
+Matrix3Xd PredictParticles(const Matrix3Xd& particles,
+                           const Matrix3Xd& nodes_start,
+                           const Matrix3Xd& nodes_end, const Matrix3Xd& ee_path,
+                           double ee_radius, double table_z) {
+  constexpr double kRidge = 1e-5;       // [m^2], 8 nodes ~3 cm from the center
+  constexpr double kMinLayer = 0.01;    // [m]
+  constexpr double kCell = 0.004;       // [m]
+  constexpr double kColumn = 0.006;     // [m]
+  constexpr double kMinStep = 1e-6;     // [m]
+  Matrix3Xd out = particles;
+
+  // 1. Skin.
+  const Matrix3Xd motion = nodes_end - nodes_start;
+  if (motion.cwiseAbs().maxCoeff() > kMinStep) {
+    const Vector3d center = nodes_start.rowwise().mean();
+    const Matrix3Xd arm = nodes_start.colwise() - center;
+    const Vector3d shift = motion.rowwise().mean();
+    const Matrix3d gram =
+        arm * arm.transpose() + kRidge * Matrix3d::Identity();
+    const Matrix3d linear =
+        gram.ldlt().solve(arm * motion.transpose()).transpose();
+    out += linear * (particles.colwise() - center);
+    out.colwise() += shift;
+    out.row(2) = out.row(2).cwiseMax(table_z);
+  }
+
+  // 2. Imprint.
+  const double r2 = ee_radius * ee_radius;
+  const Matrix3Xd skinned = out;
+  bool touched = false;
+  for (int i = 1; i < ee_path.cols(); i++) {
+    const Vector3d step = ee_path.col(i) - ee_path.col(i - 1);
+    const double length = step.norm();
+    if (length < kMinStep) continue;
+    const Vector3d d = step / length;
+    for (int j = 0; j < out.cols(); j++) {
+      const Vector3d q = out.col(j) - ee_path.col(i);
+      const double s = q.dot(d);
+      const double front2 = r2 - (q.squaredNorm() - s * s);
+      if (front2 <= 0) continue;
+      const double front = std::sqrt(front2);
+      // Only what was ahead of the sphere's center when the step began.
+      if (s >= front || s + length <= 0) continue;
+      out.col(j) += (front - s) * d;
+      out(2, j) = std::max(out(2, j), table_z);
+      touched = true;
+    }
+  }
+
+  // 3. Flow, for (mostly) downward motion.
+  const int last = ee_path.cols() - 1;
+  if (!touched || last < 1) return out;
+  const Vector3d travel = ee_path.col(last) - ee_path.col(0);
+  if (-travel(2) < 0.7 * travel.norm()) return out;
+  const Vector3d ee = ee_path.col(last);
+  double volume = 0;
+  const int n = static_cast<int>(ee_radius / kCell);
+  for (int a = -n; a <= n; a++) {
+    for (int b = -n; b <= n; b++) {
+      const Eigen::Vector2d xy = ee.head(2) + kCell * Eigen::Vector2d(a, b);
+      const double l2 = (xy - ee.head(2)).squaredNorm();
+      if (l2 >= r2) continue;
+      const double bottom = ee(2) - std::sqrt(r2 - l2);
+      double top = bottom;
+      for (int j = 0; j < skinned.cols(); j++) {
+        if (skinned(2, j) > top &&
+            (skinned.col(j).head(2) - xy).squaredNorm() < kColumn * kColumn) {
+          top = skinned(2, j);
+        }
+      }
+      volume += kCell * kCell * (top - bottom);
+    }
+  }
+  const double layer = std::max(ee(2) - ee_radius - table_z, kMinLayer);
+  const double rate = volume / (2 * M_PI * layer);
+  for (int j = 0; j < out.cols(); j++) {
+    const Eigen::Vector2d r = out.col(j).head(2) - ee.head(2);
+    out.col(j).head(2) += rate / std::max(r.squaredNorm(), r2) * r;
+  }
+  return out;
+}
+
 vector<Matrix3d> ReducedSurfaceTriangles(const NinthVertexTopology& topology,
                                          const Matrix3Xd& hex_nodes,
                                          const Vector3d* p) {

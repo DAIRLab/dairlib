@@ -40,6 +40,10 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // shift d gives E ~ 0.59 d^2, so scale ~ 1.7 costs shifts as the node terms
   // do.  Unset or 0: node position terms, as before.
   std::optional<double> shape_ranking_cost_scale;
+  // T-056: rank by the two-sided error of the full particle cloud, moved as
+  // the rollout predicts (PredictParticles), instead of by the surface through
+  // the reduced nodes.  Holding then costs the same for every sample.
+  std::optional<bool> full_shape_ranking_cost;
 
   // T-009: if set, the target shape for the full-shape cost and for the 9th
   // node's C3 target is this closed triangle mesh (Wavefront OBJ, meters,
@@ -195,6 +199,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(u_eta_internal_slack));
     a->Visit(DRAKE_NVP(u_eta_internal_sigma));
     a->Visit(DRAKE_NVP(shape_ranking_cost_scale));
+    a->Visit(DRAKE_NVP(full_shape_ranking_cost));
     a->Visit(DRAKE_NVP(target_mesh_file));
     a->Visit(DRAKE_NVP(plastic_flow_damping));
     a->Visit(DRAKE_NVP(plastic_creep_compliance));

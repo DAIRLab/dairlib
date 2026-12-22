@@ -115,6 +115,14 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
     } else {
       shape_target_.emplace(node_targets);
     }
+    full_shape_ranking_cost_ =
+        elastoplastic_sc3_options_.full_shape_ranking_cost.value_or(false);
+    if (full_shape_ranking_cost_) {
+      DRAKE_THROW_UNLESS(use_ninth_vertex_ && shape_ranking_cost_scale_ > 0);
+      shape_target_->PrepareParticleDistance();
+      std::cout << "T-056: ranking by the predicted full particle shape"
+                << std::endl;
+    }
     if (shape_ranking_cost_scale_ > 0) {
       std::cout << "Ranking samples by the full-shape distance, scale "
                 << shape_ranking_cost_scale_ << std::endl;
@@ -2039,9 +2047,20 @@ double ElastoPlasticSC3Controller::ShapeRankingCost(
   DRAKE_DEMAND(XX.size() == Q_cost.size());
   double cost = 0;
   Eigen::Matrix3Xd hex_nodes(3, n_hex_nodes_);
+  Eigen::Matrix3Xd hex_nodes_start(3, n_hex_nodes_), ee_path(3, XX.size());
   for (size_t t = 0; t < XX.size(); t++) {
     for (int i = 0; i < n_hex_nodes_; i++) {
       hex_nodes.col(i) = XX[t].segment(3 + 3 * i, 3);
+    }
+    if (full_shape_ranking_cost_) {
+      // T-056: the observed particles, moved as the rollout predicts.
+      if (t == 0) hex_nodes_start = hex_nodes;
+      ee_path.col(t) = XX[t].head(3);
+      cost += shape_ranking_cost_scale_ * n_hex_nodes_ * Q_cost[t](3, 3) *
+              shape_target_->ParticleDistance(PredictParticles(
+                  particles_curr_, hex_nodes_start, hex_nodes,
+                  ee_path.leftCols(t + 1), kEERadius, shape_target_->lo()(2)));
+      continue;
     }
     Vector3d p;
     if (use_ninth_vertex_) p = XX[t].segment(3 + 3 * n_hex_nodes_, 3);

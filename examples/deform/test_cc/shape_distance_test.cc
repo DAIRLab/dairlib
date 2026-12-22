@@ -218,6 +218,58 @@ TEST_F(MeshTargetTest, ObjRoundTrip) {
   EXPECT_THROW(ShapeTarget::FromObjFile(path + ".missing"), std::runtime_error);
 }
 
+// T-056.  Reference values from the Python twin (skin_cost_study.py).
+class PredictParticlesTest : public ::testing::Test {
+ protected:
+  PredictParticlesTest() : particles_(3, 8 * 8 * 7), start_(3, 8), path_(3, 4) {
+    int n = 0;
+    for (int i = 0; i < 8; i++) {
+      for (int j = 0; j < 8; j++) {
+        for (int k = 0; k < 7; k++) {
+          particles_.col(n++) = Vector3d(0.38, 0.22, 0.1) +
+                                0.0075 * Vector3d(i + 0.5, j + 0.5, k + 0.5);
+        }
+      }
+    }
+    start_ = (Vector3d(0.03, 0.03, 0.02625).asDiagonal() * Directions())
+                 .colwise() + center_;
+    path_ << 0.41, 0.412, 0.413, 0.414,  //
+        0.25, 0.25, 0.25, 0.251,         //
+        0.175, 0.165, 0.155, 0.145;
+  }
+  const Vector3d center_{0.41, 0.25, 0.12625};
+  Matrix3Xd particles_, start_, path_;
+};
+
+TEST_F(PredictParticlesTest, NoMotionAndShift) {
+  const Matrix3Xd still = path_.col(0).replicate(1, 3);
+  EXPECT_EQ(PredictParticles(particles_, start_, start_, still, 0.0195, 0.1),
+            particles_);
+  const Vector3d shift(0.01, -0.02, 0);
+  const Matrix3Xd moved = PredictParticles(
+      particles_, start_, start_.colwise() + shift, still, 0.0195, 0.1);
+  EXPECT_LT((moved - (particles_.colwise() + shift)).cwiseAbs().maxCoeff(),
+            1e-12);
+}
+
+TEST_F(PredictParticlesTest, PressMatchesPython) {
+  Matrix3Xd end = start_.colwise() + Vector3d(0.003, 0.001, 0);
+  end += Vector3d(0.02, -0.01, 0).asDiagonal() * (start_.colwise() - center_);
+  const Matrix3Xd out =
+      PredictParticles(particles_, start_, end, path_, 0.0195, 0.1);
+  EXPECT_LT((out.rowwise().sum() -
+             Vector3d(185.05991106392483, 112.50415909718129,
+                      55.956477399134926)).norm(), 1e-9);
+  EXPECT_LT((out.col(227) - Vector3d(0.41732690986536575, 0.22039381766302973,
+                                     0.12625)).norm(), 1e-12);
+  ShapeTarget target = ShapeTarget::FromObjFile(
+      "examples/deform/targets/groove_d20_x3.obj");
+  target.PrepareParticleDistance();
+  // The target quadrature and the depth grid differ slightly from Python's.
+  EXPECT_NEAR(1e6 * target.ParticleDistance(particles_), 249.676, 2.5);
+  EXPECT_NEAR(1e6 * target.ParticleDistance(out), 166.342, 2.5);
+}
+
 TEST(PointTriangleDistanceTest, RegionsAndBox) {
   Eigen::Matrix3d t;
   t << 0, 1, 0,  //

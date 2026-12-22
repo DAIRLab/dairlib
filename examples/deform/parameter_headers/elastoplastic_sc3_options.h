@@ -57,6 +57,12 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // field of a dent, for a node motion that only has the sliding).  Default:
   // the slide rule replaces the node motion for pushes.
   std::optional<bool> full_shape_push_slide_adds;
+  // T-074: if true, full_shape_push_slide applies only to strokes that start
+  // beside the dough, which it was fitted to.  For drags (sideways strokes that
+  // start over the dough) in the cross-entropy runs, it doubled the error of
+  // the predicted change of T^2 (18.6 against 8.0 mm^2 RMS, 27 early steps,
+  // E-247 and E-248).
+  std::optional<bool> full_shape_push_slide_beside_only;
 
   // T-062: if set, C3 (C3+ only) tries to improve the winning primitive of every
   // sample: ADMM starts from the primitive's rollout, i.e. in its contact mode,
@@ -190,6 +196,16 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // they run to that face, like a committed press.
   std::optional<std::vector<double>> candidate_push_to_target_forces;
   std::optional<double> candidate_push_to_target_speed;
+  // T-074: drags, strokes that move horizontally by candidate_drag_length
+  // (default 0.025 m over the horizon) in each of candidate_drag_directions
+  // directions, evenly spaced from +x, one per feedforward force [N] along the
+  // travel.  The sphere follows the press floor (it descends to it at no more
+  // than 0.1 m/s), so it cannot cut below the target, and stops at the
+  // target's edge or where the floor rises steeply (the wall of a groove).
+  // Found by the cross-entropy baseline on the moved groove (E-248, seed 21).
+  std::optional<std::vector<double>> candidate_drag_forces;
+  std::optional<int> candidate_drag_directions;
+  std::optional<double> candidate_drag_length;
   // T-032 / T-007: if true, samples are ranked by their predicted improvement
   // over doing nothing: cost_i - hold_i + hold_current, where hold_i is the
   // ranking cost of holding the EE still at sample i (same rollout, same
@@ -272,6 +288,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(full_shape_push_slide));
     a->Visit(DRAKE_NVP(full_shape_node_motion));
     a->Visit(DRAKE_NVP(full_shape_push_slide_adds));
+    a->Visit(DRAKE_NVP(full_shape_push_slide_beside_only));
     a->Visit(DRAKE_NVP(rest_ground_contacts));
     a->Visit(DRAKE_NVP(full_shape_terminal_cost));
     a->Visit(DRAKE_NVP(c3_refines_primitive));
@@ -302,6 +319,9 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(push_max_target_entry));
     a->Visit(DRAKE_NVP(candidate_push_to_target_forces));
     a->Visit(DRAKE_NVP(candidate_push_to_target_speed));
+    a->Visit(DRAKE_NVP(candidate_drag_forces));
+    a->Visit(DRAKE_NVP(candidate_drag_directions));
+    a->Visit(DRAKE_NVP(candidate_drag_length));
     a->Visit(DRAKE_NVP(rank_by_predicted_improvement));
     a->Visit(DRAKE_NVP(reposition_when_plan_holds));
     a->Visit(DRAKE_NVP(stall_requires_better_sample));

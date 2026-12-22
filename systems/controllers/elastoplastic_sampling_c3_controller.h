@@ -109,6 +109,11 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   // face of the target.  Empty above or inside the target, or once there.
   std::pair<std::vector<Eigen::VectorXd>, std::vector<Eigen::VectorXd>>
   PushToTargetPlan(const Eigen::VectorXd& x0, double force) const;
+  // T-074: move horizontally at the given angle [rad] with the EE sphere on the
+  // target surface (see candidate_drag_forces).  Empty away from the target or
+  // where it can take fewer than two steps.
+  std::pair<std::vector<Eigen::VectorXd>, std::vector<Eigen::VectorXd>>
+  DragPlan(const Eigen::VectorXd& x0, double force, double angle) const;
   // T-066: a stroke of the EE, (displacement over the horizon [m],
   // feedforward force along it [N]).
   using Stroke = Eigen::Vector4d;
@@ -226,6 +231,8 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   double shape_ranking_cost_scale_{0};
   bool full_shape_ranking_cost_{false};  // T-056
   std::optional<Eigen::Vector2d> push_slide_;  // T-057
+  // The push_slide_ to use for a stroke that starts at ee (T-074).
+  std::optional<Eigen::Vector2d> PushSlide(const Eigen::Vector3d& ee) const;
   bool full_shape_node_motion_{true};          // T-057
   bool push_slide_adds_{false};                // T-060
   bool full_shape_terminal_cost_{false};       // T-061
@@ -239,6 +246,7 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   // T-040, per press_candidates_ entry: 0 press, 1 push toward the support
   // node centroid, 2 push along the goal displacement, kPushToTarget (T-057).
   static constexpr char kPushToTarget{3};
+  static constexpr char kDrag{4};  // T-074, (force, direction [rad])
   std::vector<char> candidate_is_push_;
   static constexpr int kMaxPushLatchPlans{8};
   double press_floor_offset_{0.0175};

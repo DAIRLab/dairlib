@@ -7,6 +7,7 @@
 # holding still looks bad at some samples, and a free search seeks those out.
 #   cem     one Gaussian refitted to the elites
 #   cemel   draws around each elite (keeps several modes)
+#   (cemel2, with the corrected far-field rule: make_drag_configs.sh)
 set -e
 cd "$(dirname "$0")/../../.."
 mk() { python3 examples/deform/analysis/make_config.py "$@"; }

@@ -175,6 +175,16 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
       candidate_is_push_.push_back(kPushToTarget);
     }
   }
+  if (elastoplastic_sc3_options_.candidate_drag_forces.has_value()) {
+    const int n =
+        elastoplastic_sc3_options_.candidate_drag_directions.value_or(8);
+    for (double f : *elastoplastic_sc3_options_.candidate_drag_forces) {
+      for (int i = 0; i < n; i++) {
+        press_candidates_.emplace_back(f, 2 * M_PI * i / n);
+        candidate_is_push_.push_back(kDrag);
+      }
+    }
+  }
   if (!press_candidates_.empty()) {
     // Press plans give only the EE reference; the object states must come
     // from an impedance rollout.
@@ -927,7 +937,8 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
                       << 1e6 * shape_target_->ParticleDistance(PredictParticles(
                                    particles_curr_, n0, skin ? nt : n0,
                                    path.leftCols(t + 1), kEERadius,
-                                   shape_target_->lo()(2), push_slide_,
+                                   shape_target_->lo()(2),
+                                   PushSlide(path.col(0)),
                                    push_slide_adds_));
                 }
               }
@@ -955,6 +966,8 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
           std::cout << "T-032: "
                     << (candidate_is_push_[best_press] == kPushToTarget
                             ? "target push"
+                        : candidate_is_push_[best_press] == kDrag
+                            ? "drag"
                         : candidate_is_push_[best_press] == 2
                             ? "goal push"
                             : candidate_is_push_[best_press] ? "push" : "press")
@@ -1527,6 +1540,40 @@ ElastoPlasticSC3Controller::PushToTargetPlan(const VectorXd& x0,
 }
 
 std::pair<vector<VectorXd>, vector<VectorXd>>
+ElastoPlasticSC3Controller::DragPlan(const VectorXd& x0, double force,
+                                     double angle) const {
+  constexpr double kMaxDescent = 0.1;  // [m/s]
+  constexpr double kMaxRise = 0.005;   // [m] per knot
+  const std::optional<double> start = PressFloorZ(x0(0), x0(1));
+  if (!start.has_value() || x0(2) < *start - kMaxRise) return {};
+  const double step =
+      elastoplastic_sc3_options_.candidate_drag_length.value_or(0.025) / N_;
+  const Vector2d dir(std::cos(angle), std::sin(angle));
+  vector<VectorXd> x_ref(N_ + 1, x0);
+  vector<VectorXd> u_ref(N_, VectorXd::Zero(n_u_));
+  bool moving = true;
+  int moved = 0;
+  for (int k = 1; k <= N_; k++) {
+    Vector3d p = x_ref[k - 1].head(3);
+    if (moving) {
+      const Vector2d next = p.head(2) + step * dir;
+      const std::optional<double> floor = PressFloorZ(next(0), next(1));
+      moving = floor.has_value() && *floor <= p(2) + kMaxRise;
+      if (moving) {
+        p.head(2) = next;
+        p(2) = std::max(*floor, p(2) - kMaxDescent * dt_);
+        u_ref[k - 1].head(2) = force * dir;
+        moved++;
+      }
+    }
+    x_ref[k].segment(n_q_, 3) = (p - x_ref[k - 1].head(3)) / dt_;
+    x_ref[k].head(3) = p;
+  }
+  if (moved < 2) return {};
+  return {x_ref, u_ref};
+}
+
+std::pair<vector<VectorXd>, vector<VectorXd>>
 ElastoPlasticSC3Controller::StrokePlan(const VectorXd& x0,
                                        const Stroke& stroke) const {
   const Vector3d d = stroke.head(3);
@@ -1688,6 +1735,9 @@ ElastoPlasticSC3Controller::CandidatePlan(const VectorXd& x0, int k) const {
   if (candidate_is_push_[k] == kPushToTarget) {
     return PushToTargetPlan(x0, press_candidates_[k].first);
   }
+  if (candidate_is_push_[k] == kDrag) {
+    return DragPlan(x0, press_candidates_[k].first, press_candidates_[k].second);
+  }
   if (candidate_is_push_[k]) {
     return PushPlan(x0, press_candidates_[k].first, press_candidates_[k].second,
                     candidate_is_push_[k] == 2);
@@ -1740,6 +1790,24 @@ std::optional<double> ElastoPlasticSC3Controller::PressFloorZ(double x,
     }
   }
   return z - (kEERadius - press_floor_offset_);
+}
+
+std::optional<Vector2d> ElastoPlasticSC3Controller::PushSlide(
+    const Vector3d& ee) const {
+  constexpr double kColumn = 0.01;  // [m]
+  if (!push_slide_.has_value() ||
+      !elastoplastic_sc3_options_.full_shape_push_slide_beside_only.value_or(
+          false)) {
+    return push_slide_;
+  }
+  for (int j = 0; j < particles_curr_.cols(); j++) {
+    if (particles_curr_(2, j) < ee(2) &&
+        (particles_curr_.col(j).head(2) - ee.head(2)).squaredNorm() <
+            kColumn * kColumn) {
+      return std::nullopt;
+    }
+  }
+  return push_slide_;
 }
 
 Vector2d ElastoPlasticSC3Controller::TargetCentroidXY() const {
@@ -2671,7 +2739,7 @@ double ElastoPlasticSC3Controller::ShapeRankingCost(
                   particles_curr_, hex_nodes_start,
                   full_shape_node_motion_ ? hex_nodes : hex_nodes_start,
                   ee_path.leftCols(t + 1), kEERadius, shape_target_->lo()(2),
-                  push_slide_, push_slide_adds_));
+                  PushSlide(ee_path.col(0)), push_slide_adds_));
       continue;
     }
     Vector3d p;

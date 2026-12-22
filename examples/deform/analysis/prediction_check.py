@@ -8,7 +8,7 @@ compared with the cloud after the same time.  Also with two predictions that do
 not use the reduced model's nodes: the slide rule of surf19, and imprint only.
 Reported: shift of the dough's centroid along the stroke, and change of the
 two-sided error T^2 (the controller's cost), for presses, early and later
-pushes.  Executed plans are the ones that looked best, so gains are biased.
+pushes, and drags (sideways strokes that start over the dough).  Executed plans are the ones that looked best, so gains are biased.
 
 Usage: prediction_check.py <run_dir> [...]
 """
@@ -26,7 +26,7 @@ from skin_cost_study import (DT, add_start, at, decode_c3_output,  # noqa: E402
                              flow, imprint, lcm, lcmt_c3_state, lcmt_material_points,
                              lcmt_sampling_c3_debug, sd, skin, slide, sr)
 
-NAMES = ["controller", "slide rule", "imprint only"]
+NAMES = ["controller", "slide rule", "imprint only", "no far field"]
 
 
 def steps(d):
@@ -65,9 +65,12 @@ def steps(d):
         h = np.r_[0, 0, 1.0] if press else np.r_[e[:2], 0] / np.linalg.norm(e[:2])
         S = skin(P0, n[0], n[-1])
         start = [S if press else slide(S, ee, d0=1.0),
-                 P0 if press else slide(P0, ee), P0]
+                 P0 if press else slide(P0, ee), P0, S]
         base = t2(P0)
-        row = [press, t, base, h @ (P1 - P0).mean(0), t2(P1) - base]
+        # T-074: a sideways stroke that starts over the dough is a drag.
+        under = (np.linalg.norm((P0 - ee[0])[:, :2], axis=1) < 0.01) & (P0[:, 2] < ee[0][2])
+        kind = 1 if press else 2 if under.any() else 0
+        row = [kind, t, base, h @ (P1 - P0).mean(0), t2(P1) - base]
         for S in start:
             G = flow(imprint(S, ee), S, ee)
             row += [h @ (G - P0).mean(0), t2(G) - base]
@@ -86,7 +89,9 @@ def main():
     for label, m in (("presses", R[:, 0] == 1),
                      ("pushes, t < 5 s", (R[:, 0] == 0) & (R[:, 1] < 5)),
                      ("pushes, 5 to 20 s", (R[:, 0] == 0) & (R[:, 1] >= 5) & (R[:, 1] < 20)),
-                     ("pushes, 20 s on", (R[:, 0] == 0) & (R[:, 1] >= 20))):
+                     ("pushes, 20 s on", (R[:, 0] == 0) & (R[:, 1] >= 20)),
+                     ("drags, t < 20 s", (R[:, 0] == 2) & (R[:, 1] < 20)),
+                     ("drags, 20 s on", (R[:, 0] == 2) & (R[:, 1] >= 20))):
         A = R[m]
         if len(A) < 5:
             continue

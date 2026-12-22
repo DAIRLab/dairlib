@@ -118,7 +118,7 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
     full_shape_ranking_cost_ =
         elastoplastic_sc3_options_.full_shape_ranking_cost.value_or(false);
     if (full_shape_ranking_cost_) {
-      DRAKE_THROW_UNLESS(use_ninth_vertex_ && shape_ranking_cost_scale_ > 0);
+      DRAKE_THROW_UNLESS(shape_ranking_cost_scale_ > 0);
       shape_target_->PrepareParticleDistance();
       std::cout << "T-056: ranking by the predicted full particle shape"
                 << std::endl;
@@ -427,12 +427,14 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
                                                  yield_forces);
   vector<double> ninth_vertex_masses;
   vector<Vector3d> ninth_vertex_targets;
-  if (use_ninth_vertex_) {
+  if (use_ninth_vertex_ || full_shape_ranking_cost_) {
     const auto& material_points =
         this->EvalInputValue<dairlib::lcmt_material_points>(
             context, material_points_input_port_);
     DRAKE_DEMAND(material_points->num_points > 0);
     particles_curr_ = MaterialPointsToMatrix(*material_points);
+  }
+  if (use_ninth_vertex_) {
     AttachNinthVertexToSamples(
         particles_curr_, x_lcs_curr,
         &candidate_states, &internal_contact_pairs_per_sample,

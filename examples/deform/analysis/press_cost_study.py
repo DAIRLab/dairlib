@@ -13,7 +13,8 @@ import argparse
 
 from scipy.stats import spearmanr
 
-from skin_cost_study import (DT, at, decode_c3_output, flow, glob, imprint,
+from skin_cost_study import (DT, add_start, lcmt_c3_state,  # noqa
+                             at, decode_c3_output, flow, glob, imprint,
                              lcm, lcmt_material_points, lcmt_sampling_c3_debug,
                              mp, np, op, re, sd, skin, sr)
 
@@ -24,11 +25,14 @@ def run(d):
     _, _, config, _, _ = sr.describe(d)
     name = sr.TARGETS[re.sub(r"_(surf|nv).*", "", config)]
     target = sd.MeshTarget(sd.load_obj(op.join(sr.TARGET_DIR, name + ".obj")))
-    plans, mode, times, frames, rows = {}, {}, [], [], []
+    plans, start, mode, times, frames, rows = {}, {}, {}, [], [], []
     for e in lcm.EventLog(glob.glob(op.join(d, "simlog-*"))[0], "r"):
         if e.channel == "DYNAMICALLY_FEASIBLE_DEBUG_CURR":
             m = decode_c3_output(e.data)
             plans[m["utime"]] = m["x"]
+        elif e.channel == "C3_ACTUAL":
+            m = lcmt_c3_state.decode(e.data)
+            start[m.utime] = np.array(m.state)
         elif e.channel == "ELASTOPLASTIC_SC3_DEBUG":
             m = lcmt_sampling_c3_debug.decode(e.data)
             mode[m.utime] = m.is_c3_mode
@@ -38,6 +42,7 @@ def run(d):
             frames.append(np.array(m.points, float))
     times = np.array(times)
     t2 = lambda P: 1e6 * target.particle_distance(P)
+    plans = add_start(plans, start)
     for u in sorted(plans):
         x, t = plans[u], u * 1e-6
         K = x.shape[1] - 1

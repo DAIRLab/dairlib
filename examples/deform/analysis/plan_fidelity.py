@@ -4,7 +4,7 @@ reduced model predicted?  (Offline, from lockstep logs; no new simulation.)
 
 For every control step in C3 mode, takes the rollout of the plan that was sent
 (DYNAMICALLY_FEASIBLE_DEBUG_CURR: the winning primitive or C3 plan, rolled out
-through the LCS) and compares, over the rollout's length (4 steps of 0.05 s):
+through the LCS) and compares, over the rollout's length (5 steps of 0.05 s):
   EE       displacement of the end effector (0.25 s samples, interpolated);
   motion   displacement of the ninth node p against the MPM particle that
            started closest to it (tracked by index), horizontal and vertical;
@@ -44,12 +44,20 @@ def at(times, frames, t):
     return (1 - a) * frames[j - 1] + a * frames[j]
 
 
+def add_start(plans, start):
+    """The logged rollouts hold knots 1..N only (0.05 s steps, the last one at
+    0.25 s); put the state they start from in front.  Until Dec 22 the scripts
+    here took knot 1 for the start, one step (up to 5 mm of EE travel) off."""
+    return {u: np.column_stack([start[u], x]) for u, x in plans.items()
+            if u in start and len(start[u]) == x.shape[0]}
+
+
 def run(job):
     d, target_name, active = job
     _, exp, config, seed, _ = sr.describe(d)
     name = target_name or sr.TARGETS[re.sub(r"_(surf|nv).*", "", config)]
     target = sd.MeshTarget(sd.load_obj(op.join(sr.TARGET_DIR, name + ".obj")))
-    plans, mode, times, frames, ee = {}, {}, [], [], {}
+    plans, start, mode, times, frames, ee = {}, {}, {}, [], [], {}
     for e in lcm.EventLog(glob.glob(op.join(d, "simlog-*"))[0], "r"):
         if e.channel == "DYNAMICALLY_FEASIBLE_DEBUG_CURR":
             m = decode_c3_output(e.data)
@@ -60,6 +68,7 @@ def run(job):
         elif e.channel == "C3_ACTUAL":
             m = lcmt_c3_state.decode(e.data)
             ee[m.utime * 1e-6] = np.array(m.state[:3])
+            start[m.utime] = np.array(m.state)
         elif e.channel == "MPM_POINT_POSITIONS":
             m = lcmt_material_points.decode(e.data)
             times.append(m.utime * 1e-6)
@@ -68,6 +77,7 @@ def run(job):
     te = np.array(sorted(ee))
     ee = [ee[t] for t in te]
     rows = []
+    plans = add_start(plans, start)
     for u in sorted(plans):
         x, t = plans[u], u * 1e-6
         H = DT * (x.shape[1] - 1)

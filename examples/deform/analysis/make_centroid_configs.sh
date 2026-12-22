@@ -17,3 +17,14 @@ for t in flat75x3 groove_x3 cross_y3 bowl_xy25; do
   python3 examples/deform/analysis/make_config.py ${t}_surf21_noc3_12_cen1 ${t}_surf21_noc3_12_cen1_low \
     --opt "surface_side_height: 0.021   # T-075"
 done
+# On top of _cen1_low: _drag (T-074); and the cross-entropy baseline with the
+# same cost, _k1000_cemel3 (its search chooses its own heights).
+F="full_shape_push_slide_beside_only: true   # T-074"
+for t in flat75x3 groove_x3 cross_y3 bowl_xy25; do
+  b=${t}_surf21_noc3_12
+  python3 examples/deform/analysis/make_config.py ${b}_cen1_low ${b}_cen1_low_drag --opt "$F" \
+    --opt "candidate_drag_forces: [2.0]   # T-074" --opt "candidate_drag_directions: 8"
+  [ -d examples/deform/parameters/${b}_k1000_cemel2 ] || continue
+  python3 examples/deform/analysis/make_config.py ${b}_k1000_cemel2 ${b}_k1000_cemel3 \
+    --opt "full_shape_centroid_weight: 1.0   # T-075"
+done

@@ -1058,6 +1058,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
   double t = context.get_discrete_state(plan_start_time_index_)[0];
   UpdateC3ExecutionTrajectory(x_lcs_curr, t);
   UpdateRepositioningExecutionTrajectory(x_lcs_curr, t);
+  UpdateExecutedTrajectory();
 
   // Add delay.
   std::this_thread::sleep_for(

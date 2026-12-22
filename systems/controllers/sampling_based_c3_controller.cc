@@ -1358,6 +1358,7 @@ drake::systems::EventStatus SamplingC3Controller::ComputePlan(
   double t = context.get_discrete_state(plan_start_time_index_)[0];
   UpdateC3ExecutionTrajectory(x_lcs_curr, t);
   UpdateRepositioningExecutionTrajectory(x_lcs_curr, t);
+  UpdateExecutedTrajectory();
 
   if (verbose_) {
     std::cout << "x_pred_curr_plan_ after updating: "
@@ -2723,11 +2724,36 @@ void SamplingC3Controller::OutputReposTrajExecuteActor(
   output_repos_execution_lcm_traj->utime = context.get_time() * 1e6;
 }
 
+void SamplingC3Controller::UpdateExecutedTrajectory() const {
+  const LcmTrajectory& new_traj =
+      is_doing_c3_ ? c3_execution_lcm_traj_ : repos_execution_lcm_traj_;
+  if (!hold_plans_for_one_loop_) {
+    executed_lcm_traj_ = new_traj;
+    return;
+  }
+  if (held_lcm_traj_.has_value()) {
+    executed_lcm_traj_ = *held_lcm_traj_;
+  } else {
+    // No plan is ready yet:  hold the EE where it is, without force.
+    executed_lcm_traj_ = new_traj;
+    executed_lcm_traj_.ClearTrajectories();
+    for (const std::string& name : new_traj.GetTrajectoryNames()) {
+      LcmTrajectory::Trajectory traj = new_traj.GetTrajectory(name);
+      if (name == "end_effector_position_target") {
+        traj.datapoints.colwise() = ee_position_curr_;
+      } else if (name == "end_effector_force_target") {
+        traj.datapoints.setZero();
+      }
+      executed_lcm_traj_.AddTrajectory(name, traj);
+    }
+  }
+  held_lcm_traj_ = new_traj;
+}
+
 void SamplingC3Controller::OutputTrajExecuteActor(
     const drake::systems::Context<double>& context,
     dairlib::lcmt_timestamped_saved_traj* output_execution_lcm_traj) const {
-  LcmTrajectory execution_lcm_traj =
-      is_doing_c3_ ? c3_execution_lcm_traj_ : repos_execution_lcm_traj_;
+  const LcmTrajectory& execution_lcm_traj = executed_lcm_traj_;
 
   // Returned trajectory includes EE positions and feed-forward forces.
   LcmTrajectory::Trajectory end_effector_traj =

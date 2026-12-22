@@ -82,6 +82,10 @@ DEFINE_double(lockstep_solve_time, 0.0,
               "timestamp plans (the sim is paused while the controller "
               "computes, so the true latency is 0).  Negative: use the "
               "measured wall-clock solve time (the behavior before Dec 20).");
+DEFINE_bool(lockstep_delay_plan, false,
+            "With --lockstep: send each plan one lockstep period late, to "
+            "emulate a controller that plans back to back with that latency.  "
+            "Set --lockstep_solve_time to the lockstep period.");
 DEFINE_string(lcm_url, "udpm://239.255.76.67:7667?ttl=0",
               "LCM URL with IP, port, and TTL settings");
 
@@ -296,6 +300,11 @@ int DoMain(int argc, char* argv[]) {
     controller->UseFixedSolveTime(FLAGS_lockstep_solve_time);
     std::cout << "Lockstep: plans timestamped with a fixed solve time of "
               << FLAGS_lockstep_solve_time << " s" << std::endl;
+  }
+  if (FLAGS_lockstep_delay_plan) {
+    DRAKE_DEMAND(FLAGS_lockstep && FLAGS_lockstep_solve_time > 0);
+    controller->HoldPlansForOneLoop();
+    std::cout << "Lockstep: plans are sent one period late" << std::endl;
   }
 
   // Wire the controller to existing systems.

@@ -4,7 +4,7 @@
 # duration.
 #
 # Usage (from anywhere; run inside tmux, since runs take minutes):
-#   examples/deform/run_sim_headless.sh <wall_seconds> [--visualizer] [--lockstep <dt>] [--sim-end <s>] [--c3-params <yaml>] [--gdb-controller] [--seed <n>] [--lcm-port <port>] [--omp-threads <n>] [--driver "<cmd>"] [--note "<text>"]
+#   examples/deform/run_sim_headless.sh <wall_seconds> [--visualizer] [--lockstep <dt>] [--plan-delay] [--sim-end <s>] [--c3-params <yaml>] [--gdb-controller] [--seed <n>] [--lcm-port <port>] [--omp-threads <n>] [--driver "<cmd>"] [--note "<text>"]
 #
 # <wall_seconds> is a wall-clock cap.  With --sim-end <s> (lockstep only) the
 # simulator exits after <s> seconds of sim time, which ends the run early, so
@@ -21,6 +21,10 @@
 # --lockstep <dt>: the simulator pauses every <dt> simulated seconds until the
 # sampling C3 controller has published its update for that time, so results do
 # not depend on controller speed (needs elastoplastic_drake with --lockstep_dt).
+#
+# --plan-delay (after --lockstep <dt>): send every plan one lockstep period late
+# and timestamp it accordingly, i.e. a controller that plans back to back with
+# a latency of <dt> (T-051).
 #
 # --seed <n>: seed the controller's sampling random engine (default: random).
 # The MPM sim itself is not bit-deterministic (OpenMP), so runs with the same
@@ -60,7 +64,8 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --visualizer) VISUALIZER=1 ;;
     --note) NOTE="$2"; shift ;;
-    --lockstep) SIM_ARGS="$SIM_ARGS --lockstep_dt=$2"; C3_ARGS="$C3_ARGS --lockstep"; shift ;;
+    --lockstep) SIM_ARGS="$SIM_ARGS --lockstep_dt=$2"; C3_ARGS="$C3_ARGS --lockstep"; LOCKSTEP_DT=$2; shift ;;
+    --plan-delay) C3_ARGS="$C3_ARGS --lockstep_delay_plan --lockstep_solve_time=${LOCKSTEP_DT:?--plan-delay needs --lockstep first}" ;;
     --c3-params) C3_PARAMS="$2"; C3_ARGS="$C3_ARGS --controller_params=$2"; shift ;;
     --gdb-controller) GDB_CONTROLLER=1 ;;
     --seed) C3_ARGS="$C3_ARGS --seed=$2"; shift ;;

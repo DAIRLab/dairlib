@@ -94,6 +94,14 @@ class SamplingC3Controller : public drake::systems::LeafSystem<double> {
     filtered_solve_time_ = solve_time;
   }
 
+  /// T-051: emulate planning latency in lockstep simulation.  Every plan is
+  /// held for one control loop, so the robot executes the plan computed from
+  /// the state one lockstep period ago.  Call UseFixedSolveTime with the
+  /// lockstep period as well, so that plans are timestamped and the EE state is
+  /// predicted for the time they start to run.  In the first loop the EE holds
+  /// its position.
+  void HoldPlansForOneLoop() { hold_plans_for_one_loop_ = true; }
+
   // Input ports
   const drake::systems::InputPort<double>& get_input_port_target() const {
     return this->get_input_port(target_input_port_);
@@ -282,6 +290,11 @@ class SamplingC3Controller : public drake::systems::LeafSystem<double> {
   void UpdateRepositioningExecutionTrajectory(const Eigen::VectorXd& x_lcs,
                                               const double& t_context) const;
 
+  /// Set executed_lcm_traj_ from the plan of this loop, or from the previous
+  /// loop's plan with HoldPlansForOneLoop.  Call once per control loop, after
+  /// both execution trajectories are updated.
+  void UpdateExecutedTrajectory() const;
+
   /// Lowest EE height that keeps the lateral leg of a piecewise linear
   /// repositioning move from `start` to `target` clear of the object (T-049).
   virtual double MinRepositioningHeight(const Eigen::Vector3d& start,
@@ -388,6 +401,7 @@ class SamplingC3Controller : public drake::systems::LeafSystem<double> {
 
   mutable double filtered_solve_time_ = 0;
   std::optional<double> fixed_solve_time_;
+  bool hold_plans_for_one_loop_{false};
   double solve_time_filter_constant_;
   drake::systems::DiscreteStateIndex plan_start_time_index_;
 
@@ -598,6 +612,10 @@ class SamplingC3Controller : public drake::systems::LeafSystem<double> {
   // LCS trajectories for C3 or repositioning modes.
   mutable LcmTrajectory c3_execution_lcm_traj_;
   mutable LcmTrajectory repos_execution_lcm_traj_;
+  // The trajectory sent to the robot, and with HoldPlansForOneLoop the plan of
+  // this loop, which is sent in the next one.
+  mutable LcmTrajectory executed_lcm_traj_;
+  mutable std::optional<LcmTrajectory> held_lcm_traj_;
 
   // Crossing a threshold as the object gets closer to the goal means the
   // controller goes from caring only about object position to caring about full

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -97,6 +98,10 @@ class ShapeTarget {
 ///     particles it overlaps to its front;
 ///  3. flow:  if the EE went down, the volume it displaced leaves radially
 ///     through the layer below it (incompressible).
+/// With push_slide = (a, d0), a mostly sideways motion replaces step 1 by a
+/// measured rule (T-057): the dough shifts rigidly by max(a D, D - d0), where
+/// D is how deep the sphere's final position lies inside the current dough.
+/// It dents first, and slides once the push beats the table's friction.
 /// With no motion the particles are returned unchanged, so holding costs the
 /// true shape error for every sample.
 /// Python twin: examples/deform/analysis/skin_cost_study.py.
@@ -104,7 +109,9 @@ Eigen::Matrix3Xd PredictParticles(const Eigen::Matrix3Xd& particles,
                                   const Eigen::Matrix3Xd& nodes_start,
                                   const Eigen::Matrix3Xd& nodes_end,
                                   const Eigen::Matrix3Xd& ee_path,
-                                  double ee_radius, double table_z);
+                                  double ee_radius, double table_z,
+                                  const std::optional<Eigen::Vector2d>&
+                                      push_slide = std::nullopt);
 
 /// The name used before mesh targets existed.
 using BoxShapeTarget = ShapeTarget;

@@ -270,6 +270,31 @@ TEST_F(PredictParticlesTest, PressMatchesPython) {
   EXPECT_NEAR(1e6 * target.ParticleDistance(out), 166.342, 2.5);
 }
 
+TEST_F(PredictParticlesTest, PushSlideMatchesPython) {
+  // Node motion must not matter for a push once the slide rule is on.
+  const Matrix3Xd end = start_.colwise() + Vector3d(0.02, 0, 0);
+  const Eigen::Vector2d rule(0.1, 0.016);
+  Matrix3Xd path(3, 4);
+  for (int i = 0; i < 4; i++) {
+    path.col(i) = Vector3d(0.352 + 0.006 * i, 0.25 + 0.002 * i / 3, 0.125);
+  }
+  Matrix3Xd out =
+      PredictParticles(particles_, start_, end, path, 0.0195, 0.1, rule);
+  EXPECT_LT((out.rowwise().sum() - Vector3d(183.95598915465376,
+                                            112.03066546162825, 56.56))
+                .norm(), 1e-9);
+  for (int i = 0; i < 4; i++) path(0, i) = 0.352 + 0.038 * i / 3;
+  out = PredictParticles(particles_, start_, end, path, 0.0195, 0.1, rule);
+  EXPECT_LT((out.rowwise().sum() - Vector3d(188.21055582193884,
+                                            112.23845030641782, 56.56))
+                .norm(), 1e-9);
+  EXPECT_LT((out.col(24) - Vector3d(0.4089504278910241, 0.2475763383100539,
+                                    0.12625)).norm(), 1e-12);
+  // Presses ignore the rule.
+  EXPECT_EQ(PredictParticles(particles_, start_, end, path_, 0.0195, 0.1, rule),
+            PredictParticles(particles_, start_, end, path_, 0.0195, 0.1));
+}
+
 TEST(PointTriangleDistanceTest, RegionsAndBox) {
   Eigen::Matrix3d t;
   t << 0, 1, 0,  //

@@ -44,6 +44,9 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // the rollout predicts (PredictParticles), instead of by the surface through
   // the reduced nodes.  Holding then costs the same for every sample.
   std::optional<bool> full_shape_ranking_cost;
+  // T-057: [a, d0 in m], predict pushes by the measured slide rule instead of
+  // the reduced model's node motion (PredictParticles).
+  std::optional<std::vector<double>> full_shape_push_slide;
 
   // T-009: if set, the target shape for the full-shape cost and for the 9th
   // node's C3 target is this closed triangle mesh (Wavefront OBJ, meters,
@@ -210,6 +213,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(u_eta_internal_sigma));
     a->Visit(DRAKE_NVP(shape_ranking_cost_scale));
     a->Visit(DRAKE_NVP(full_shape_ranking_cost));
+    a->Visit(DRAKE_NVP(full_shape_push_slide));
     a->Visit(DRAKE_NVP(target_mesh_file));
     a->Visit(DRAKE_NVP(plastic_flow_damping));
     a->Visit(DRAKE_NVP(plastic_creep_compliance));

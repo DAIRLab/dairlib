@@ -322,7 +322,8 @@ double ShapeTarget::ParticleDistance(const Matrix3Xd& particles) const {
 Matrix3Xd PredictParticles(const Matrix3Xd& particles,
                            const Matrix3Xd& nodes_start,
                            const Matrix3Xd& nodes_end, const Matrix3Xd& ee_path,
-                           double ee_radius, double table_z) {
+                           double ee_radius, double table_z,
+                           const std::optional<Eigen::Vector2d>& push_slide) {
   constexpr double kRidge = 1e-5;       // [m^2], 8 nodes ~3 cm from the center
   constexpr double kMinLayer = 0.01;    // [m]
   constexpr double kCell = 0.004;       // [m]
@@ -330,9 +331,31 @@ Matrix3Xd PredictParticles(const Matrix3Xd& particles,
   constexpr double kMinStep = 1e-6;     // [m]
   Matrix3Xd out = particles;
 
-  // 1. Skin.
+  const Vector3d total_travel =
+      ee_path.col(ee_path.cols() - 1) - ee_path.col(0);
+  const bool downward = -total_travel(2) >= 0.7 * total_travel.norm();
+  const bool slide = push_slide.has_value() && !downward &&
+                     total_travel.head(2).norm() > kMinStep;
+
+  // 1. Skin, or for pushes the slide rule.
   const Matrix3Xd motion = nodes_end - nodes_start;
-  if (motion.cwiseAbs().maxCoeff() > kMinStep) {
+  if (slide) {
+    Vector3d dir(total_travel(0), total_travel(1), 0);
+    dir.normalize();
+    const Vector3d end = ee_path.col(ee_path.cols() - 1);
+    double depth = 0;
+    for (int j = 0; j < particles.cols(); j++) {
+      const Vector3d q = particles.col(j) - end;
+      const double s = q.dot(dir);
+      const double front2 =
+          ee_radius * ee_radius - (q.squaredNorm() - s * s);
+      if (front2 > 0 && s > -total_travel.norm()) {
+        depth = std::max(depth, std::sqrt(front2) - s);
+      }
+    }
+    out.colwise() +=
+        std::max((*push_slide)(0) * depth, depth - (*push_slide)(1)) * dir;
+  } else if (motion.cwiseAbs().maxCoeff() > kMinStep) {
     const Vector3d center = nodes_start.rowwise().mean();
     const Matrix3Xd arm = nodes_start.colwise() - center;
     const Vector3d shift = motion.rowwise().mean();
@@ -370,9 +393,7 @@ Matrix3Xd PredictParticles(const Matrix3Xd& particles,
 
   // 3. Flow, for (mostly) downward motion.
   const int last = ee_path.cols() - 1;
-  if (!touched || last < 1) return out;
-  const Vector3d travel = ee_path.col(last) - ee_path.col(0);
-  if (-travel(2) < 0.7 * travel.norm()) return out;
+  if (!touched || last < 1 || !downward) return out;
   const Vector3d ee = ee_path.col(last);
   double volume = 0;
   const int n = static_cast<int>(ee_radius / kCell);

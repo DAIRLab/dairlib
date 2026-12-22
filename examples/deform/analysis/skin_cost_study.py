@@ -85,9 +85,26 @@ def flow(P, P0, ee, r=R_EE, table=0.1, h_min=0.01, cell=0.004, column=0.006):
     return P
 
 
-def predict(P, x):
+def slide(P, ee, a=0.1, d0=0.016, r=R_EE):
+    """T-057: P shifted rigidly by max(a D, D - d0) along a sideways motion,
+    D = how deep the sphere ends up inside P."""
+    e = ee[-1] - ee[0]
+    h = np.r_[e[:2], 0] / np.linalg.norm(e[:2])
+    q = P - ee[-1]
+    s = q @ h
+    f2 = r * r - ((q ** 2).sum(1) - s ** 2)
+    k = (f2 > 0) & (s > -np.linalg.norm(e))
+    D = max(0, (np.sqrt(f2[k]) - s[k]).max()) if k.any() else 0
+    return P + max(a * D, D - d0) * h
+
+
+def predict(P, x, push_slide=False):
     n = x[3:27].T.reshape(-1, 8, 3)
     ee = x[:3].T
+    e = ee[-1] - ee[0]
+    if push_slide and np.linalg.norm(e[:2]) > 1e-6 and \
+            -e[2] < 0.7 * np.linalg.norm(e):
+        return imprint(slide(P, ee), ee)
     S = skin(P, n[0], n[-1])
     return flow(imprint(S, ee), S, ee)
 

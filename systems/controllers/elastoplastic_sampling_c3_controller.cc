@@ -120,6 +120,13 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
     if (full_shape_ranking_cost_) {
       DRAKE_THROW_UNLESS(shape_ranking_cost_scale_ > 0);
       shape_target_->PrepareParticleDistance();
+      const auto& slide = elastoplastic_sc3_options_.full_shape_push_slide;
+      if (slide.has_value()) {
+        DRAKE_THROW_UNLESS(slide->size() == 2);
+        push_slide_ = Vector2d(slide->at(0), slide->at(1));
+        std::cout << "T-057: pushes slide the dough by max(" << slide->at(0)
+                  << " D, D - " << slide->at(1) << " m)" << std::endl;
+      }
       std::cout << "T-056: ranking by the predicted full particle shape"
                 << std::endl;
     }
@@ -2143,7 +2150,8 @@ double ElastoPlasticSC3Controller::ShapeRankingCost(
       cost += shape_ranking_cost_scale_ * n_hex_nodes_ * Q_cost[t](3, 3) *
               shape_target_->ParticleDistance(PredictParticles(
                   particles_curr_, hex_nodes_start, hex_nodes,
-                  ee_path.leftCols(t + 1), kEERadius, shape_target_->lo()(2)));
+                  ee_path.leftCols(t + 1), kEERadius, shape_target_->lo()(2),
+                  push_slide_));
       continue;
     }
     Vector3d p;

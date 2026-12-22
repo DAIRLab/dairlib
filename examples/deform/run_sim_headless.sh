@@ -4,7 +4,7 @@
 # duration.
 #
 # Usage (from anywhere; run inside tmux, since runs take minutes):
-#   examples/deform/run_sim_headless.sh <wall_seconds> [--visualizer] [--lockstep <dt>] [--plan-delay] [--sim-end <s>] [--c3-params <yaml>] [--gdb-controller] [--seed <n>] [--lcm-port <port>] [--omp-threads <n>] [--driver "<cmd>"] [--note "<text>"]
+#   examples/deform/run_sim_headless.sh <wall_seconds> [--visualizer] [--lockstep <dt>] [--plan-delay] [--sim-end <s>] [--c3-params <yaml>] [--gdb-controller] [--seed <n>] [--lcm-port <port>] [--omp-threads <n>] [--driver "<cmd>"] [--sim-param "key: value"]... [--start <k>] [--note "<text>"]
 #
 # <wall_seconds> is a wall-clock cap.  With --sim-end <s> (lockstep only) the
 # simulator exits after <s> seconds of sim time, which ends the run early, so
@@ -25,6 +25,11 @@
 # --plan-delay (after --lockstep <dt>): send every plan one lockstep period late
 # and timestamp it accordingly, i.e. a controller that plans back to back with
 # a latency of <dt> (T-051).
+#
+# --sim-param "key: value" (repeatable): replace a key of the simulator's
+# elastoplastic_sim_params.yaml or mpm_params.yaml for this run only.  The
+# run's copies are in <run dir>/sim_res/ (T-068, T-069).
+# --start <k>: random starting condition k of analysis/start_conditions.py.
 #
 # --seed <n>: seed the controller's sampling random engine (default: random).
 # The MPM sim itself is not bit-deterministic (OpenMP), so runs with the same
@@ -60,6 +65,7 @@ GDB_CONTROLLER=0
 DRIVER=""
 LCM_PORT=7667
 SIM_ENV=""
+SIM_PARAMS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --visualizer) VISUALIZER=1 ;;
@@ -73,6 +79,8 @@ while [[ $# -gt 0 ]]; do
     --lcm-port) LCM_PORT="$2"; shift ;;
     --omp-threads) SIM_ENV="OMP_NUM_THREADS=$2"; shift ;;
     --driver) DRIVER="$2"; shift ;;
+    --sim-param) SIM_PARAMS+=("$2"); shift ;;
+    --start) mapfile -t -O ${#SIM_PARAMS[@]} SIM_PARAMS < <(python3 "$(dirname "${BASH_SOURCE[0]}")/analysis/start_conditions.py" "$2"); shift ;;
     *) echo "unknown argument $1"; exit 2 ;;
   esac
   shift
@@ -125,6 +133,7 @@ echo "[run_sim_headless] run directory: $RUNDIR"
   echo "c3_args: $C3_ARGS"
   echo "lcm_url: $LCM_URL"
   echo "sim_env: $SIM_ENV"
+  for p in "${SIM_PARAMS[@]}"; do echo "sim_param: $p"; done
   echo "dairlib: $DAIRLIB"
   [[ -f $DAIRLIB/snapshot_env.sh ]] && echo "snapshot: $(dirname "$DAIRLIB")"
 } >"$RUNDIR/run_info.txt"
@@ -169,6 +178,13 @@ if [[ -f $DAIRLIB/snapshot_env.sh ]]; then
   # (searched before the binary's RUNPATH) and its parameter yamls.
   source "$DAIRLIB/snapshot_env.sh"
   SIM_SNAP_ENV="LD_LIBRARY_PATH=$SIM_LIB:\$LD_LIBRARY_PATH DRAKE_RESOURCE_ROOT=$SIM_RESOURCE_ROOT"
+fi
+if (( ${#SIM_PARAMS[@]} )); then
+  # This run's own simulator parameters.
+  python3 examples/deform/sim_param_override.py \
+    "${SIM_RESOURCE_ROOT:-$(realpath "$SIMBIN").runfiles}" "$RUNDIR/sim_res" \
+    "${SIM_PARAMS[@]}" || exit 1
+  SIM_SNAP_ENV="$SIM_SNAP_ENV DRAKE_RESOURCE_ROOT=$RUNDIR/sim_res"
 fi
 [[ -x $SIMBIN ]] || { echo "[run_sim_headless] build $SIMBIN first"; exit 1; }
 start simulator bash -ic "conda activate mpm_drake_env && cd $SIMREPO && \

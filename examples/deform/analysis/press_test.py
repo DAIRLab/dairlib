@@ -140,7 +140,10 @@ def main():
                         'the side face whose outward normal is at dir_deg in xy '
                         '(0 = +x), with the EE center at height [m] above the '
                         'platform-side dough bottom, and push depth [m] past the '
-                        'initial face at --speed, hold, retract (T-034 sliding test)')
+                        'initial face at --speed, hold, retract (T-034 sliding test).  '
+                        '"goal,height,extra" (with --greedy-mesh): push toward '
+                        'the target center, extra [m] deeper than the distance '
+                        'to it (T-068: starts vary)')
     p.add_argument("--side-push-strokes", type=int, default=1)
     p.add_argument("--rim-strokes", type=float, default=None,
                    help="[deg] T-057: once the greedy presses are done, squeeze "
@@ -182,10 +185,19 @@ def main():
             return [(0.0, EE_START.copy()),
                     (a.t_move, np.r_[st["xy"], st["top"] + R_EE + a.clear])]
         if a.side_push:
-            deg, h, depth = [float(v) for v in a.side_push.split(",")]
+            deg, h, depth = a.side_push.split(",")
+            h, depth = float(h), float(depth)
             P = st["P"]
-            d = np.array([np.cos(np.radians(deg)), np.sin(np.radians(deg))])
             c = P[:2].mean(axis=1)
+            if deg == "goal":
+                # From where the dough is to the center of the target.
+                V = mesh[0]
+                g = (V.min(axis=0) + V.max(axis=0))[:2] / 2 - c
+                d = -g / np.linalg.norm(g)
+                depth += np.linalg.norm(g)
+            else:
+                d = np.array([np.cos(np.radians(float(deg))),
+                              np.sin(np.radians(float(deg)))])
             face = (d @ (P[:2] - c[:, None])).max()  # face offset from centroid
             z_push = P[2].min() + h
             z_above = st["top"] + R_EE + a.clear

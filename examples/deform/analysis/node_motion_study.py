@@ -13,6 +13,11 @@ The model is rebuilt from the dump so that single parts can be changed:
   flow     viscous overstress of the joints [N s/m] (dump: 10);
   dent     yield force of p's joints: const (2.2 N) or area: pressure times the
            sphere's contact area at that step, measured on the particles.
+  smooth p averaged over the particles near the EE instead of the closest one.
+Result (Dec 22, 34 runs not used to work out the repairs), rms error of the
+dough's shift: pushes before 5 s 1.1 mm (slide rule 5.9, old model 8.0), later
+0.68 (0.73, 3.9).  The controller has the repairs since surf20.
+
 Step 1 (--replay) writes <cache>/<run>.npz; step 2 evaluates.
 
 Usage: node_motion_study.py --cache <dir> [--replay --port 7790] <run_dir> ...
@@ -252,21 +257,19 @@ def contact_area(P, c, h, r=R_EE, cell=0.004, column=0.005):
 
 
 SPREAD = 0.1
-OWN = dict(ground="own", mu=0.78)
-AREA = dict(OWN, flow=1.0, dent="area", soft=0.004)
-BEST = dict(AREA, pressure=1.8e3, mu_ee=1.0)
-CPP = dict(BEST, frozen=True, static=True)  # what the controller can do with one LCS per sample
+OLD = dict(spread=0, mu_ee=1.0)
+# What the controller does since T-060 (surf20): one LCS per sample.
+NEW = dict(ground="own", mu=0.78, mu_ee=1.0, flow=1.0, dent="area", pressure=1.8e3, soft=0.004, frozen=True,
+           static=True)
 VARIANTS = {
-    "as dumped": dict(spread=0),
-    "repaired": CPP,
-    "- ground at rest": dict(CPP, ground="dump"),
-    "- friction": dict(CPP, mu=0.4615, mu_ee=0.4165),
-    "- area yield": dict(CPP, dent="const"),
-    "- smooth p": dict(CPP, soft=None),
-    "- no flow": dict(CPP, flow=None),
-    "- dent far field": dict(CPP, spread=0),
-    "no p ground": dict(CPP, p_ground=False),
-    "table mu 1.0": dict(CPP, mu=1.0),
+    "old model": OLD,
+    "repaired": NEW,
+    "- ground at rest": dict(NEW, ground="dump"),
+    "- table friction": dict(NEW, mu=0.4615),
+    "- area yield": dict(NEW, dent="const"),
+    "- smooth p": dict(NEW, soft=None),
+    "- low flow": dict(NEW, flow=None),
+    "- dent far field": dict(NEW, spread=0),
 }
 
 

@@ -81,7 +81,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // between the predicted dough's centroid and the target's to the full-shape
   // error T^2.  T^2 alone starts carving while the dough is still off the
   // target, and a carved dough is not moved any more: after 60 s the moved
-  // groove and cross ended 3.5 to 5 mm short, with one land 8 to 10 mm too low
+  // groove and cross ended 3.5 to 5 mm short, with one groove land 5 to 10 mm low
   // (E-221, E-222).  Unset or 0: T^2 only.
   std::optional<double> full_shape_centroid_weight;
 

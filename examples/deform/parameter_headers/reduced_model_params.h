@@ -47,6 +47,12 @@ struct ReducedModelParams {
   std::optional<double> ninth_vertex_dent_yield;
   // T-022: LCS node collision sphere radius [m]; <= 0 keeps the URDF's 1 cm.
   double lcs_node_collision_radius{-1};
+  // T-054: mass of the LCS end effector [kg], without gravity.  The OSC
+  // cancels gravity and tracks the EE's acceleration, so a force on the real EE
+  // moves the Franka's operational-space mass (7-27 kg at the dough poses,
+  // analysis/franka_effective_mass.cc), not the URDF's 57 g.  Set
+  // Kp/Kd_for_ee_pd_rollout to this mass times the OSC gains with it.
+  std::optional<double> ee_effective_mass;
   // T-034: if true (with use_ninth_vertex), the EE can contact only p in the
   // LCS.  p is by construction the dough point closest to the EE or sample,
   // so contacts with the 8 support-point spheres are fictitious: at the
@@ -94,6 +100,7 @@ struct ReducedModelParams {
     a->Visit(DRAKE_NVP(ninth_vertex_min_mass));
     a->Visit(DRAKE_NVP(ninth_vertex_dent_yield));
     a->Visit(DRAKE_NVP(lcs_node_collision_radius));
+    a->Visit(DRAKE_NVP(ee_effective_mass));
     a->Visit(DRAKE_NVP(ee_contacts_ninth_vertex_only));
 
     // Convert vectors to matrices.

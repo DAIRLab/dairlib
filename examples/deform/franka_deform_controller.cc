@@ -226,7 +226,9 @@ int DoMain(int argc, char* argv[]) {
       AddLCSModelsForDeformableToPlant(
           &plant_lcs, &scene_graph, n_internal_contact_geometries, true,
           deform_controller_params.reduced_model_params
-              .lcs_node_collision_radius);
+              .lcs_node_collision_radius,
+          deform_controller_params.reduced_model_params.ee_effective_mass
+              .value_or(-1));
   plant_lcs.Finalize();
 
   // Get the autodiff plant and contexts.

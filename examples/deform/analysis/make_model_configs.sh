@@ -17,4 +17,7 @@ for t in flat75x3 groove_x3 cross_y3 bowl_xy25 flat75 groove cross bowl; do
   # 5 ground contacts in the planning LCS: p and all 4 bottom nodes
   sed -i 's/^resolve_contacts_to_lists: \[\[0, 1, 4, 0\],/resolve_contacts_to_lists: [[0, 1, 5, 0],/' \
     examples/deform/parameters/$dst/elastoplastic_sc3_options.yaml
+  # ... and C3's weights for the 5th contact (only used when C3 solves)
+  python3 examples/deform/analysis/extend_c3_weights.py \
+    examples/deform/parameters/$dst/elastoplastic_sc3_options.yaml
 done

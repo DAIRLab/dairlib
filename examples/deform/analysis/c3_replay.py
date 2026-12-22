@@ -160,6 +160,9 @@ def main():
                     lc.publish(STATE_CH, states[ut])
                     resend = time.time() + 5
             r = match() or {}
+            if args.controller_log:  # shares its file offset with the controller
+                out.write(f"REPLAY t {ut * 1e-6:.3f}\n")
+                out.flush()
             if "debug" not in r:
                 print(f"{ut * 1e-6:6.2f}  (no plan within {args.timeout} s; "
                       f"plans seen at {sorted(got)[-3:]})")

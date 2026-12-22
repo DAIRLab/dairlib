@@ -109,6 +109,22 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   // face of the target.  Empty above or inside the target, or once there.
   std::pair<std::vector<Eigen::VectorXd>, std::vector<Eigen::VectorXd>>
   PushToTargetPlan(const Eigen::VectorXd& x0, double force) const;
+  // T-066: a stroke of the EE, (displacement over the horizon [m],
+  // feedforward force along it [N]).
+  using Stroke = Eigen::Vector4d;
+  std::pair<std::vector<Eigen::VectorXd>, std::vector<Eigen::VectorXd>>
+  StrokePlan(const Eigen::VectorXd& x0, const Stroke& stroke) const;
+  // Change of cost over holding still for each (state, stroke); infinite
+  // where a rollout fails or the state is empty.
+  using StrokeScorer = std::function<std::vector<double>(
+      const std::vector<Eigen::VectorXd>&, const std::vector<Stroke>&)>;
+  // Cross-entropy search (see cem_rounds).  Without a fixed location it draws
+  // the EE's start too.  Returns the best n strokes and their start states,
+  // starts at least 5 mm apart unless the location is fixed.
+  std::vector<std::pair<Eigen::VectorXd, Stroke>> CemSearch(
+      const Eigen::VectorXd& x0, bool fixed_location, int n,
+      const StrokeScorer& score) const;
+  mutable std::optional<Stroke> cem_latch_;  // the committed stroke
   // Candidate k (press or push) at a sample state.
   std::pair<std::vector<Eigen::VectorXd>, std::vector<Eigen::VectorXd>>
   CandidatePlan(const Eigen::VectorXd& x0, int k) const;

@@ -76,6 +76,21 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // while repositioning), and an EE that "holds" there may run into the dough.
   std::optional<bool> samples_start_at_rest;
 
+  // T-066 baseline: replaces the sampled locations and the catalogue of
+  // candidate presses and pushes by the cross-entropy method over where the EE
+  // starts (touching the dough) and how it moves over the horizon (a straight
+  // stroke of at most cem_max_stroke and a feedforward force along it of at
+  // most cem_max_force).  Same model, cost and commitment.  cem_rounds rounds
+  // of cem_population strokes; the cem_elites best refit a Gaussian, or, with
+  // cem_around_elites, each is a center that the next round draws around.  At
+  // the current location and the repositioning target only the stroke varies.
+  std::optional<int> cem_rounds;
+  std::optional<int> cem_population;
+  std::optional<int> cem_elites;
+  std::optional<bool> cem_around_elites;
+  std::optional<double> cem_max_stroke;
+  std::optional<double> cem_max_force;
+
   // T-060: if true, the dough rests where it is observed: in the LCS, the
   // ground contacts of the 4 lowest support nodes start closed, and those of p
   // and the other nodes start at the gap of the lowest particle.  The MPM dough
@@ -261,6 +276,12 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(full_shape_terminal_cost));
     a->Visit(DRAKE_NVP(c3_refines_primitive));
     a->Visit(DRAKE_NVP(samples_start_at_rest));
+    a->Visit(DRAKE_NVP(cem_rounds));
+    a->Visit(DRAKE_NVP(cem_population));
+    a->Visit(DRAKE_NVP(cem_elites));
+    a->Visit(DRAKE_NVP(cem_around_elites));
+    a->Visit(DRAKE_NVP(cem_max_stroke));
+    a->Visit(DRAKE_NVP(cem_max_force));
     a->Visit(DRAKE_NVP(target_mesh_file));
     a->Visit(DRAKE_NVP(plastic_flow_damping));
     a->Visit(DRAKE_NVP(plastic_creep_compliance));

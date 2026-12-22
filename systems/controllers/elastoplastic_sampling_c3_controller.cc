@@ -462,6 +462,95 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
     particles_curr_ = MaterialPointsToMatrix(*material_points);
   }
   n_internal_pairs_ = internal_contact_pairs.size();
+  // T-066: the cross-entropy method chooses the new samples and every
+  // sample's stroke.
+  const bool use_cem = elastoplastic_sc3_options_.cem_rounds.value_or(0) > 0 &&
+                       !achieved_fixed_goal_;
+  vector<vector<Stroke>> cem_strokes(num_total_samples);
+  if (use_cem) {
+    DRAKE_THROW_UNLESS(use_ninth_vertex_ &&
+                       elastoplastic_sc3_options_.rank_by_predicted_improvement
+                           .value_or(false));
+    const auto cem_start = std::chrono::high_resolution_clock::now();
+    const StrokeScorer score = [&](const vector<VectorXd>& all_states,
+                                   const vector<Stroke>& all_strokes) {
+      vector<double> gains(all_states.size(),
+                           std::numeric_limits<double>::infinity());
+      vector<VectorXd> states;
+      vector<int> index;
+      for (size_t j = 0; j < all_states.size(); j++) {
+        if (all_states[j].size() == 0) continue;
+        states.push_back(all_states[j]);
+        index.push_back(j);
+      }
+      if (states.empty()) return gains;
+      vector<vector<SortedPair<GeometryId>>> pairs(states.size(),
+                                                   internal_contact_pairs);
+      vector<vector<double>> yields(states.size(), yield_forces);
+      vector<double> masses;
+      vector<Vector3d> targets;
+      AttachNinthVertexToSamples(particles_curr_, x_lcs_curr, &states, &pairs,
+                                 &yields, &masses, &targets);
+      const vector<LCS> systems =
+          ElastoPlasticSC3Controller::CreateLCSObjectsForSamples(
+              states, x_lcs_curr, pairs, yields, masses,
+              elastoplastic_sc3_options_.ep_lcs_factory_options)
+              .first;
+      const C3::CostMatrices cost_mats(Q_, R_, G_, U_);
+      const bool no_tracking = radio_out->channel[11];
+#pragma omp parallel for num_threads(num_threads_to_use_) schedule(dynamic)
+      for (size_t j = 0; j < states.size(); j++) {
+        try {
+          vector<VectorXd> x_des(N_ + 1, x_lcs_des.value());
+          for (auto& x : x_des) x.segment(3 + 3 * n_hex_nodes_, 3) = targets[j];
+          vector<VectorXd> x_hold(N_ + 1, states[j]);
+          for (int k = 1; k <= N_; k++) x_hold[k].segment(n_q_, 3).setZero();
+          const vector<VectorXd> u_hold(N_, VectorXd::Zero(n_u_));
+          const auto cost = [&](const vector<VectorXd>& x,
+                                const vector<VectorXd>& u) {
+            return CalcCostFromPlan(progress_params_.cost_type, systems[j],
+                                    systems[j], cost_mats, x_des, x, u,
+                                    no_tracking, false)
+                .first;
+          };
+          const auto [x_ref, u_ref] =
+              StrokePlan(states[j], all_strokes[index[j]]);
+          const double gain = cost(x_ref, u_ref) - cost(x_hold, u_hold);
+          if (std::isfinite(gain)) gains[index[j]] = gain;
+        } catch (const std::exception&) {
+          // Leave this stroke at infinity: it is never chosen.
+        }
+      }
+      return gains;
+    };
+    const int first_new = is_doing_c3_ ? 1 : 2;
+    for (int i = 0; i < std::min(first_new, num_total_samples); i++) {
+      for (const auto& [state, stroke] :
+           CemSearch(candidate_states[i], true, 1, score)) {
+        cem_strokes[i].push_back(stroke);
+      }
+    }
+    VectorXd x_new = x_lcs_curr;
+    x_new.segment(n_q_, 3).setZero();
+    const auto found =
+        CemSearch(x_new, false, num_total_samples - first_new, score);
+    // Samples that the search does not fill keep their drawn location and get
+    // no stroke, so they hold.
+    for (size_t j = 0; j < found.size(); j++) {
+      candidate_states[first_new + j].head(3) = found[j].first.head(3);
+      cem_strokes[first_new + j].push_back(found[j].second);
+    }
+    for (int i = 0; i < num_total_samples; i++) {
+      all_sample_locations_[i] = candidate_states[i].head(3);
+    }
+    if (t039_diag_) {
+      std::cout << "T-066: search took "
+                << std::chrono::duration<double, std::milli>(
+                       std::chrono::high_resolution_clock::now() - cem_start)
+                       .count()
+                << " ms, " << found.size() << " strokes" << std::endl;
+    }
+  }
   if (use_ninth_vertex_) {
     AttachNinthVertexToSamples(
         particles_curr_, x_lcs_curr,
@@ -731,8 +820,11 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
     // plan was, and keep it if it is cheaper by a margin (ties happen when
     // the EE is off the dough: both plans then leave the object as it is).
     if (latch >= 0 && i == SampleIndex::kCurrentLocation) {
-      auto [x_ref, u_ref] = CandidatePlan(test_state, latch);
-      const bool is_push = candidate_is_push_[latch];
+      auto [x_ref, u_ref] = use_cem && cem_latch_.has_value()
+                                ? StrokePlan(test_state, *cem_latch_)
+                                : CandidatePlan(test_state, latch);
+      const char kind = use_cem ? 1 : candidate_is_push_[latch];
+      const bool is_push = kind;
       const bool at_floor =
           x_ref.empty() ||
           (!is_push && x_ref.back()(2) >= test_state(2) - kPressFloorTolerance);
@@ -747,7 +839,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
       }
       // T-040: a push also ends once it predicts no improvement over holding.
       const bool push_holds =
-          is_push && candidate_is_push_[latch] != kPushToTarget &&
+          is_push && kind != kPushToTarget &&
           need_hold_costs && !XX_l.empty() &&
           cost_l > hold_costs[i] - press_win_margin_ * std::abs(hold_costs[i]);
       if (at_floor || press_latch_age_ >= max_age || push_holds) {
@@ -764,8 +856,11 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
       double best_screen = std::numeric_limits<double>::infinity();
       int best_press = -1;
       vector<VectorXd> best_x, best_u;
-      for (size_t k = 0; k < press_candidates_.size(); k++) {
-        auto [x_ref, u_ref] = CandidatePlan(test_state, k);
+      const size_t num_candidates =
+          use_cem ? cem_strokes[i].size() : press_candidates_.size();
+      for (size_t k = 0; k < num_candidates; k++) {
+        auto [x_ref, u_ref] = use_cem ? StrokePlan(test_state, cem_strokes[i][k])
+                                      : CandidatePlan(test_state, k);
         if (x_ref.empty()) continue;
         const double cost_k =
             CalcCostFromPlan(cost_type, test_system, test_system, c3_costmat,
@@ -790,6 +885,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
       if (t039_diag_ && i == SampleIndex::kCurrentLocation) {
         // T-039 diagnostic: why a press wins or not at the current location.
         const std::optional<double> top = TargetTopZ(test_state(0), test_state(1));
+#pragma omp critical
         std::cout << "T-039: " << (is_doing_c3_ ? "C3" : "repos")
                   << " ee_meas " << ee_position_curr_.transpose()
                   << " x0 " << test_state.head(3).transpose() << " top "
@@ -848,7 +944,14 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
         test_c3_object->OverrideSolution(best_x, best_u);
         refine(best_x, best_u, &best_press_cost, &best_XX);
         all_sample_dynamically_feasible_plans_.at(i) = best_XX;
-        if (i == SampleIndex::kCurrentLocation) {
+#pragma omp critical
+        if (i == SampleIndex::kCurrentLocation && use_cem) {
+          std::cout << "T-066: stroke "
+                    << 1e3 * cem_strokes[i][best_press].head(3).transpose()
+                    << " mm, " << cem_strokes[i][best_press](3)
+                    << " N at the current location: " << best_press_cost
+                    << " vs " << c3_cost << std::endl;
+        } else if (i == SampleIndex::kCurrentLocation) {
           std::cout << "T-032: "
                     << (candidate_is_push_[best_press] == kPushToTarget
                             ? "target push"
@@ -979,6 +1082,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
       press_finished_now = true;
     } else if (press_choice[SampleIndex::kCurrentLocation] >= 0) {
       press_latch_ = press_choice[SampleIndex::kCurrentLocation];
+      if (use_cem) cem_latch_ = cem_strokes[0].at(press_latch_);
       press_latch_age_ = 1;
       press_latched_now = true;
     }
@@ -1420,6 +1524,163 @@ ElastoPlasticSC3Controller::PushToTargetPlan(const VectorXd& x0,
     previous = s;
   }
   return {x_ref, u_ref};
+}
+
+std::pair<vector<VectorXd>, vector<VectorXd>>
+ElastoPlasticSC3Controller::StrokePlan(const VectorXd& x0,
+                                       const Stroke& stroke) const {
+  const Vector3d d = stroke.head(3);
+  vector<VectorXd> x_ref(N_ + 1, x0);
+  for (int k = 1; k <= N_; k++) {
+    x_ref[k].head(3) += d * k / N_;
+    x_ref[k].segment(n_q_, 3) = d / (N_ * dt_);
+  }
+  const Vector3d force =
+      d.norm() > 1e-6 ? Vector3d(stroke(3) * d.normalized()) : Vector3d::Zero();
+  return {x_ref, vector<VectorXd>(N_, force)};
+}
+
+vector<std::pair<VectorXd, ElastoPlasticSC3Controller::Stroke>>
+ElastoPlasticSC3Controller::CemSearch(const VectorXd& x0, bool fixed_location,
+                                      int n, const StrokeScorer& score) const {
+  // One draw: the direction from the dough's center to the EE, the sideways
+  // offset of that ray [m], the displacement [m] and the force [N].
+  using Draw = Eigen::Matrix<double, 9, 1>;
+  const int rounds = *elastoplastic_sc3_options_.cem_rounds;
+  const int population = elastoplastic_sc3_options_.cem_population.value_or(64);
+  const int elites = elastoplastic_sc3_options_.cem_elites.value_or(8);
+  const bool around_elites =
+      elastoplastic_sc3_options_.cem_around_elites.value_or(false);
+  const double max_stroke =
+      elastoplastic_sc3_options_.cem_max_stroke.value_or(0.03);
+  const double max_force =
+      elastoplastic_sc3_options_.cem_max_force.value_or(3.5);
+  constexpr double kMaxOffset = 0.04;     // [m]
+  constexpr double kMinSeparation = 5e-3;  // [m]
+  const Vector3d center = particles_curr_.rowwise().mean();
+  const double z_min = particles_curr_.row(2).minCoeff() + kEERadius;
+  const auto normal = []() {
+    return std::sqrt(-2 * std::log(1 - RandomUniform(0, 1))) *
+           std::cos(2 * M_PI * RandomUniform(0, 1));
+  };
+  // Back into the allowed set.
+  const auto project = [&](Draw* q) {
+    (*q)(2) = std::abs((*q)(2));  // from above the platform
+    if (q->head(3).norm() < 1e-6) (*q)(2) = 1;
+    q->head(3).normalize();
+    for (int i : {3, 4}) (*q)(i) = std::clamp((*q)(i), -kMaxOffset, kMaxOffset);
+    const double length = q->segment(5, 3).norm();
+    if (length > max_stroke) q->segment(5, 3) *= max_stroke / length;
+    (*q)(8) = std::clamp((*q)(8), 0.0, max_force);
+  };
+  const auto prior = [&]() {
+    Draw q;
+    for (int i : {0, 1, 2, 5, 6, 7}) q(i) = normal();
+    for (int i : {3, 4}) q(i) = RandomUniform(-kMaxOffset, kMaxOffset);
+    q.segment(5, 3) *= max_stroke * std::cbrt(RandomUniform(0, 1)) /
+                       std::max(q.segment(5, 3).norm(), 1e-9);
+    q(8) = RandomUniform(0, max_force);
+    project(&q);
+    // Not away from the dough.
+    const Vector3d out =
+        fixed_location ? Vector3d(x0.head(3) - center) : Vector3d(q.head(3));
+    if (q.segment(5, 3).dot(out) > 0) q.segment(5, 3) *= -1;
+    return q;
+  };
+  // The state and stroke of a draw; an empty state if it is not allowed.
+  const auto decode = [&](const Draw& q) {
+    Stroke stroke;
+    stroke << q.segment(5, 3), q(8);
+    VectorXd state = x0;
+    if (!fixed_location) {
+      const Vector3d v = q.head(3);
+      const Vector3d a =
+          v.cross(std::abs(v(2)) < 0.9 ? Vector3d::UnitZ() : Vector3d::UnitX())
+              .normalized();
+      const Vector3d origin = center + q(3) * a + q(4) * v.cross(a);
+      // Slide the sphere in along -v until it touches the particles.
+      double reach = -std::numeric_limits<double>::infinity();
+      for (int j = 0; j < particles_curr_.cols(); j++) {
+        const Vector3d r = particles_curr_.col(j) - origin;
+        const double along = r.dot(v);
+        const double h2 =
+            kEERadius * kEERadius - (r.squaredNorm() - along * along);
+        if (h2 > 0) reach = std::max(reach, along + std::sqrt(h2));
+      }
+      if (!std::isfinite(reach)) return std::make_pair(VectorXd(), stroke);
+      state.head(3) =
+          origin + (reach + sampling_params_.sample_projection_clearance) * v;
+      if (state(2) < z_min ||
+          !SampleIsAcceptable(state, sampling_params_,
+                              elastoplastic_sc3_options_,
+                              unsuccessful_sample_buffer_)) {
+        return std::make_pair(VectorXd(), stroke);
+      }
+    }
+    // Not into the platform.
+    stroke(2) = std::max(stroke(2), std::min(z_min - state(2), 0.0));
+    return std::make_pair(state, stroke);
+  };
+
+  vector<std::pair<double, Draw>> all;
+  Draw mean = Draw::Zero(), spread = Draw::Zero();
+  for (int round = 0; round < rounds; round++) {
+    vector<Draw> draws;
+    vector<VectorXd> states;
+    vector<Stroke> strokes;
+    for (int j = 0; j < population; j++) {
+      Draw q;
+      // A few tries, so that forbidden starts do not eat up the population.
+      for (int attempt = 0; attempt < 20; attempt++) {
+        if (round == 0 || all.empty()) {
+          q = prior();
+        } else {
+          const int m = std::min<int>(elites, all.size());
+          q = around_elites
+                  ? all[std::min<int>(RandomUniform(0, m), m - 1)].second
+                  : mean;
+          for (int i = 0; i < 9; i++) {
+            q(i) += (around_elites ? 0.5 : 1.0) * spread(i) * normal();
+          }
+          project(&q);
+        }
+        if (decode(q).first.size() > 0) break;
+      }
+      const auto [state, stroke] = decode(q);
+      draws.push_back(q);
+      states.push_back(state);
+      strokes.push_back(stroke);
+    }
+    const vector<double> gains = score(states, strokes);
+    for (int j = 0; j < population; j++) {
+      if (std::isfinite(gains[j])) all.emplace_back(gains[j], draws[j]);
+    }
+    std::stable_sort(all.begin(), all.end(), [](const auto& a, const auto& b) {
+      return a.first < b.first;
+    });
+    if (all.empty()) continue;
+    // Refit to the best strokes of all rounds so far.
+    const int m = std::min<int>(elites, all.size());
+    mean.setZero();
+    for (int j = 0; j < m; j++) mean += all[j].second / m;
+    spread.setZero();
+    for (int j = 0; j < m; j++) {
+      spread += (all[j].second - mean).cwiseAbs2() / m;
+    }
+    spread = spread.cwiseSqrt();
+  }
+  vector<std::pair<VectorXd, Stroke>> out;
+  for (const auto& [gain, q] : all) {
+    if (static_cast<int>(out.size()) >= n) break;
+    const auto [state, stroke] = decode(q);
+    bool distinct = true;
+    for (const auto& other : out) {
+      distinct = distinct && (other.first.head(3) - state.head(3)).norm() >=
+                                 kMinSeparation;
+    }
+    if (distinct) out.emplace_back(state, stroke);
+  }
+  return out;
 }
 
 std::pair<vector<VectorXd>, vector<VectorXd>>

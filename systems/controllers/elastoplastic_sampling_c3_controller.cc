@@ -153,6 +153,13 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
       }
     }
   }
+  if (elastoplastic_sc3_options_.candidate_push_to_target_forces.has_value()) {
+    for (double f :
+         *elastoplastic_sc3_options_.candidate_push_to_target_forces) {
+      press_candidates_.emplace_back(f, 0);
+      candidate_is_push_.push_back(kPushToTarget);
+    }
+  }
   if (!press_candidates_.empty()) {
     // Press plans give only the EE reference; the object states must come
     // from an impedance rollout.
@@ -636,7 +643,8 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
       }
       // T-040: a push also ends once it predicts no improvement over holding.
       const bool push_holds =
-          is_push && need_hold_costs && !XX_l.empty() &&
+          is_push && candidate_is_push_[latch] != kPushToTarget &&
+          need_hold_costs && !XX_l.empty() &&
           cost_l > hold_costs[i] - press_win_margin_ * std::abs(hold_costs[i]);
       if (at_floor || press_latch_age_ >= max_age || push_holds) {
         latch_done = true;
@@ -692,7 +700,9 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
         all_sample_dynamically_feasible_plans_.at(i) = best_XX;
         if (i == SampleIndex::kCurrentLocation) {
           std::cout << "T-032: "
-                    << (candidate_is_push_[best_press] == 2
+                    << (candidate_is_push_[best_press] == kPushToTarget
+                            ? "target push"
+                        : candidate_is_push_[best_press] == 2
                             ? "goal push"
                             : candidate_is_push_[best_press] ? "push" : "press")
                     << " plan (" << press_candidates_[best_press].first
@@ -1203,7 +1213,50 @@ ElastoPlasticSC3Controller::PushPlan(const VectorXd& x0, double force,
 }
 
 std::pair<vector<VectorXd>, vector<VectorXd>>
+ElastoPlasticSC3Controller::PushToTargetPlan(const VectorXd& x0,
+                                             double force) const {
+  const Eigen::Vector3d ee = x0.head(3);
+  // Beside the target only: above it, this is a press.
+  if (ee(2) >= shape_target_->hi()(2) ||
+      ((ee.head(2) - shape_target_->lo().head(2)).minCoeff() > 0 &&
+       (shape_target_->hi().head(2) - ee.head(2)).minCoeff() > 0)) {
+    return {};
+  }
+  const double gap = shape_target_->SurfaceDistance(ee) - kEERadius;
+  if (gap < kPressFloorTolerance) return {};  // already at the face
+  constexpr double h = 1e-3;  // [m]
+  Eigen::Vector2d away;
+  for (int i = 0; i < 2; i++) {
+    const Eigen::Vector3d e = h * Eigen::Vector3d::Unit(i);
+    away(i) = (shape_target_->SurfaceDistance(ee + e) -
+               shape_target_->SurfaceDistance(ee - e)) / (2 * h);
+  }
+  const double slope = away.norm();
+  if (slope < 0.9) return {};  // the nearest face is not a side face
+  const Eigen::Vector2d dir = -away / slope;
+  const double distance = gap / slope;
+  const double step =
+      dt_ * elastoplastic_sc3_options_.candidate_push_to_target_speed.value_or(
+                0.1);
+  vector<VectorXd> x_ref(N_ + 1, x0);
+  vector<VectorXd> u_ref(N_, VectorXd::Zero(n_u_));
+  double previous = 0;
+  for (int k = 1; k <= N_; k++) {
+    const double s = std::min(step * k, distance);
+    x_ref[k].head(2) = ee.head(2) + dir * s;
+    x_ref[k].segment(n_q_, 3).setZero();
+    x_ref[k].segment(n_q_, 2) = dir * (s - previous) / dt_;
+    u_ref[k - 1].head(2) = force * dir * (s - previous) / step;
+    previous = s;
+  }
+  return {x_ref, u_ref};
+}
+
+std::pair<vector<VectorXd>, vector<VectorXd>>
 ElastoPlasticSC3Controller::CandidatePlan(const VectorXd& x0, int k) const {
+  if (candidate_is_push_[k] == kPushToTarget) {
+    return PushToTargetPlan(x0, press_candidates_[k].first);
+  }
   if (candidate_is_push_[k]) {
     return PushPlan(x0, press_candidates_[k].first, press_candidates_[k].second,
                     candidate_is_push_[k] == 2);

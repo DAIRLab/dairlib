@@ -125,6 +125,12 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // bottom).  E-086/E-096: a scripted push 2.5 cm up spreads the dough less
   // than SC3's pushes, which landed 3.5-4.6 cm up the 5.4 cm face.
   std::optional<double> candidate_push_max_height;
+  // T-057: pushes from beside the target toward its nearest side face, at
+  // candidate_push_to_target_speed (default 0.1 m/s), that end where the EE
+  // sphere rests on that face, one per feedforward force [N].  Once chosen
+  // they run to that face, like a committed press.
+  std::optional<std::vector<double>> candidate_push_to_target_forces;
+  std::optional<double> candidate_push_to_target_speed;
   // T-032 / T-007: if true, samples are ranked by their predicted improvement
   // over doing nothing: cost_i - hold_i + hold_current, where hold_i is the
   // ranking cost of holding the EE still at sample i (same rollout, same
@@ -217,6 +223,8 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(candidate_push_distances));
     a->Visit(DRAKE_NVP(candidate_push_along_goal));
     a->Visit(DRAKE_NVP(candidate_push_max_height));
+    a->Visit(DRAKE_NVP(candidate_push_to_target_forces));
+    a->Visit(DRAKE_NVP(candidate_push_to_target_speed));
     a->Visit(DRAKE_NVP(rank_by_predicted_improvement));
     a->Visit(DRAKE_NVP(reposition_when_plan_holds));
     a->Visit(DRAKE_NVP(stall_requires_better_sample));

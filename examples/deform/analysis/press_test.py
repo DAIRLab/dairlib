@@ -142,6 +142,12 @@ def main():
                         'platform-side dough bottom, and push depth [m] past the '
                         'initial face at --speed, hold, retract (T-034 sliding test)')
     p.add_argument("--side-push-strokes", type=int, default=1)
+    p.add_argument("--rim-strokes", type=float, default=None,
+                   help="[deg] T-057: once the greedy presses are done, squeeze "
+                        "each side of the target box inward at three places. The "
+                        "EE sphere ends touching the side face just above the "
+                        "platform, and gets there along a line this steep "
+                        "(0 = horizontal push, 90 = straight down)")
     a, _ = p.parse_known_args()
     lc = lcm.LCM(a.lcm_url) if a.lcm_url else lcm.LCM()
     st = {"top": None, "xy": None}
@@ -286,6 +292,41 @@ def main():
               f"({x:.3f}, {y:.3f}), excess {excess * 1e3:.1f} mm, bottom "
               f"{(z_bottom - R_EE) * 100:.2f} cm", flush=True)
 
+    def plan_rim_stroke(t):
+        """Appends one stroke against a side face of the target box."""
+        V, _ = mesh
+        lo, hi = V.min(axis=0), V.max(axis=0)
+        i = st["strokes"] = st.get("strokes", -1) + 1
+        if i >= 12:
+            st["rim_done"] = True
+            print(f"press_test: rim strokes done at t {t:.2f}", flush=True)
+            return
+        deg = (0, 180, 90, 270)[i // 3]
+        d = np.round([np.cos(np.radians(deg)), np.sin(np.radians(deg)), 0])
+        side = np.abs(d[[1, 0, 2]])
+        half = (hi - lo) / 2
+        end = (lo + hi) / 2 + d * (half + R_EE)
+        end += side * half * (-0.67, 0, 0.67)[i % 3]
+        end[2] = lo[2] + R_EE + 0.001
+        al = np.radians(a.rim_strokes)
+        start = end + 0.045 * (d * np.cos(al) + np.array([0, 0, np.sin(al)]))
+        z_above = max(st["P"][2].max() + R_EE + a.clear, start[2])
+        v, h = a.travel_speed or 0.18, a.greedy_hold
+        k, q_now = st["k"], st["k"][-1][1]
+        t0 = t
+        for q in (np.r_[q_now[:2], max(q_now[2], z_above)],
+                  np.r_[start[:2], z_above], start):
+            t += max(np.linalg.norm(q - q_now) / v, 0.05)
+            k.append((t, q))
+            q_now = q
+        t += 0.045 / a.speed; k.append((t, end))
+        t += h; k.append((t, end))
+        t += 0.045 / v; k.append((t, start))
+        t += max((z_above - start[2]) / v, 0.05)
+        k.append((t, np.r_[start[:2], z_above]))
+        print(f"press_test: rim stroke {i} from t {t0:.2f} to {t:.2f}: face "
+              f"{deg}, end {np.round(end, 4).tolist()}", flush=True)
+
     def path(t):
         if st["top"] is None:
             return EE_START.copy()
@@ -297,6 +338,9 @@ def main():
         if a.greedy_mesh and t >= k[-1][0] and not st.get("done"):
             plan_greedy_press(t)
             k = st["k"]
+        if (a.rim_strokes is not None and st.get("done")
+                and not st.get("rim_done") and t >= k[-1][0]):
+            plan_rim_stroke(t)
         for (t0, q0), (t1, q1) in zip(k[:-1], k[1:]):
             if t < t1:
                 return q0 + max(t - t0, 0) / (t1 - t0) * (q1 - q0)

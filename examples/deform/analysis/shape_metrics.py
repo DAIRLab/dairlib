@@ -16,7 +16,7 @@ have a floor of a few mm even for a well-matched target.
 
 Shape-based success (T-019): with --every <s>, T is also tracked every <s>
 of sim time and each run gets a summary line:
-  T0 / Tf      surface RMS at 1 s (settled) and at the last message
+  T0 / Tf      surface RMS at 0.5 s (settled, untouched) and at the last message
   success_s    first sim time with T <= --success-rms (default 6.0 mm)
   gap_closed   (T0 - Tf) / (T0 - floor), the fraction of the reachable error
                removed; floor = --floor (default 4.5 mm, the RMS of a settled
@@ -104,7 +104,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("runs", nargs="+")
     parser.add_argument("--target-mesh")
-    parser.add_argument("--times", type=float, nargs="+", default=[1, -1])
+    parser.add_argument("--times", type=float, nargs="+", default=[0.5, -1])
     parser.add_argument("--csv")
     parser.add_argument("--every", type=float,
                         help="also track T every this many sim seconds")
@@ -148,7 +148,7 @@ def main():
         if args.every and track:
             track.sort()
             ts, rms = np.array(track).T
-            t0 = rms[np.searchsorted(ts, 1.0) if ts[-1] >= 1 else 0]
+            t0 = rms[np.searchsorted(ts, 0.5) if ts[-1] >= 0.5 else 0]
             hit = np.where(rms <= args.success_rms)[0]
             gap = (t0 - rms[-1]) / max(t0 - args.floor, 1e-9)
             summary.append((name, t0, rms[-1], rms.min(),

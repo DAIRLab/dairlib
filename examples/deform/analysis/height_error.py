@@ -76,7 +76,7 @@ def main():
     T = HeightTarget(sd.MeshTarget(sd.load_obj(a.target_mesh)), bias=a.bias)
     for run in a.runs:
         log = glob.glob(op.join(run, "simlog-*"))[0]
-        fr = sm.particle_frames(log, sorted({1.0, *np.arange(1, 1e4, a.every)} | {-1}))
+        fr = sm.particle_frames(log, sorted({0.5, *np.arange(1, 1e4, a.every)} | {-1}))
         s = [(t, *T.score(P)) for t, P in fr]
         b = min(s, key=lambda r: r[1])
         f = lambda r: f"H {r[1]:5.2f} C {r[2]:5.2f} spill {r[3]:.2f} @{r[0]:.0f}s"

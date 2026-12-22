@@ -2,7 +2,7 @@
 """One line per lockstep run, scored against its config's target, then a
 summary per (experiment, config).
 
-For each run: T0, T at the end and the best T (two-sided surface RMS, mm),
+For each run: T0 (at 0.5 s, before any contact), T at the end and the best T (two-sided surface RMS, mm),
 time of the first T <= 6 mm, gap_closed, and the final height error H (mm) and
 carving contrast C of height_error.py.  Runs are scored in parallel; ended
 runs are cached in <run>/score.json (delete the file, or use --fresh, after
@@ -36,6 +36,9 @@ TARGETS = {"groove": "groove_d20", "groove_x3": "groove_d20_x3",
            "cross": "cross_d20", "bowl": "bowl_d20", "flat75": "box_flat75",
            "flat75x3": "box_flat75_x3"}
 FLOOR, SUCCESS = 4.5, 6.0
+# T0 is taken here: the dough has dropped and settled (0.3 s), and no controller
+# has touched it yet (SC3's first press can come before 1 s).
+T_START = 0.5
 
 
 def describe(run):
@@ -63,13 +66,14 @@ def score(job):
     cache = op.join(run, "score.json")
     if not fresh and op.exists(cache):
         out = json.load(open(cache))
-        if out["target"] == target_name and out["every"] == every:
+        if (out["target"] == target_name and out["every"] == every
+                and out.get("t_start") == T_START):
             return out
     target = sd.MeshTarget(
         sd.load_obj(op.join(TARGET_DIR, target_name + ".obj")))
     logs = glob.glob(op.join(run, "simlog-*"))
     frames = logs and sm.particle_frames(
-        logs[0], sorted(set(np.arange(1, 1e3, every)) | {-1}))
+        logs[0], sorted(set(np.arange(1, 1e3, every)) | {-1, T_START}))
     if not frames:
         return dict(run=run, error="no particle messages")
     t = [f[0] for f in frames]
@@ -77,7 +81,8 @@ def score(job):
     hit = [ti for ti, r in zip(t, rms) if r <= SUCCESS]
     H, C, _ = HeightTarget(target, bias=BIAS).score(frames[-1][1])
     out = dict(run=run, note=note, exp=exp, config=config, seed=seed,
-               target=target_name, every=every, t_end=t[-1], T0=rms[0],
+               target=target_name, every=every, t_start=T_START,
+               t_end=t[-1], T0=rms[0],
                Tf=rms[-1], Tmin=min(rms), success=hit[0] if hit else None,
                gap=(rms[0] - rms[-1]) / max(rms[0] - FLOOR, 1e-9),
                H=float(H), C=float(C))

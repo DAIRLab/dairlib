@@ -85,7 +85,7 @@ def score(job):
                t_end=t[-1], T0=rms[0],
                Tf=rms[-1], Tmin=min(rms), success=hit[0] if hit else None,
                gap=(rms[0] - rms[-1]) / max(rms[0] - FLOOR, 1e-9),
-               H=float(H), C=float(C))
+               H=float(H), C=float(C), t=t, T=rms)
     if ended:
         json.dump(out, open(cache, "w"))
     return out

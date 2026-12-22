@@ -177,6 +177,10 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // valuable plan, was proposed only after 5 presses had spread the dough.
   std::optional<double> surface_side_fraction;
   std::optional<double> surface_side_height;  // [m], default 0.025
+  // T-057: this share of the side samples faces a dough particle that sticks
+  // out sideways past the target (drawn by squared overhang), square to the
+  // target face; the rest favor the side behind the goal displacement.
+  std::optional<double> surface_side_overhang_fraction;
   // T-042: if true, the press floor is the lowest EE height at which the EE
   // sphere (less candidate_press_floor_offset's 2 mm overshoot) stays out of
   // the target shape, not just out of the target right under its center.  The
@@ -233,6 +237,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(surface_sample_stratified));
     a->Visit(DRAKE_NVP(surface_side_fraction));
     a->Visit(DRAKE_NVP(surface_side_height));
+    a->Visit(DRAKE_NVP(surface_side_overhang_fraction));
     a->Visit(DRAKE_NVP(candidate_press_tool_floor));
     a->Visit(DRAKE_NVP(sample_buffer_local_retention));
 

@@ -1329,7 +1329,36 @@ Vector3d ElastoPlasticSC3Controller::SideSurfaceSample(
       elastoplastic_sc3_options_.surface_side_height.value_or(0.025);
   const Vector2d disp = TargetCentroidXY() - centroid;
   Vector2d d;
-  while (true) {  // rejection sampling; acceptance is at least 1/11
+  Vector2d origin = centroid;  // the sphere slides in along origin + s d
+  bool at_overhang = false;
+  const double overhang_fraction =
+      elastoplastic_sc3_options_.surface_side_overhang_fraction.value_or(0);
+  if (overhang_fraction > 0 && RandomUniform(0, 1) < overhang_fraction) {
+    // T-057: a particle past the target's sides, by squared overhang.
+    constexpr double kMinOverhang = 2e-3;  // [m]
+    const Vector2d lo = shape_target_->lo().head(2);
+    const Vector2d hi = shape_target_->hi().head(2);
+    auto past = [&](int j) -> Vector2d {  // from the target box
+      const Vector2d q = particles.col(j).head(2);
+      const Vector2d v = q - q.cwiseMax(lo).cwiseMin(hi);
+      return v.norm() > kMinOverhang ? v : Vector2d(Vector2d::Zero());
+    };
+    double total = 0;
+    for (int j = 0; j < particles.cols(); j++) total += past(j).squaredNorm();
+    if (total > 0) {
+      double left = RandomUniform(0, total);
+      for (int j = 0; j < particles.cols(); j++) {
+        const Vector2d v = past(j);
+        if (v.isZero(0)) continue;
+        d = v.normalized();  // the last one stands if rounding leaves some
+        origin = particles.col(j).head(2);
+        at_overhang = true;
+        left -= v.squaredNorm();
+        if (left <= 0) break;
+      }
+    }
+  }
+  while (!at_overhang) {  // rejection sampling; acceptance is at least 1/11
     const double a = RandomUniform(-M_PI, M_PI);
     d << std::cos(a), std::sin(a);
     if (disp.norm() < 0.005) break;
@@ -1339,14 +1368,14 @@ Vector3d ElastoPlasticSC3Controller::SideSurfaceSample(
   // Slide the sphere in along -d until it touches the particles.
   double reach = 0;
   for (int j = 0; j < particles.cols(); j++) {
-    const Vector2d r = particles.col(j).head(2) - centroid;
+    const Vector2d r = particles.col(j).head(2) - origin;
     const double lateral = d.x() * r.y() - d.y() * r.x();
     const double dz = particles(2, j) - z;
     const double h2 = kEERadius * kEERadius - lateral * lateral - dz * dz;
     if (h2 > 0) reach = std::max(reach, r.dot(d) + std::sqrt(h2));
   }
   Vector3d ee;
-  ee << centroid + d * (reach + sampling_params_.sample_projection_clearance),
+  ee << origin + d * (reach + sampling_params_.sample_projection_clearance),
       z;
   return ee;
 }

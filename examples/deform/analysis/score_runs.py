@@ -32,6 +32,7 @@ from height_error import BIAS, HeightTarget  # noqa: E402
 TARGET_DIR = op.join(op.dirname(op.abspath(__file__)), "..", "targets")
 # config prefix (before the first "_surf" etc.) -> target mesh
 TARGETS = {"groove": "groove_d20", "groove_x3": "groove_d20_x3",
+           "cross_y3": "cross_d20_y3", "bowl_xy25": "bowl_d20_xy25",
            "cross": "cross_d20", "bowl": "bowl_d20", "flat75": "box_flat75",
            "flat75x3": "box_flat75_x3"}
 FLOOR, SUCCESS = 4.5, 6.0

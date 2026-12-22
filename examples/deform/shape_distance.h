@@ -62,6 +62,10 @@ class ShapeTarget {
   /// Distance of x from the target solid (0 inside), from the grid.
   double DepthOutside(const Eigen::Vector3d& x) const;
 
+  /// T-075: centroid of the target's volume (the triangles must be closed and
+  /// consistently oriented; throws if they enclose no volume).
+  Eigen::Vector3d VolumeCentroid() const;
+
   bool is_box() const { return is_box_; }
   /// The bounding box.
   const Eigen::Vector3d& lo() const { return lo_; }

@@ -300,6 +300,23 @@ double ShapeTarget::DepthOutside(const Vector3d& x) const {
   return depth + (x - c).norm();
 }
 
+Vector3d ShapeTarget::VolumeCentroid() const {
+  // Signed tetrahedra from a point near the shape, for precision.
+  const Vector3d origin = 0.5 * (lo_ + hi_);
+  double volume = 0;
+  Vector3d moment = Vector3d::Zero();
+  for (const auto& t : triangles_) {
+    const Eigen::Matrix3d c = t.colwise() - origin;
+    const double v = c.determinant() / 6;
+    volume += v;
+    moment += v * c.rowwise().sum() / 4;
+  }
+  if (std::abs(volume) < 1e-9) {
+    throw std::runtime_error("VolumeCentroid: the triangles enclose no volume");
+  }
+  return origin + moment / volume;
+}
+
 double ShapeTarget::ParticleDistance(const Matrix3Xd& particles) const {
   DRAKE_THROW_UNLESS(!grid_depth_.empty() && particles.cols() > 0);
   double target_term = 0;

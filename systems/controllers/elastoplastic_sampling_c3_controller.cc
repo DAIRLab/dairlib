@@ -125,6 +125,15 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
           elastoplastic_sc3_options_.full_shape_terminal_cost.value_or(false);
       full_shape_node_motion_ =
           elastoplastic_sc3_options_.full_shape_node_motion.value_or(true);
+      full_shape_centroid_weight_ =
+          elastoplastic_sc3_options_.full_shape_centroid_weight.value_or(0);
+      DRAKE_THROW_UNLESS(full_shape_centroid_weight_ >= 0);
+      if (full_shape_centroid_weight_ > 0) {
+        target_centroid_ = shape_target_->VolumeCentroid().head(2);
+        std::cout << "T-075: adding " << full_shape_centroid_weight_
+                  << " x the squared distance of the dough's centroid from "
+                  << target_centroid_.transpose() << std::endl;
+      }
       const auto& slide = elastoplastic_sc3_options_.full_shape_push_slide;
       if (slide.has_value()) {
         DRAKE_THROW_UNLESS(slide->size() == 2);
@@ -2734,12 +2743,19 @@ double ElastoPlasticSC3Controller::ShapeRankingCost(
         if (t + 1 < XX.size()) continue;
         weight = XX.size();
       }
-      cost += weight * shape_ranking_cost_scale_ * n_hex_nodes_ * Q_cost[t](3, 3) *
-              shape_target_->ParticleDistance(PredictParticles(
-                  particles_curr_, hex_nodes_start,
-                  full_shape_node_motion_ ? hex_nodes : hex_nodes_start,
-                  ee_path.leftCols(t + 1), kEERadius, shape_target_->lo()(2),
-                  PushSlide(ee_path.col(0)), push_slide_adds_));
+      const Eigen::Matrix3Xd predicted = PredictParticles(
+          particles_curr_, hex_nodes_start,
+          full_shape_node_motion_ ? hex_nodes : hex_nodes_start,
+          ee_path.leftCols(t + 1), kEERadius, shape_target_->lo()(2),
+          PushSlide(ee_path.col(0)), push_slide_adds_);
+      double error = shape_target_->ParticleDistance(predicted);
+      if (full_shape_centroid_weight_ > 0) {
+        error += full_shape_centroid_weight_ *
+                 (predicted.topRows(2).rowwise().mean() - target_centroid_)
+                     .squaredNorm();
+      }
+      cost += weight * shape_ranking_cost_scale_ * n_hex_nodes_ *
+              Q_cost[t](3, 3) * error;
       continue;
     }
     Vector3d p;

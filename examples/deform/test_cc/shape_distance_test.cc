@@ -265,6 +265,10 @@ TEST_F(PredictParticlesTest, PressMatchesPython) {
   ShapeTarget target = ShapeTarget::FromObjFile(
       "examples/deform/targets/groove_d20_x3.obj");
   target.PrepareParticleDistance();
+  EXPECT_LT((target.VolumeCentroid() - Vector3d(0.4100000, 0.2500000, 0.1150808)).norm(), 1e-6);
+  EXPECT_LT((ShapeTarget(start_).VolumeCentroid() -
+             0.5 * (start_.rowwise().minCoeff() + start_.rowwise().maxCoeff()))
+                .norm(), 1e-9);
   // The target quadrature and the depth grid differ slightly from Python's.
   EXPECT_NEAR(1e6 * target.ParticleDistance(particles_), 249.676, 2.5);
   EXPECT_NEAR(1e6 * target.ParticleDistance(out), 166.342, 2.5);

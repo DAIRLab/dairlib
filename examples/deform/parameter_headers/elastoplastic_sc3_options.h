@@ -77,6 +77,14 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // 0.8% are > 1% better in the sum.
   std::optional<bool> full_shape_terminal_cost;
 
+  // T-075: adds this weight times the squared horizontal distance [m^2]
+  // between the predicted dough's centroid and the target's to the full-shape
+  // error T^2.  T^2 alone starts carving while the dough is still off the
+  // target, and a carved dough is not moved any more: after 60 s the moved
+  // groove and cross ended 3.5 to 5 mm short, with one land 8 to 10 mm too low
+  // (E-221, E-222).  Unset or 0: T^2 only.
+  std::optional<double> full_shape_centroid_weight;
+
   // T-061: if true, the EE starts at rest in every sample but the current
   // location.  Otherwise samples inherit the current EE velocity (up to 0.2 m/s
   // while repositioning), and an EE that "holds" there may run into the dough.
@@ -291,6 +299,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(full_shape_push_slide_beside_only));
     a->Visit(DRAKE_NVP(rest_ground_contacts));
     a->Visit(DRAKE_NVP(full_shape_terminal_cost));
+    a->Visit(DRAKE_NVP(full_shape_centroid_weight));
     a->Visit(DRAKE_NVP(c3_refines_primitive));
     a->Visit(DRAKE_NVP(samples_start_at_rest));
     a->Visit(DRAKE_NVP(cem_rounds));

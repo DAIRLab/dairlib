@@ -48,10 +48,10 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // the reduced model's node motion (PredictParticles).
   std::optional<std::vector<double>> full_shape_push_slide;
   // T-057: false drops the reduced model's node motion from the predicted full
-  // shape.  Corner nodes that start above the table (rounded rim) sag under
-  // gravity, up to 8 mm and in only some rollouts from the same state, before
-  // the EE touches the dough; that hid the gains of presses.  The rollout then gives the EE's motion,
-  // and holding costs exactly the current shape error.  Default true.
+  // shape: the rollout then only gives the EE's motion, and holding costs
+  // exactly the current shape error.  This was needed while the network fell
+  // about 8 mm in every rollout; with rest_ground_contacts (T-060) the node
+  // motion is accurate and should stay on.  Default true.
   std::optional<bool> full_shape_node_motion;
   // T-060: if true, full_shape_push_slide is added to the node motion (the far
   // field of a dent, for a node motion that only has the sliding).  Default:

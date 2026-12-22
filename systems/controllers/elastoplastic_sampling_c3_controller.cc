@@ -743,7 +743,8 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
                     << best_press << " screen " << best_screen << " cost "
                     << best_press_cost;
           if (best_press >= 0) {
-            std::cout << " ref end " << best_x.back().head(3).transpose()
+            std::cout << " force " << best_u.front().transpose()
+                      << " ref end " << best_x.back().head(3).transpose()
                       << " rollout end "
                       << best_XX.back().head(3).transpose();
             if (full_shape_ranking_cost_) {

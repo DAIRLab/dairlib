@@ -58,6 +58,12 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // the slide rule replaces the node motion for pushes.
   std::optional<bool> full_shape_push_slide_adds;
 
+  // T-062: if set, C3 (C3+ only) tries to improve the winning primitive of every
+  // sample: ADMM starts from the primitive's rollout, i.e. in its contact mode,
+  // with G times this factor, and C3's plan replaces the primitive if its
+  // ranking cost is lower.
+  std::optional<double> c3_refines_primitive;
+
   // T-061: if true, the full-shape cost of a plan is that of its last knot
   // (times the number of knots, to keep the scale).  The sum over the knots
   // hides strokes that spend most of the 0.25 s reaching the dough: on a stuck
@@ -253,6 +259,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(full_shape_push_slide_adds));
     a->Visit(DRAKE_NVP(rest_ground_contacts));
     a->Visit(DRAKE_NVP(full_shape_terminal_cost));
+    a->Visit(DRAKE_NVP(c3_refines_primitive));
     a->Visit(DRAKE_NVP(samples_start_at_rest));
     a->Visit(DRAKE_NVP(target_mesh_file));
     a->Visit(DRAKE_NVP(plastic_flow_damping));

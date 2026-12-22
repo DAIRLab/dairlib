@@ -662,6 +662,70 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
       }
     }
 
+    // T-062: C3, started in the contact mode of a primitive.  Returns true and
+    // updates the cost and rollout if C3's plan is better; the C3 object then
+    // holds that plan, otherwise the primitive.
+    const auto refine = [&](const vector<VectorXd>& x_ref,
+                            const vector<VectorXd>& u_ref, double* cost,
+                            vector<VectorXd>* XX) {
+      if (!elastoplastic_sc3_options_.c3_refines_primitive.has_value()) {
+        return false;
+      }
+      const LCS lcs =
+          reduced_model_params_.ninth_vertex_contact_pressure.value_or(0) > 0
+              ? WithDentYield(test_system, x_ref)
+              : test_system;
+      auto config = c3::LCSSimulateConfig();
+      config.regularized = true;
+      config.min_exp = -8;
+      config.fast_lemke =
+          elastoplastic_sc3_options_.rollout_fast_lemke.value_or(false);
+      const auto [x_sim, u_sim, force_sim] =
+          TrajectoryEvaluator::SimulatePDControlWithLCSAndForces(
+              x_ref, u_ref, Kp_for_cost_, Kd_for_cost_, lcs,
+              !force_tracking_disabled, config);
+      vector<VectorXd> delta;
+      for (int k = 0; k < N_; k++) {
+        const VectorXd gap = lcs.E()[k] * x_sim[k] + lcs.F()[k] * force_sim[k] +
+                             lcs.H()[k] * u_sim[k] + lcs.c()[k];
+        delta.emplace_back(test_c3_object->GetZSize());
+        DRAKE_THROW_UNLESS(delta[k].size() ==
+                           n_x_ + n_u_ + 2 * force_sim[k].size());
+        delta[k] << x_sim[k], force_sim[k], u_sim[k], gap;
+      }
+      C3::CostMatrices cost_mats = c3_costmat;
+      for (MatrixXd& Q : cost_mats.Q) Q.topLeftCorner(3, 3).setZero();
+      for (MatrixXd& G : cost_mats.G) {
+        G *= *elastoplastic_sc3_options_.c3_refines_primitive;
+      }
+      test_c3_object->UpdateLCS(lcs);
+      test_c3_object->UpdateCostMatrices(cost_mats);
+      test_c3_object->SetInitialDelta(delta);
+      const auto refine_start = std::chrono::high_resolution_clock::now();
+      test_c3_object->Solve(test_state);
+      const std::chrono::duration<double> solve_duration =
+          std::chrono::high_resolution_clock::now() - refine_start;
+      auto [refined_cost, refined_XX] =
+          CalcCost(cost_type, lcs_candidates_for_cost.at(i), c3_costmat,
+                   test_c3_object, force_tracking_disabled, false);
+      test_c3_object->UpdateLCS(test_system);
+      test_c3_object->UpdateCostMatrices(c3_costmat);
+      const bool better = refined_cost < *cost;
+      if (t039_diag_) {
+#pragma omp critical
+        std::cout << "T-062 refine: sample " << i << " hold " << hold_costs[i]
+                  << " primitive " << *cost << " C3 " << refined_cost
+                  << " time " << solve_duration.count() << std::endl;
+      }
+      if (better) {
+        *cost = refined_cost;
+        *XX = refined_XX;
+      } else {
+        test_c3_object->OverrideSolution(x_ref, u_ref);
+      }
+      return better;
+    };
+
     // T-032: screen the press plans with the same rollout and cost on the
     // planning LCS (N steps), score the best one on the cost LCS as the C3
     // plan was, and keep it if it is cheaper by a margin (ties happen when
@@ -690,6 +754,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
         latch_done = true;
       } else {
         test_c3_object->OverrideSolution(x_ref, u_ref);
+        refine(x_ref, u_ref, &cost_l, &XX_l);
         all_sample_dynamically_feasible_plans_.at(i) = XX_l;
         c3_cost = cost_l;
         press_won[i] = true;
@@ -781,6 +846,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
       if (best_press >= 0 &&
           best_press_cost < c3_cost - press_win_margin_ * std::abs(c3_cost)) {
         test_c3_object->OverrideSolution(best_x, best_u);
+        refine(best_x, best_u, &best_press_cost, &best_XX);
         all_sample_dynamically_feasible_plans_.at(i) = best_XX;
         if (i == SampleIndex::kCurrentLocation) {
           std::cout << "T-032: "

@@ -154,11 +154,16 @@ def score_state(job):
     out, work, tag, d, mat, t, c = job
     import oracle_study as o
     run = op.basename(d.rstrip("/"))
+    src = op.join(work, f"{tag}_{run}{mat}.npz")
+    cache = op.join(work, f"cost_{tag}_{run}{mat}_{t:06.2f}.npy")
+    if op.exists(cache) and op.getmtime(cache) > op.getmtime(src):
+        return np.load(cache)
     P0 = np.load(op.join(out, f"{run}{mat}_sim_{t:06.2f}.npz"))["P0"].astype(float)
-    z = np.load(op.join(work, f"{tag}_{run}{mat}.npz"))
+    z = np.load(src)
     target = o.target_of(d)
     J = [o.cost(target, p) + 1e6 * np.sum((p[:, :2].mean(0) - c) ** 2)
          for p in [P0, *(P0 + z["u"][np.abs(z["T"] - t) < 1e-3])]]
+    np.save(cache, J[0] - np.array(J[1:]))
     return J[0] - np.array(J[1:])
 
 
@@ -198,6 +203,15 @@ def score(a):
                 r.append((spearmanr(p[ok], J[ok])[0], J[i], J[ok].max()))
             return np.array(r)
         A, B = rows(ours), rows(learned)
+        if a.tex and not mat:  # columns of oracle_study.write_tex: rank over all states, gain after 5 s
+            i = rng.integers(len(A), size=(10000, len(A)))
+            dr = np.quantile(np.median(B[i, 0] - A[i, 0], 1), [.025, .975])
+            p, q = A[late], B[late]
+            i = rng.integers(len(p), size=(10000, len(p)))
+            ds = np.quantile(100 * (q[i, 1] - p[i, 1]).sum(1) / p[i, 2].sum(1), [.025, .975])
+            with open(a.tex, "a") as f:
+                f.write(f"{a.name} & {np.median(B[:, 0]):.2f} & $[{dr[0]:.2f}, {dr[1]:.2f}]$ & "
+                        f"${100 * q[:, 1].sum() / q[:, 2].sum():.0f}$ & $[{ds[0]:.0f}, {ds[1]:.0f}]$ \\\\\n")
         for name, m in (("t<5", ~late), ("t>5", late)):
             p, q = A[m], B[m]
             i = rng.integers(len(p), size=(4000, len(p)))
@@ -230,6 +244,8 @@ def main():
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--threads", type=int, default=2)
     p.add_argument("--jobs", type=int, default=6)
+    p.add_argument("--tex", help="score: append one row of the paper's table to this file")
+    p.add_argument("--name", default="Learned model")
     a = p.parse_intermixed_args()
     dict(train=train, score=score)[a.stage](a)
 

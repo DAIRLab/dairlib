@@ -17,6 +17,7 @@ Usage: score_runs.py <run_dir> [...] [--target groove_d20] [--every 1]
 import argparse
 import glob
 import json
+import os
 import multiprocessing as mp
 import os.path as op
 import re
@@ -96,7 +97,10 @@ def score(job):
                gap=(rms[0] - rms[-1]) / max(rms[0] - (FLOOR_FINE if fine else FLOOR), 1e-9),
                H=float(H), C=float(C), t=t, T=rms)
     if ended:
-        json.dump(out, open(cache, "w"))
+        tmp = f"{cache}.{os.getpid()}"  # another scorer may read the cache now
+        with open(tmp, "w") as f:
+            json.dump(out, f)
+        os.replace(tmp, cache)
     return out
 
 

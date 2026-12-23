@@ -256,6 +256,7 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
   stall_requires_better_sample_ =
       elastoplastic_sc3_options_.stall_requires_better_sample.value_or(false);
   t039_diag_ = std::getenv("DEFORM_T039_DIAG") != nullptr;
+  print_strokes_ = std::getenv("DEFORM_PRINT_STROKES") != nullptr;
   if (plan_holds_margin_ >= 0) {
     std::cout << "T-035: reposition when the current plan predicts less than "
               << 100 * plan_holds_margin_ << "% improvement over holding"
@@ -629,7 +630,8 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
   }
   vector<double> hold_costs(num_total_samples, 0.0);
   // T-032 commit: the latched press, replanned at the current location.
-  const int latch = (press_commit_ && is_doing_c3_) ? press_latch_ : -1;
+  const int latch =
+      (press_commit_ && is_doing_c3_ && !print_strokes_) ? press_latch_ : -1;
   bool latch_done = false;
 #pragma omp parallel for num_threads(num_threads_to_use_)
   for (int i = 0; i < num_total_samples; i++) {
@@ -901,6 +903,17 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
       int best_press = -1;
       vector<VectorXd> best_x, best_u;
       int num_scored = 0;
+      double hold_screen = 0;  // holding still, on the planning LCS as strokes
+      if (print_strokes_) {
+        vector<VectorXd> x_hold(N_ + 1, test_state);
+        for (int k = 1; k <= N_; k++) x_hold[k].segment(n_q_, 3).setZero();
+        hold_screen =
+            CalcCostFromPlan(cost_type, test_system, test_system, c3_costmat,
+                             x_desired, x_hold,
+                             vector<VectorXd>(N_, VectorXd::Zero(n_u_)),
+                             force_tracking_disabled, false, plan_guesses)
+                .first;
+      }
       const size_t num_candidates =
           use_cem ? cem_strokes[i].size() : press_candidates_.size();
       for (size_t k = 0; k < num_candidates; k++) {
@@ -913,6 +926,20 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
                              x_desired, x_ref, u_ref, force_tracking_disabled,
                              false, plan_guesses)
                 .first;
+        if (print_strokes_) {
+          std::ostringstream line;
+          line.precision(9);
+          line << "STROKE " << i << " " << k << " " << hold_screen << " "
+               << cost_k;
+          for (int j = 0; j <= N_; j++) {
+            line << " " << x_ref[j].head(3).transpose() << " "
+                 << x_ref[j].segment(n_q_, 3).transpose();
+          }
+          for (int j = 0; j < N_; j++) line << " " << u_ref[j].transpose();
+          line << " " << test_state.segment(n_q_, 3).transpose() << "\n";
+#pragma omp critical
+          std::cout << line.str();
+        }
         if (cost_k < best_screen) {
           best_screen = cost_k;
           best_press = k;

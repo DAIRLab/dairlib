@@ -273,6 +273,10 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   double plan_holds_margin_{-1};
   mutable int plan_holds_streak_{0};
   bool stall_requires_better_sample_{false};  // T-038
+  // T-072: env DEFORM_PRINT_STROKES=1 prints every scored stroke (sample, index,
+  // cost of holding, cost, EE reference per knot, force per knot, EE velocity)
+  // and scores all of them, also while a stroke is committed.
+  bool print_strokes_{false};
   bool t039_diag_{false};  // T-039: env DEFORM_T039_DIAG=1 prints press screening
   static constexpr int kPlanHoldsStreak{2};
   static constexpr double kPressFloorTolerance{0.002};

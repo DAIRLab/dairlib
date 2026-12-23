@@ -17,4 +17,5 @@ for v in "" _c3and3c; do
   sed -i -E 's/^mu_per_pair_type: .*/mu_per_pair_type: [0.4165, 1, 0.78, 0.78]   # T-060, T-079/
              s/^resolve_contacts_to_lists: \[\[0, 1, 5, 0\]/resolve_contacts_to_lists: [[0, 1, 5, 4]/
              s/^( +)\[1, 1, 8, 0\]/\1[1, 1, 8, 4]/' $P/$d/elastoplastic_sc3_options.yaml
+  python3 examples/deform/analysis/extend_c3_weights.py $P/$d/elastoplastic_sc3_options.yaml 40
 done

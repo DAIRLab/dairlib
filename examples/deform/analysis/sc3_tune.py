@@ -84,6 +84,7 @@ def main():
     ap.add_argument("--trials", type=int, default=0)
     ap.add_argument("--port", type=int, default=7900)
     ap.add_argument("--best", type=int, default=0)
+    ap.add_argument("--jobs", type=int, default=8, help="runs replayed at once, about 1.7 cores each")
     ap.add_argument("--runs", nargs="+", default=HELD_OUT)
     a = ap.parse_args()
     study = optuna.create_study(study_name=a.study, direction="maximize", load_if_exists=True,
@@ -92,23 +93,23 @@ def main():
     if a.trials:
         for t in study.get_trials(states=[optuna.trial.TrialState.RUNNING]):  # of a stopped run
             study.tell(t.number, state=optuna.trial.TrialState.FAIL)
-        ref = evaluate(BASE, TUNE, a.port)
+        ref = evaluate(BASE, TUNE, a.port, a.jobs)
         print("baseline", len(ref), "states", round(score(ref, ref), 3), flush=True)
         if not study.trials:
             study.enqueue_trial(BASE)
 
         def objective(t):
-            res = evaluate(suggest(t), TUNE, a.port)
+            res = evaluate(suggest(t), TUNE, a.port, a.jobs)
             t.set_user_attr("gain", float(np.mean([r[2] for r in res.values()])) if res else 0.0)
             return score(res, ref)
         study.optimize(objective, n_trials=a.trials, catch=(Exception,))
     if a.best:
-        ref = evaluate(BASE, a.runs, a.port)
+        ref = evaluate(BASE, a.runs, a.port, a.jobs)
         print(f"baseline on these runs: {score(ref, ref):.3f}; C3 {np.mean([r[2] for r in ref.values()]):.2f} % and "
               f"strokes {np.mean([r[3] for r in ref.values()]):.2f} % of the hold cost, {len(ref)} states")
         done = sorted((t for t in study.trials if t.value is not None), key=lambda t: -t.value)[:a.best]
         for t in done:
-            res = evaluate({**BASE, **t.params}, a.runs, a.port)
+            res = evaluate({**BASE, **t.params}, a.runs, a.port, a.jobs)
             print(f"trial {t.number}: tuned on {t.value:.3f}, here {score(res, ref):.3f}, "
                   f"C3 {np.mean([r[2] for r in res.values()]):.2f} %  "
                   + " ".join(f"{k}={v:.3g}" for k, v in t.params.items()), flush=True)

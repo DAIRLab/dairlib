@@ -10,6 +10,9 @@ Sets: starts (ten random starts, E-241 to E-246), nominal (E-228 to E-231,
 E-235, E-236), starts22 and nominal22 (the same with surf22, T-077), dev
 (development runs, only to test this script).
 
+wall.pdf (--set wall, or wall_dev for seed 20): the bar beside a wall (T-079),
+height maps above T over time.
+
 Usage: paper_figures.py <out dir> [--set starts22] [--logs DIR] [--jobs 2]
 Clouds and T(t) of each run are cached in <run>/curve.npz.
 """
@@ -48,6 +51,18 @@ SETS = {
             "Told push, then press": ["E-118"],
             "Greedy press": ["E-102", "E-109"]},
 }
+# T-079: name, start of the run's note
+WALL = {
+    "wall": [("Ours", "E-309: final, wall, planner knows it"),
+             ("Wall not\nin model", "E-309: final, wall, planner does not know it"),
+             ("No wall", "E-309: final, no wall"),
+             ("Scripted\nsqueeze", "E-305: T-079 scripted squeeze, wall")],
+    "wall_dev": [("Ours", "E-306: T-079 wall, planner knows it"),
+                 ("Wall not\nin model", "E-306: T-079 wall, planner does not know it"),
+                 ("No wall", "E-306: T-079 no wall"),
+                 ("Scripted\nsqueeze", "E-305: T-079 scripted squeeze, wall")],
+}
+WALL_BOX = (0.28, 0.285, 0.48, 0.31)  # x_min, y_min, x_max, y_max [m]
 T_GRID = np.arange(1.0, 61.0)
 
 
@@ -89,6 +104,91 @@ def style():
                          "axes.edgecolor": GRID, "pdf.fonttype": 42})
 
 
+def dough_map(P, XY, z0):
+    near = cKDTree(P[:, :2]).query_ball_point(XY.reshape(-1, 2), 0.005)
+    z = np.array([P[k, 2].max() + BIAS if k else np.nan for k in near])
+    return 1e3 * (z - z0).reshape(XY.shape[:2])
+
+
+def target_map(mesh, XY, step):
+    T = HeightTarget(mesh, bias=BIAS)
+    dist, near = cKDTree(T.xy).query(XY.reshape(-1, 2))
+    return np.where(dist < step, 1e3 * (T.h_raw[near] - mesh.lo[2]),
+                    np.nan).reshape(XY.shape[:2])
+
+
+def height_bar(fig, im, rect):
+    cb = fig.colorbar(im, cax=fig.add_axes(rect), orientation="horizontal")
+    cb.outline.set_visible(False)
+    cb.set_ticks([0, 25, 50], labels=["0", "25", "50+"])
+    cb.ax.tick_params(length=0, pad=1, labelsize=6)
+    cb.ax.text(1.04, 0.5, "height [mm]", transform=cb.ax.transAxes, va="center",
+               fontsize=6, color=INK2)
+
+
+def wall(out, methods, found):
+    """One row of height maps (run with the median T) above T over time."""
+    cols = ["Target", "Start", *[m for m, _ in methods]]
+    fig = plt.figure(figsize=(3.45, 2.35))
+    mesh = sd.MeshTarget(sd.load_obj(op.join(TARGET_DIR, "bar_x10_wall.obj")))
+    step, half = 0.0025, (0.068, 0.068)
+    mid = (0.38, 0.255)
+    ax_x, ax_y = (np.arange(m - h, m + h, step) for m, h in zip(mid, half))
+    XY = np.stack(np.meshgrid(ax_x, ax_y), -1)
+    ext = 100 * np.array([ax_x[0], ax_x[-1], ax_y[0], ax_y[-1]])
+    groups = {m: sorted((r for r in found if r[0]["note"].startswith(note)),
+                        key=lambda r: r[0]["Tf"]) for m, note in methods}
+    curves = fig.add_axes([0.105, 0.13, 0.88, 0.33])
+    w = 0.98 / len(cols)
+    im = None
+    for j, col in enumerate(cols):
+        ax = fig.add_axes([0.01 + j * w, 0.64, w * 0.95, w * 0.95 * 3.45 / 2.35])
+        ax.set_xticks([]), ax.set_yticks([])
+        ax.spines[:].set_color(GRID)
+        ax.set_xlim(ext[:2]), ax.set_ylim(ext[2:]), ax.set_aspect("equal")
+        rs = groups.get(col, [])
+        shown = rs[(len(rs) - 1) // 2] if rs else None
+        first = next((g[0] for g in groups.values() if g), None)
+        grid = (target_map(mesh, XY, step) if col == "Target" else
+                dough_map(first[1]["start"], XY, mesh.lo[2]) if col == "Start" and first else
+                dough_map(shown[1]["end"], XY, mesh.lo[2]) if shown else None)
+        if grid is not None:
+            im = ax.imshow(grid, origin="lower", extent=ext, cmap=SEQ, vmin=0, vmax=50)
+        if col != "No wall":
+            b = 100 * np.array(WALL_BOX)
+            ax.add_patch(plt.Rectangle(b[:2], *(b[2:] - b[:2]), color=INK2, lw=0))
+        box = 100 * np.array([mesh.lo[:2], mesh.hi[:2]])
+        ax.add_patch(plt.Rectangle(box[0], *(box[1] - box[0]), fill=False, ec=INK,
+                                   lw=0.5, ls=(0, (3, 2))))
+        if shown:
+            ax.text(0.96, 0.04, f"{shown[0]['Tf']:.1f}", fontsize=6, ha="right",
+                    va="bottom", transform=ax.transAxes)
+        ax.set_title(col, fontsize=6, pad=2)
+    height_bar(fig, im, [0.33, 0.575, 0.4, 0.018])
+    t = np.array([T_START, *T_GRID])
+    for (m, _), color in zip(methods, SERIES):
+        if not groups[m]:
+            continue
+        Y = np.array([np.interp(t, c["t"], c["T"]) for _, c in groups[m]])
+        curves.fill_between(t, Y.min(0), Y.max(0), color=color, alpha=0.15, lw=0)
+        curves.plot(t, Y.mean(0), color=color, lw=1.3, label=m.replace("\n", " "))
+    curves.axhline(6, color=INK2, lw=0.6, ls=(0, (3, 2)))
+    curves.text(59, 5.7, "success", ha="right", va="top", fontsize=6, color=INK2)
+    curves.set_xlim(0, 60), curves.set_ylim(4, 20)
+    curves.set_xticks([0, 20, 40, 60]), curves.set_yticks([5, 10, 15, 20])
+    curves.set_xlabel("time [s]", labelpad=1)
+    curves.set_ylabel("$T$ [mm]", labelpad=2)
+    curves.grid(axis="y", color=GRID, lw=0.5), curves.set_axisbelow(True)
+    curves.spines[["top", "right", "left"]].set_visible(False)
+    curves.tick_params(length=0)
+    curves.legend(loc="upper right", ncol=2, frameon=False, fontsize=6,
+                  handlelength=1.4, borderaxespad=0)
+    for e in ("pdf", "png"):
+        fig.savefig(op.join(out, "wall." + e), dpi=250)
+    for m, _ in methods:
+        print(f"{m!r:24} n={len(groups[m])}  T {[round(r[0]['Tf'], 2) for r in groups[m]]}")
+
+
 def shapes(out, methods, groups):
     cols = ["Target", "Start", *methods]
     fig, axes = plt.subplots(len(TARGETS), len(cols), squeeze=False,
@@ -98,29 +198,21 @@ def shapes(out, methods, groups):
     half, step = 0.075, 0.0025
     for i, (name, label) in enumerate(TARGETS):
         mesh = sd.MeshTarget(sd.load_obj(op.join(TARGET_DIR, name + ".obj")))
-        T = HeightTarget(mesh, bias=BIAS)
         mid = (mesh.lo[:2] + mesh.hi[:2]) / 2
         # The window also holds the start, which lies up to 3.5 cm away.
         mid = mid + (np.array([0.38, 0.25]) - mid) * 0.5
         ax_x, ax_y = (np.arange(m - half, m + half, step) for m in mid)
         XY = np.stack(np.meshgrid(ax_x, ax_y), -1)
 
-        def dough(P):
-            near = cKDTree(P[:, :2]).query_ball_point(XY.reshape(-1, 2), 0.005)
-            z = np.array([P[k, 2].max() + BIAS if k else np.nan for k in near])
-            return 1e3 * (z - mesh.lo[2]).reshape(XY.shape[:2])
-
-        dist, near = cKDTree(T.xy).query(XY.reshape(-1, 2))
-        maps = {"Target": np.where(dist < step, 1e3 * (T.h_raw[near] - mesh.lo[2]),
-                                   np.nan).reshape(XY.shape[:2])}
+        maps = {"Target": target_map(mesh, XY, step)}
         for m in methods:
             rs = sorted(groups.get((m, name), []), key=lambda r: r[0]["Tf"])
             if rs:
                 s, c = rs[(len(rs) - 1) // 2]
-                maps[m] = dough(c["end"])
+                maps[m] = dough_map(c["end"], XY, mesh.lo[2])
                 maps[m + " T"] = s["Tf"]
                 if m == "Ours":
-                    maps["Start"] = dough(c["start"])
+                    maps["Start"] = dough_map(c["start"], XY, mesh.lo[2])
         for j, col in enumerate(cols):
             ax = axes[i, j]
             ax.set_xticks([]), ax.set_yticks([])
@@ -140,13 +232,7 @@ def shapes(out, methods, groups):
                 ax.set_title(col.replace(", then", ",\nthen"), fontsize=6.5, pad=2)
             if j == 0:
                 ax.set_ylabel(label, fontsize=7, color=INK, labelpad=2)
-    cb = fig.colorbar(im, cax=fig.add_axes([0.33, 0.055, 0.4, 0.013]),
-                      orientation="horizontal")
-    cb.outline.set_visible(False)
-    cb.set_ticks([0, 25, 50], labels=["0", "25", "50+"])
-    cb.ax.tick_params(length=0, pad=1, labelsize=6)
-    cb.ax.text(1.04, 0.5, "height [mm]", transform=cb.ax.transAxes, va="center",
-               fontsize=6, color=INK2)
+    height_bar(fig, im, [0.33, 0.055, 0.4, 0.013])
     for ext in ("pdf", "png"):
         fig.savefig(op.join(out, "shapes." + ext), dpi=250)
 
@@ -187,10 +273,14 @@ def error(out, methods, groups):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("out")
-    ap.add_argument("--set", default="starts", choices=SETS)
+    ap.add_argument("--set", default="starts", choices=[*SETS, *WALL])
     ap.add_argument("--logs", default="/home/bibit/logs/2026")
     ap.add_argument("--jobs", type=int, default=2)
     a = ap.parse_args()
+    if a.set in WALL:
+        found = collect(a.logs, {n.split(":")[0] for _, n in WALL[a.set]}, a.jobs)
+        style()
+        return wall(a.out, WALL[a.set], found)
     methods = SETS[a.set]
     groups = {}
     for s, c in collect(a.logs, {e for v in methods.values() for e in v}, a.jobs):

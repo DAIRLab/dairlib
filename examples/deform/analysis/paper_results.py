@@ -7,7 +7,7 @@ Cells without runs say \\pending{}, cells with fewer runs than planned carry the
 number of runs.  Intervals are 95% bootstrap intervals of the mean; differences
 are paired by seed or by starting condition.
 
-Usage: paper_results.py <out dir> [--logs /home/bibit/logs/2026] [--jobs 2]
+Usage: paper_results.py <out dir> [--logs /home/bibit/logs/2026] [--jobs 2] [--version surf21]
 """
 import argparse
 import glob
@@ -24,22 +24,40 @@ from score_runs import score  # noqa: E402
 
 MOVED = ["box_flat75_x3", "groove_d20_x3", "cross_d20_y3", "bowl_d20_xy25"]
 CENTRED = ["box_flat75", "groove_d20", "cross_d20", "bowl_d20"]
-# block title, targets, runs planned per cell, {method: experiments}
-MAIN = [
-    ("Ten random starts, moved targets", MOVED, 10,
-     {"Ours": ["E-241", "E-242", "E-243", "E-244"],
-      "Greedy press": ["E-245"], "Told push, then press": ["E-246"]}),
-    ("Nominal start, moved targets", MOVED, 10,
-     {"Ours": ["E-228", "E-229", "E-230", "E-231"],
-      "Greedy press": ["E-235"], "Told push, then press": ["E-236"]}),
-    ("Nominal start, centred targets", CENTRED, 5,
-     {"Ours": ["E-232"], "Greedy press": ["E-237"]}),
-]
-SCRIPTED = {"E-235": 3, "E-236": 3, "E-237": 3}  # repeats of scripted runs
-SEEDS = range(30, 35)
+# Experiments of each version of the planner
+EXPERIMENTS = {
+    "surf21": dict(starts=["E-241", "E-242", "E-243", "E-244"],
+                   nominal=["E-228", "E-229", "E-230", "E-231"], centred=["E-232"], cem=[],
+                   ablations=["E-228", "E-229", "E-233", "E-234", "E-239", "E-240"],
+                   seeds=range(30, 35)),
+    "surf22": dict(starts=["E-285", "E-286", "E-287", "E-288"],
+                   nominal=["E-280", "E-281", "E-282", "E-283"], centred=["E-284"],
+                   cem=["E-292", "E-293", "E-294", "E-295"],
+                   ablations=["E-280", "E-281", "E-289", "E-290"], seeds=range(50, 55)),
+}
+
+
+def main_table(x):
+    """block title, targets, runs planned per cell, {method: experiments}"""
+    cem = {"Cross-entropy search": x["cem"]} if x["cem"] else {}
+    return [
+        ("Ten random starts, moved targets", MOVED, 10,
+         {"Ours": x["starts"], "Greedy press": ["E-245"], "Told push, then press": ["E-246"]}),
+        ("Nominal start, moved targets", MOVED, 10,
+         {"Ours": x["nominal"], **cem, "Greedy press": ["E-235"],
+          "Told push, then press": ["E-236"]}),
+        ("Nominal start, centred targets", CENTRED, 5,
+         {"Ours": x["centred"], "Greedy press": ["E-237"]}),
+    ]
+
+
+# runs planned, where it differs from the block: repeats of scripted runs, five seeds
+PLANNED = {"E-235": 3, "E-236": 3, "E-237": 3, "E-292": 5}
 # config suffix -> name in the ablation table
 ABLATIONS = [
     ("", "Full method"),
+    ("_noflow", "No flow field"),
+    ("_nocen", "No centroid term"),
     ("_8node", "No ninth node"),
     ("_rigiddent", "Rigid ninth node"),
     ("_k1000", "Rigid network"),
@@ -54,8 +72,6 @@ ABLATIONS = [
     ("_few", "4 or 5 instead of 13 locations"),
     ("_c3few", "4 or 5 locations, with C3 plans"),
 ]
-ABLATION_EXPS = {"E-228", "E-229", "E-233", "E-234", "E-239", "E-240"}
-WANTED = ABLATION_EXPS | {e for b in MAIN for es in b[3].values() for e in es}
 
 
 def ci(v, n=10000):
@@ -64,14 +80,14 @@ def ci(v, n=10000):
     return np.percentile(draws, [2.5, 97.5])
 
 
-def runs(logs):
+def runs(logs, wanted):
     """One finished run per note, for the wanted experiments."""
     out = {}
     for info in sorted(glob.glob(op.join(logs, "12_2*_26", "*", "run_info.txt"))):
         d = op.dirname(info)
         note = re.search(r"^note: ((E-\d+).*)$", open(info).read(), re.M)
         sim = op.join(d, "proc_simulator.txt")
-        if not note or note.group(2) not in WANTED or not op.exists(sim):
+        if not note or note.group(2) not in wanted or not op.exists(sim):
             continue
         if "reached end time 60" in open(sim, errors="replace").read():
             out[note.group(1)] = d
@@ -96,9 +112,13 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--logs", default="/home/bibit/logs/2026")
     ap.add_argument("--jobs", type=int, default=2)
+    ap.add_argument("--version", default="surf21", choices=EXPERIMENTS)
     a = ap.parse_args()
+    x = EXPERIMENTS[a.version]
+    seeds, table = x["seeds"], main_table(x)
+    wanted = set(x["ablations"]) | {e for b in table for es in b[3].values() for e in es}
     os.makedirs(a.out, exist_ok=True)
-    found = runs(a.logs)
+    found = runs(a.logs, wanted)
     with mp.Pool(a.jobs) as pool:
         res = pool.map(score, [(r, None, 1.0, False) for r in found], chunksize=1)
     bad = [r for r in res if "error" in r]
@@ -106,13 +126,13 @@ def main():
     summary = [f"{len(res)} finished runs"] + [f"NOT SCORED {r}" for r in bad]
 
     lines = []
-    for title, targets, planned, methods in MAIN:
+    for title, targets, planned, methods in table:
         lines.append(f"\\multicolumn{{8}}{{l}}{{\\emph{{{title}}}}} \\\\")
         for method, exps in methods.items():
             cells, ok, n = [], 0, 0
             for t in targets:
                 rs = [r for r in res if r["exp"] in exps and r["target"] == t]
-                want = SCRIPTED.get(exps[0], planned)
+                want = PLANNED.get(exps[0], planned)
                 cells.append(cell(rs, want))
                 if "flat75" not in t:
                     cells.append(f"{np.mean([r['C'] for r in rs]):.2f}" if rs
@@ -132,15 +152,18 @@ def main():
 
     lines, by = [], {}
     for r in res:
-        if r["exp"] in ABLATION_EXPS and r["seed"] in SEEDS:
-            m = re.fullmatch(r"(flat75x3|groove_x3)_surf21_noc3_12(_\w+)?", r["config"])
+        if r["exp"] in x["ablations"] and r["seed"] in seeds:
+            m = re.fullmatch(
+                rf"(flat75x3|groove_x3)_{a.version}_noc3_12(_\w+)?", r["config"])
             if m:
                 by.setdefault((m[1], m[2] or ""), {})[r["seed"]] = r
     for suffix, name in ABLATIONS:
+        if a.version == "surf21" and suffix in ("_noflow", "_nocen"):
+            continue
         cells = []
         for t in ("flat75x3", "groove_x3"):
             rs, ref = by.get((t, suffix), {}), by.get((t, ""), {})
-            c = cell(list(rs.values()), len(SEEDS)).split("\\,{\\script")[0]
+            c = cell(list(rs.values()), len(seeds)).split("\\,{\\script")[0]
             d = [rs[k]["Tf"] - ref[k]["Tf"] for k in rs if k in ref]
             if suffix == "":
                 diff = "--"

@@ -7,9 +7,10 @@ error.pdf: shape error T over time, one panel per moved target: mean over the
     runs of each method, band = their range.
 
 Sets: starts (ten random starts, E-241 to E-246), nominal (E-228 to E-231,
-E-235, E-236), dev (development runs, only to test this script).
+E-235, E-236), starts22 and nominal22 (the same with surf22, T-077), dev
+(development runs, only to test this script).
 
-Usage: paper_figures.py <out dir> [--set starts|nominal|dev] [--logs DIR] [--jobs 2]
+Usage: paper_figures.py <out dir> [--set starts22] [--logs DIR] [--jobs 2]
 Clouds and T(t) of each run are cached in <run>/curve.npz.
 """
 import argparse
@@ -39,6 +40,10 @@ SETS = {
                "Told push, then press": ["E-246"], "Greedy press": ["E-245"]},
     "nominal": {"Ours": ["E-228", "E-229", "E-230", "E-231"],
                 "Told push, then press": ["E-236"], "Greedy press": ["E-235"]},
+    "starts22": {"Ours": ["E-285", "E-286", "E-287", "E-288"],
+                 "Told push, then press": ["E-246"], "Greedy press": ["E-245"]},
+    "nominal22": {"Ours": ["E-280", "E-281", "E-282", "E-283"],
+                  "Told push, then press": ["E-236"], "Greedy press": ["E-235"]},
     "dev": {"Ours": ["E-220", "E-221", "E-222", "E-223"],
             "Told push, then press": ["E-118"],
             "Greedy press": ["E-102", "E-109"]},

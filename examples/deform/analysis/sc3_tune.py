@@ -28,7 +28,7 @@ HELD_OUT = [f"{LOG}/{d:06d}" for d in (38, 36, 37, 33, 42, 40, 41, 39)]
 TIMES = [1, 2, 3, 5, 8, 12, 18, 25]
 OPTIONS = op.join(so.ROOT, "examples/deform/parameters/groove_x3_surf22_noc3_12_c3and3c/elastoplastic_sc3_options.yaml")
 BASE = dict(admm_iter=3, rho_scale=3.0, w_Q=45.0, w_G=0.03, w_U=0.26, p_scale=5.0, ee_xy=10.0, ee_vel=5.0,
-            g_ee=100.0, g_int=1.0, ratio_ee=400.0, ratio_ground=4.0, ratio_int=1.0, end_on_qp=False)
+            g_ee=100.0, g_int=1.0, ratio_ee=400.0, ratio_ground=4.0, ratio_int=1.0, end_on_qp=False, stiffness=8)
 
 
 def suggest(t):
@@ -37,7 +37,8 @@ def suggest(t):
                 w_G=f("w_G", 1e-3, 3), w_U=f("w_U", 1e-2, 10), p_scale=f("p_scale", 0.5, 200), ee_xy=f("ee_xy", 0.01, 100),
                 ee_vel=f("ee_vel", 0.01, 50), g_ee=f("g_ee", 1, 3000), g_int=f("g_int", 0.01, 100),
                 ratio_ee=f("ratio_ee", 0.1, 1e5), ratio_ground=f("ratio_ground", 0.01, 1e3),
-                ratio_int=f("ratio_int", 1e-3, 1e3), end_on_qp=t.suggest_categorical("end_on_qp", [False, True]))
+                ratio_int=f("ratio_int", 1e-3, 1e3), end_on_qp=t.suggest_categorical("end_on_qp", [False, True]),
+                stiffness=t.suggest_categorical("stiffness", [8, 1000]))
 
 
 def rows(key):
@@ -65,7 +66,8 @@ def options(p):
 
 def evaluate(p, runs, port, jobs=8):
     with ThreadPoolExecutor(jobs) as pool:
-        out = pool.map(lambda j: so.replay(j[1], "_c3and3c", options(p), TIMES, port + 2 * j[0], threads=3), enumerate(runs))
+        out = pool.map(lambda j: so.replay(j[1], "_c3and3c", options(p), TIMES, port + 2 * j[0], threads=3,
+                                             model_opts=[f"sim_to_control_stiffness_multiplier: {float(p['stiffness'])}"]), enumerate(runs))
         return {(run, round(r[0], 1)): r for run, (_, rs) in zip(runs, out) for r in rs}
 
 
@@ -88,6 +90,8 @@ def main():
                                 storage="sqlite:////home/bibit/logs/sc3_tune/optuna.db",
                                 sampler=optuna.samplers.TPESampler(multivariate=True, group=True, constant_liar=True, n_startup_trials=30))
     if a.trials:
+        for t in study.get_trials(states=[optuna.trial.TrialState.RUNNING]):  # of a stopped run
+            study.tell(t.number, state=optuna.trial.TrialState.FAIL)
         ref = evaluate(BASE, TUNE, a.port)
         print("baseline", len(ref), "states", round(score(ref, ref), 3), flush=True)
         if not study.trials:

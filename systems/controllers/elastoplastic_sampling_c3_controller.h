@@ -3,6 +3,7 @@
 #include "c3/multibody/elastoplastic_lcs_factory_options.h"
 #include "dairlib/lcmt_elastoplastic_network.hpp"
 #include "dairlib/lcmt_material_points.hpp"
+#include "examples/deform/particle_net.h"
 #include "examples/deform/ninth_vertex.h"
 #include "examples/deform/shape_distance.h"
 #include "examples/deform/parameter_headers/deform_controller_params.h"
@@ -130,6 +131,13 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
       const Eigen::VectorXd& x0, bool fixed_location, int n,
       const StrokeScorer& score) const;
   mutable std::optional<Stroke> cem_latch_;  // the committed stroke
+  // T-071: the ranking cost of a plan with the learned model's prediction, on
+  // the scale of ShapeRankingCost.  Holding still if the plan is empty.
+  double LearnedCost(const std::vector<Eigen::VectorXd>& x_ref,
+                     const std::vector<Eigen::VectorXd>& u_ref,
+                     double q_node) const;
+  std::optional<ParticleNet> particle_net_;
+  mutable Eigen::MatrixXi particle_neighbors_;  // for particles_curr_
   // T-083, predictive sampling (see ps_samples): the nominal strokes at the
   // current location and at the repositioning target, empty for holding still.
   mutable Stroke ps_nominal_curr_;

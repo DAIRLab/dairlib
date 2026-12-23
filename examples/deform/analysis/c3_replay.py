@@ -71,8 +71,9 @@ def load_inputs(log_path):
 
 
 def main():
-    # Run the cleanup below when stopped by `timeout`, too.
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    # Run the cleanup below when stopped by `timeout` or a closed tmux window, too.
+    for s in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, lambda *_: sys.exit(1))
     p = argparse.ArgumentParser()
     p.add_argument("run")
     p.add_argument("--times", type=float, nargs="*", default=[])

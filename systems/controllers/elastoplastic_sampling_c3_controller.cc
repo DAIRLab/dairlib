@@ -160,6 +160,18 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
         std::cout << "T-076: the dough around a dent moves by the flow field"
                   << std::endl;
       }
+      if (elastoplastic_sc3_options_.learned_model_file.has_value()) {
+        if (!elastoplastic_sc3_options_.ablate_c3_plan.value_or(false) ||
+            !full_shape_terminal_cost_) {
+          throw std::runtime_error(
+              "learned_model_file needs ablate_c3_plan and "
+              "full_shape_terminal_cost");
+        }
+        particle_net_.emplace(*elastoplastic_sc3_options_.learned_model_file);
+        std::cout << "T-071: strokes are scored by the learned model "
+                  << *elastoplastic_sc3_options_.learned_model_file
+                  << std::endl;
+      }
       std::cout << "T-056: ranking by the predicted full particle shape"
                 << std::endl;
     }
@@ -500,6 +512,9 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
     particles_curr_ = MaterialPointsToMatrix(*material_points);
   }
   n_internal_pairs_ = internal_contact_pairs.size();
+  if (particle_net_.has_value()) {
+    particle_neighbors_ = particle_net_->Neighbors(particles_curr_);
+  }
   // T-066: the cross-entropy method chooses the new samples and every
   // sample's stroke.
   const bool use_cem = elastoplastic_sc3_options_.cem_rounds.value_or(0) > 0 &&
@@ -786,6 +801,9 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
           cost_type, test_system, lcs_candidates_for_cost.at(i), c3_costmat,
           x_desired, x_hold, u_hold, force_tracking_disabled, false,
           cost_guesses);
+      if (particle_net_.has_value()) {
+        hold_cost = LearnedCost({}, {}, c3_costmat.Q.back()(3, 3));
+      }
       hold_costs[i] = hold_cost;
       if (t039_diag_) {
         const VectorXd moved = XX_hold.back() - XX_hold.front();
@@ -899,6 +917,9 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
             cost_type, test_system, lcs_candidates_for_cost.at(i), c3_costmat,
             x_desired, x_ref, u_ref, force_tracking_disabled, false,
             cost_guesses);
+        if (particle_net_.has_value()) {
+          cost_l = LearnedCost(x_ref, u_ref, c3_costmat.Q.back()(3, 3));
+        }
       }
       // T-040: a push also ends once it predicts no improvement over holding.
       const bool push_holds =
@@ -939,6 +960,9 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
         if (x_ref.empty()) continue;
         num_scored++;
         const double cost_k =
+            particle_net_.has_value()
+                ? LearnedCost(x_ref, u_ref, c3_costmat.Q.back()(3, 3))
+                :
             CalcCostFromPlan(cost_type, test_system, test_system, c3_costmat,
                              x_desired, x_ref, u_ref, force_tracking_disabled,
                              false, plan_guesses)
@@ -971,6 +995,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
             cost_type, test_system, lcs_candidates_for_cost.at(i), c3_costmat,
             x_desired, best_x, best_u, force_tracking_disabled, false,
             cost_guesses);
+        if (particle_net_.has_value()) best_press_cost = best_screen;
       }
       if (t039_diag_) {
         // Size of the planning problem: every applicable stroke is screened on
@@ -2978,6 +3003,28 @@ void ElastoPlasticSC3Controller::AttachNinthVertexToSamples(
       }
     }
   }
+}
+
+double ElastoPlasticSC3Controller::LearnedCost(const vector<VectorXd>& x_ref,
+                                               const vector<VectorXd>& u_ref,
+                                               double q_node) const {
+  Eigen::Matrix3Xd predicted = particles_curr_;
+  if (!x_ref.empty()) {
+    Eigen::Matrix3Xd path(3, x_ref.size());
+    for (size_t k = 0; k < x_ref.size(); k++) path.col(k) = x_ref[k].head(3);
+    Vector3d force = Vector3d::Zero();
+    for (const VectorXd& u : u_ref) force += u.head(3) / u_ref.size();
+    predicted += particle_net_->Predict(particles_curr_, particle_neighbors_,
+                                        path, force);
+  }
+  StopAtWalls(walls_, particles_curr_, &predicted);
+  double error = shape_target_->ParticleDistance(predicted);
+  if (full_shape_centroid_weight_ > 0) {
+    const Vector2d centroid = predicted.topRows(2).rowwise().mean();
+    error += full_shape_centroid_weight_ *
+             (centroid - target_centroid_).squaredNorm();
+  }
+  return (N_ + 1) * shape_ranking_cost_scale_ * n_hex_nodes_ * q_node * error;
 }
 
 double ElastoPlasticSC3Controller::ShapeRankingCost(

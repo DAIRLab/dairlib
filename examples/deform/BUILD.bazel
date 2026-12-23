@@ -63,6 +63,23 @@ cc_library(
     ],
 )
 
+cc_library(
+    name = "particle_net",
+    srcs = ["particle_net.cc"],
+    hdrs = ["particle_net.h"],
+    deps = [
+        "@drake//:drake_shared_library",
+    ],
+)
+
+cc_binary(
+    name = "particle_net_check",
+    srcs = ["test_cc/particle_net_check.cc"],
+    deps = [
+        ":particle_net",
+    ],
+)
+
 cc_test(
     name = "shape_distance_test",
     size = "small",

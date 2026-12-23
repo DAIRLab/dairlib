@@ -14,6 +14,8 @@ the runs 000057 and 000058 (cross, bowl), which are not in the paper's table.
 
   train   needs torch (venv in /home/bibit/logs/learned_study).  Writes the predicted
           clouds of the held-out run: <work>/<tag>_<run><material>.npz
+          With --export <file>, also the weights for the controller (learned_model_file).
+  check   compares the controller's inference (bazel-bin/.../particle_net_check) with PyTorch.
   score   needs the environment of oracle_study.py.
 
 Usage: learned_model.py train --out <oracle dir> --work <dir> --tag gnn --test 000022
@@ -135,7 +137,9 @@ def train(a):
         if (i + 1) % max(steps // 8, 1) == 0:
             print(f"step {i + 1} loss {avg / (1 - 0.99 ** (i + 1)):.3f} mm^2, {time.time() - t0:.0f} s", flush=True)
     net.eval()
-    for run in a.test:
+    if a.export:
+        export(a, net, D, Q)
+    for run in a.test or []:
         for mat in ["", *a.materials]:
             E = load(a.out, run, mat)
             q, out = tensors(E), []
@@ -148,6 +152,45 @@ def train(a):
             err, mag = (1e3 * np.sqrt(np.mean(np.sum(v ** 2, -1))) for v in (u - E["U"], E["U"]))
             print(f"{a.tag} {run}{mat}: displacement {mag:.2f} mm RMS, error {err:.2f}", flush=True)
             np.savez(op.join(a.work, f"{a.tag}_{run}{mat}.npz"), u=u.astype(np.float32), T=E["T"])
+
+
+def export(a, net, D, Q):
+    """Weights for the controller (format: particle_net.cc), and 64 random training strokes
+    of one state with PyTorch's answers (<export>.cases, <export>.npy) for `check`."""
+    import torch
+    def ints(*v):
+        return np.array(v, np.int32).tobytes()
+    with open(a.export, "wb") as f:
+        f.write(ints(a.k, a.layers))
+        for m in [net.enc, *net.edge, *net.node, net.dec]:
+            linear = [x for x in m if isinstance(x, torch.nn.Linear)]
+            f.write(ints(len(linear)))
+            for x in linear:
+                f.write(ints(*x.weight.shape) + x.weight.detach().numpy().astype(np.float32).tobytes()
+                        + x.bias.detach().numpy().astype(np.float32).tobytes())
+    s = 0
+    b = np.flatnonzero(D["I"] == s)[:64]
+    c = D["P"][s].mean(0)
+    with torch.no_grad():
+        P = torch.tensor((D["P"][s] - c)[None].repeat(len(b), 0), dtype=torch.float32)
+        u = net(P, Q["nb"][s][None].expand(len(b), -1, -1), torch.tensor(D["X"][b] - c, dtype=torch.float32), Q["F"][b])
+    np.save(a.export + ".npy", u.numpy() * SCALE)
+    with open(a.export + ".cases", "wb") as f:
+        f.write(ints(D["P"].shape[1], len(b)) + D["P"][s].astype(np.float64).tobytes())
+        for i in b:
+            f.write(D["X"][i].astype(np.float64).tobytes() + D["F"][i].astype(np.float64).tobytes())
+
+
+def check(a):
+    """Compare the controller's C++ inference with PyTorch on the exported cases."""
+    import subprocess
+    root = op.join(op.dirname(op.abspath(__file__)), "../../..")
+    out = a.export + ".out"
+    subprocess.run([op.join(root, "bazel-bin/examples/deform/particle_net_check"), a.export, a.export + ".cases", out], check=True)
+    u = np.load(a.export + ".npy")
+    v = np.fromfile(out).reshape(u.shape)
+    print(f"{len(u)} strokes: displacement up to {1e3 * np.abs(u).max():.2f} mm, C++ and PyTorch differ by at most "
+          f"{1e3 * np.abs(u - v).max():.5f} mm")
 
 
 def score_state(job):
@@ -226,10 +269,11 @@ def score(a):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("stage", choices=["train", "score"])
+    p.add_argument("stage", choices=["train", "score", "check"])
     p.add_argument("runs", nargs="*")
-    p.add_argument("--out", required=True)
-    p.add_argument("--work", required=True)
+    p.add_argument("--out")
+    p.add_argument("--work")
+    p.add_argument("--export", help="train: write the weights for the controller here")
     p.add_argument("--tag", default="gnn")
     p.add_argument("--train", nargs="+")
     p.add_argument("--test", nargs="+")
@@ -247,7 +291,7 @@ def main():
     p.add_argument("--tex", help="score: append one row of the paper's table to this file")
     p.add_argument("--name", default="Learned model")
     a = p.parse_intermixed_args()
-    dict(train=train, score=score)[a.stage](a)
+    dict(train=train, score=score, check=check)[a.stage](a)
 
 
 if __name__ == "__main__":

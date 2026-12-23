@@ -125,6 +125,11 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   std::optional<double> ps_noise;
   std::optional<double> ps_force_noise;
 
+  // T-071: weights of the learned particle model (see particle_net.h).  If set,
+  // strokes are scored by the full shape that it predicts, not by a rollout of
+  // the reduced model.  Needs ablate_c3_plan, as it cannot score C3's plans.
+  std::optional<std::string> learned_model_file;
+
   // T-060: if true, the dough rests where it is observed: in the LCS, the
   // ground contacts of the 4 lowest support nodes start closed, and those of p
   // and the other nodes start at the gap of the lowest particle.  The MPM dough
@@ -340,6 +345,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(ps_knots));
     a->Visit(DRAKE_NVP(ps_noise));
     a->Visit(DRAKE_NVP(ps_force_noise));
+    a->Visit(DRAKE_NVP(learned_model_file));
     a->Visit(DRAKE_NVP(target_mesh_file));
     a->Visit(DRAKE_NVP(plastic_flow_damping));
     a->Visit(DRAKE_NVP(plastic_creep_compliance));

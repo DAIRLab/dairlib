@@ -229,6 +229,20 @@ int DoMain(int argc, char* argv[]) {
               .lcs_node_collision_radius,
           deform_controller_params.reduced_model_params.ee_effective_mass
               .value_or(-1));
+  // T-079: the walls, as fixed boxes.
+  const vector<vector<double>> walls =
+      deform_controller_params.reduced_model_params.walls.value_or(
+          vector<vector<double>>{});
+  vector<GeometryId> wall_contact_geoms;
+  for (const vector<double>& wall : walls) {
+    const Eigen::Map<const Vector3d> lower(wall.data()), upper(&wall.at(3));
+    wall_contact_geoms.push_back(plant_lcs.RegisterCollisionGeometry(
+        plant_lcs.world_body(),
+        drake::math::RigidTransformd(Vector3d(0.5 * (lower + upper))),
+        drake::geometry::Box(Vector3d(upper - lower)),
+        "wall_" + std::to_string(wall_contact_geoms.size()),
+        drake::multibody::CoulombFriction<double>(1, 1)));
+  }
   plant_lcs.Finalize();
 
   // Get the autodiff plant and contexts.
@@ -287,6 +301,17 @@ int DoMain(int argc, char* argv[]) {
   external_contact_pair_lists.push_back(ee_ground_contact_pairs);
   external_contact_pair_lists.push_back(ee_object_contact_pairs);
   external_contact_pair_lists.push_back(ground_object_contact_pairs);
+  if (!wall_contact_geoms.empty()) {
+    vector<SortedPair<GeometryId>> wall_object_contact_pairs;
+    for (const GeometryId& wall : wall_contact_geoms) {
+      for (const GeometryId& node : internal_contact_geometries) {
+        wall_object_contact_pairs.push_back(SortedPair(wall, node));
+      }
+    }
+    external_contact_pair_lists.push_back(wall_object_contact_pairs);
+    std::cout << "T-079: " << wall_contact_geoms.size()
+              << " walls the dough can touch" << std::endl;
+  }
 
   // Create the controller.
   std::cout << "deform_controller_params.sampling_c3_controller_params."

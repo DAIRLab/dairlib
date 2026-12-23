@@ -383,6 +383,25 @@ bool Imprint(const Matrix3Xd& ee_path, double ee_radius, double table_z,
 
 }  // namespace
 
+void StopAtWalls(const vector<Eigen::AlignedBox3d>& walls,
+                 const Matrix3Xd& before, Matrix3Xd* particles) {
+  DRAKE_THROW_UNLESS(before.cols() == particles->cols());
+  for (const Eigen::AlignedBox3d& wall : walls) {
+    for (int j = 0; j < particles->cols(); j++) {
+      if (!wall.contains(particles->col(j))) continue;
+      // The face that was the farthest behind the particle's start.
+      const Vector3d below = wall.min() - before.col(j);
+      const Vector3d above = before.col(j) - wall.max();
+      int lower, upper;
+      if (below.maxCoeff(&lower) >= above.maxCoeff(&upper)) {
+        (*particles)(lower, j) = wall.min()(lower);
+      } else {
+        (*particles)(upper, j) = wall.max()(upper);
+      }
+    }
+  }
+}
+
 Matrix3Xd PredictParticles(const Matrix3Xd& particles,
                            const Matrix3Xd& nodes_start,
                            const Matrix3Xd& nodes_end, const Matrix3Xd& ee_path,

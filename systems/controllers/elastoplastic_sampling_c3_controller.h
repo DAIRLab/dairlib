@@ -133,6 +133,9 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   // Candidate k (press or push) at a sample state.
   std::pair<std::vector<Eigen::VectorXd>, std::vector<Eigen::VectorXd>>
   CandidatePlan(const Eigen::VectorXd& x0, int k) const;
+  // The same, without rejecting strokes that would run into a wall.
+  std::pair<std::vector<Eigen::VectorXd>, std::vector<Eigen::VectorXd>>
+  CandidatePlanWithoutWalls(const Eigen::VectorXd& x0, int k) const;
 
   // Don't override the parent class version, since they differ in input
   // arguments.  Instead, keep the parent and child versions private from each
@@ -243,6 +246,7 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   bool full_shape_terminal_cost_{false};       // T-061
   double full_shape_centroid_weight_{0};       // T-075
   std::optional<FlowField> flow_field_;        // T-076
+  std::vector<Eigen::AlignedBox3d> walls_;     // T-079
   double flow_field_bias_{0};                  // T-076
   Eigen::Vector2d target_centroid_{0, 0};
   std::optional<ShapeTarget> shape_target_;
@@ -294,6 +298,9 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   // T-049: EE center height at which the sphere, moved in a straight line from
   // start to target, stays pwl_object_clearance above every particle.  0 if
   // that option is not set or there are no particles.
+  // T-079: whether the EE sphere at `ee` overlaps a wall, or (with any_height)
+  // would at some height.
+  bool TouchesWall(const Eigen::Vector3d& ee, bool any_height = false) const;
   double MinRepositioningHeight(const Eigen::Vector3d& start,
                                 const Eigen::Vector3d& target) const override;
   // T-042: with probability surface_sample_fraction, moves each candidate

@@ -334,6 +334,27 @@ TEST_F(PredictParticlesTest, FlowFieldMatchesPython) {
   EXPECT_EQ(depth, 0);
 }
 
+// T-079.
+TEST(StopAtWallsTest, ParticlesLeaveThroughTheFaceTheyCameFrom) {
+  const std::vector<Eigen::AlignedBox3d> walls{
+      {Vector3d(0, 1, 0), Vector3d(2, 1.1, 1)}};
+  Matrix3Xd before(3, 4), after(3, 4);
+  before.col(0) << 1, 0.9, 0.5;  // in front of the wall, pushed far into it
+  after.col(0) << 1, 1.08, 0.5;
+  before.col(1) << 1, 1.05, 1.2;  // above it
+  after.col(1) << 1, 1.05, 0.9;
+  before.col(2) << 1, 0.9, 0.5;  // stays in front
+  after.col(2) << 1, 0.99, 0.5;
+  before.col(3) << 2.1, 1.05, 0.5;  // beside it
+  after.col(3) << 1.8, 1.05, 0.5;
+  Matrix3Xd expected = after;
+  expected(1, 0) = 1;
+  expected(2, 1) = 1;
+  expected(0, 3) = 2;
+  StopAtWalls(walls, before, &after);
+  EXPECT_EQ(after, expected);
+}
+
 TEST(PointTriangleDistanceTest, RegionsAndBox) {
   Eigen::Matrix3d t;
   t << 0, 1, 0,  //

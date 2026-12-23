@@ -1,4 +1,5 @@
 #pragma once
+#include <optional>
 #include <iostream>
 #include <numeric>
 #include <stdexcept>
@@ -60,6 +61,9 @@ struct SamplingC3Options : C3Options, LCSFactoryOptions {
   std::vector<double> Kd_for_ee_pd_rollout;
 
   bool include_walls;
+  // T-079: the model has its own fixed boxes (reduced_model_params walls), so
+  // object-wall contacts are allowed without include_walls.
+  std::optional<bool> object_contacts_fixed_boxes;
   bool include_back_wall;
 
   /// Cost parameters for pose tracking.
@@ -164,6 +168,7 @@ struct SamplingC3Options : C3Options, LCSFactoryOptions {
     a->Visit(DRAKE_NVP(Kd_for_ee_pd_rollout));
 
     a->Visit(DRAKE_NVP(include_walls));
+    a->Visit(DRAKE_NVP(object_contacts_fixed_boxes));
     a->Visit(DRAKE_NVP(include_back_wall));
 
     a->Visit(DRAKE_NVP(g_gamma_list));
@@ -229,7 +234,7 @@ struct SamplingC3Options : C3Options, LCSFactoryOptions {
     resolve_contacts_to_for_cost =
         resolve_contacts_to_lists[num_contacts_index_for_cost];
 
-    if (!include_walls) {
+    if (!include_walls && !object_contacts_fixed_boxes.value_or(false)) {
       if (resolve_contacts_to.back() != 0 ||
           resolve_contacts_to_for_cost.back() != 0) {
         throw std::runtime_error(

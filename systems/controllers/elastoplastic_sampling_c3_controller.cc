@@ -95,6 +95,13 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
       target_box_hi_ =
           target_box_hi_.cwiseMax(goal_params_.fixed_node_targets_vector[i]);
     }
+    for (const vector<double>& wall : reduced_model_params_.walls.value_or(
+             vector<vector<double>>{})) {
+      DRAKE_THROW_UNLESS(wall.size() == 6);
+      walls_.emplace_back(Vector3d(wall[0], wall[1], wall[2]),
+                          Vector3d(wall[3], wall[4], wall[5]));
+      DRAKE_THROW_UNLESS((walls_.back().sizes().array() > 0).all());
+    }
     Eigen::Matrix3Xd node_targets(3, n_hex_nodes_);
     for (int i = 0; i < n_hex_nodes_; i++) {
       node_targets.col(i) = goal_params_.fixed_node_targets_vector[i];
@@ -1755,6 +1762,16 @@ ElastoPlasticSC3Controller::CemSearch(const VectorXd& x0, bool fixed_location,
 
 std::pair<vector<VectorXd>, vector<VectorXd>>
 ElastoPlasticSC3Controller::CandidatePlan(const VectorXd& x0, int k) const {
+  auto plan = CandidatePlanWithoutWalls(x0, k);
+  for (const VectorXd& x : plan.first) {
+    if (TouchesWall(x.head(3))) return {};  // T-079
+  }
+  return plan;
+}
+
+std::pair<vector<VectorXd>, vector<VectorXd>>
+ElastoPlasticSC3Controller::CandidatePlanWithoutWalls(const VectorXd& x0,
+                                                      int k) const {
   if (candidate_is_push_[k] == kPushToTarget) {
     return PushToTargetPlan(x0, press_candidates_[k].first);
   }
@@ -1820,13 +1837,14 @@ double ElastoPlasticSC3Controller::PredictedShapeError(
     const Eigen::Matrix3Xd& ee_path, Vector2d* centroid) const {
   const double table_z = shape_target_->lo()(2);
   double depth = 0;
-  const Eigen::Matrix3Xd predicted =
+  Eigen::Matrix3Xd predicted =
       flow_field_.has_value()
           ? PredictParticles(particles_curr_, nodes_start, nodes_end, ee_path,
                              kEERadius, table_z, *flow_field_, &depth)
           : PredictParticles(particles_curr_, nodes_start, nodes_end, ee_path,
                              kEERadius, table_z, PushSlide(ee_path.col(0)),
                              push_slide_adds_);
+  StopAtWalls(walls_, particles_curr_, &predicted);
   if (centroid != nullptr) *centroid = predicted.topRows(2).rowwise().mean();
   return shape_target_->ParticleDistance(predicted) - flow_field_bias_ * depth;
 }
@@ -1918,6 +1936,16 @@ Vector3d ElastoPlasticSC3Controller::SideSurfaceSample(
   return ee;
 }
 
+bool ElastoPlasticSC3Controller::TouchesWall(const Vector3d& ee,
+                                             bool any_height) const {
+  for (const Eigen::AlignedBox3d& wall : walls_) {
+    Vector3d q = ee;
+    if (any_height) q(2) = wall.center()(2);
+    if (wall.exteriorDistance(q) < kEERadius) return true;
+  }
+  return false;
+}
+
 double ElastoPlasticSC3Controller::MinRepositioningHeight(
     const Vector3d& start, const Vector3d& target) const {
   if (!reposition_params_.pwl_object_clearance.has_value()) return 0;
@@ -1933,6 +1961,19 @@ double ElastoPlasticSC3Controller::MinRepositioningHeight(
     height = std::max(height, particles_curr_(2, j) +
                                   std::sqrt(kEERadius * kEERadius - d2) +
                                   *reposition_params_.pwl_object_clearance);
+  }
+  // T-079: travel over the walls in the way.
+  constexpr int kSteps = 40;
+  for (const Eigen::AlignedBox3d& wall : walls_) {
+    for (int i = 0; i <= kSteps; i++) {
+      Vector3d q = wall.center();
+      q.head(2) = a + ab * i / kSteps;
+      if (wall.exteriorDistance(q) < kEERadius) {
+        height = std::max(height, wall.max()(2) + kEERadius +
+                                      *reposition_params_.pwl_object_clearance);
+        break;
+      }
+    }
   }
   return height;
 }
@@ -1991,19 +2032,26 @@ void ElastoPlasticSC3Controller::ReplaceWithSurfaceSamples(
       elastoplastic_sc3_options_.surface_side_fraction.value_or(0);
   const bool stratify =
       elastoplastic_sc3_options_.surface_sample_stratified.value_or(false);
+  const auto acceptable = [&](const VectorXd& candidate) {
+    return !TouchesWall(candidate.head(3), true) &&
+           SampleIsAcceptable(candidate, sampling_params_,
+                              elastoplastic_sc3_options_,
+                              unsuccessful_sample_buffer_);
+  };
   for (size_t s = 0; s < states->size(); s++) {
     VectorXd& state = states->at(s);
+    const bool in_wall = TouchesWall(state.head(3), true);
     // T-047: the first sample is beside the dough, the second on top.
     const bool force_side = stratify && s == 0;
     const bool force_top = stratify && s == 1;
     if (force_side || (!force_top && RandomUniform(0, 1) >= fraction)) {
-      if (!force_side && RandomUniform(0, 1) >= side_fraction) continue;
+      if (!force_side && RandomUniform(0, 1) >= side_fraction && !in_wall) {
+        continue;
+      }
       for (int k = 0; k < sampling_params_.max_attempts; k++) {
         VectorXd candidate = state;
         candidate.head(3) = SideSurfaceSample(particles);
-        if (SampleIsAcceptable(candidate, sampling_params_,
-                               elastoplastic_sc3_options_,
-                               unsuccessful_sample_buffer_)) {
+        if (acceptable(candidate)) {
           state = candidate;
           break;
         }
@@ -2018,9 +2066,7 @@ void ElastoPlasticSC3Controller::ReplaceWithSurfaceSamples(
       if (!z.has_value()) continue;
       VectorXd candidate = state;
       candidate.head(3) << xy, *z + sampling_params_.sample_projection_clearance;
-      if (SampleIsAcceptable(candidate, sampling_params_,
-                             elastoplastic_sc3_options_,
-                             unsuccessful_sample_buffer_)) {
+      if (acceptable(candidate)) {
         state = candidate;
         break;
       }
@@ -2052,6 +2098,24 @@ void ElastoPlasticSC3Controller::RestGroundContacts(const VectorXd& x0,
     // Ground contacts of the dough: the EE's columns are empty.
     if (!E.row(r).head(3).isZero(1e-9)) continue;
     for (int j = 0; j < n_nodes_; j++) {
+      // T-079: a node that starts inside a wall rests where it is.
+      const Eigen::Vector2d g = E.row(r).segment(3 + 3 * j, 2);
+      if (g.norm() > 1e-9) {
+        double depth = 0;
+        int axis;
+        g.cwiseAbs().maxCoeff(&axis);
+        for (const Eigen::AlignedBox3d& wall : walls_) {
+          const Vector3d q = x0.segment(3 + 3 * j, 3);
+          const double gap =
+              (g(axis) > 0 ? q(axis) - wall.max()(axis)
+                           : wall.min()(axis) - q(axis)) -
+              std::max(0.0, reduced_model_params_.lcs_node_collision_radius);
+          if (gap < 0 && gap > -0.5 * wall.sizes()(axis)) {
+            depth = std::max(depth, -gap);
+          }
+        }
+        for (VectorXd& ck : c) ck(r) += g.norm() * depth;
+      }
       const double gap_gain = E(r, 3 + 3 * j + 2);
       if (std::abs(gap_gain) < 1e-9) continue;
       for (VectorXd& ck : c) ck(r) -= gap_gain * offset(j);

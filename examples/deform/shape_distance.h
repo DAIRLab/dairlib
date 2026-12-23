@@ -5,6 +5,7 @@
 #include <vector>
 
 #include <Eigen/Dense>
+#include <Eigen/Geometry>
 
 #include "examples/deform/ninth_vertex.h"
 
@@ -93,6 +94,11 @@ class ShapeTarget {
   double grid_h_{0};
   std::vector<float> grid_depth_;
 };
+
+/// T-079: moves the particles that ended up inside a fixed box back out through
+/// the face they started in front of (`before`: their positions at the start).
+void StopAtWalls(const std::vector<Eigen::AlignedBox3d>& walls,
+                 const Eigen::Matrix3Xd& before, Eigen::Matrix3Xd* particles);
 
 /// T-056: the full dough shape after a planned motion, from the observed
 /// particles and a rollout of the reduced model:

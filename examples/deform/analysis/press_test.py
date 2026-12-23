@@ -151,6 +151,13 @@ def main():
                         "EE sphere ends touching the side face just above the "
                         "platform, and gets there along a line this steep "
                         "(0 = horizontal push, 90 = straight down)")
+    p.add_argument("--squeeze-rounds", type=int, default=0,
+                   help="T-079, with --greedy-mesh: alternate three horizontal "
+                        "strokes against each side in --squeeze-sides with "
+                        "three greedy presses, this many times (a bar formed "
+                        "against a wall)")
+    p.add_argument("--squeeze-sides", type=int, nargs="+", default=[270],
+                   help="[deg] outward normals of the target's faces to push on")
     a, _ = p.parse_known_args()
     lc = lcm.LCM(a.lcm_url) if a.lcm_url else lcm.LCM()
     st = {"top": None, "xy": None}
@@ -304,23 +311,38 @@ def main():
               f"({x:.3f}, {y:.3f}), excess {excess * 1e3:.1f} mm, bottom "
               f"{(z_bottom - R_EE) * 100:.2f} cm", flush=True)
 
-    def plan_rim_stroke(t):
+    def plan_squeeze_round(t):
+        """Appends the next stroke or press of the --squeeze-rounds."""
+        n = len(st["k"])
+        per_round = 3 * len(a.squeeze_sides) + 3
+        while len(st["k"]) == n and not st.get("squeeze_done"):
+            i = st["squeeze"] = st.get("squeeze", -1) + 1
+            if i >= per_round * a.squeeze_rounds:
+                st["squeeze_done"] = True
+                print(f"press_test: squeeze done at t {t:.2f}", flush=True)
+            elif i % per_round < per_round - 3:
+                st["strokes"] = i % per_round - 1
+                plan_rim_stroke(t, a.squeeze_sides, 0.0)
+            else:
+                plan_greedy_press(t)
+
+    def plan_rim_stroke(t, sides=(0, 180, 90, 270), slope=a.rim_strokes):
         """Appends one stroke against a side face of the target box."""
         V, _ = mesh
         lo, hi = V.min(axis=0), V.max(axis=0)
         i = st["strokes"] = st.get("strokes", -1) + 1
-        if i >= 12:
+        if i >= 3 * len(sides):
             st["rim_done"] = True
             print(f"press_test: rim strokes done at t {t:.2f}", flush=True)
             return
-        deg = (0, 180, 90, 270)[i // 3]
+        deg = sides[i // 3]
         d = np.round([np.cos(np.radians(deg)), np.sin(np.radians(deg)), 0])
         side = np.abs(d[[1, 0, 2]])
         half = (hi - lo) / 2
         end = (lo + hi) / 2 + d * (half + R_EE)
         end += side * half * (-0.67, 0, 0.67)[i % 3]
         end[2] = lo[2] + R_EE + 0.001
-        al = np.radians(a.rim_strokes)
+        al = np.radians(slope)
         start = end + 0.045 * (d * np.cos(al) + np.array([0, 0, np.sin(al)]))
         z_above = max(st["P"][2].max() + R_EE + a.clear, start[2])
         v, h = a.travel_speed or 0.18, a.greedy_hold
@@ -347,7 +369,10 @@ def main():
             print("press_test: knots", [(round(tk, 2), np.round(q, 4).tolist())
                                         for tk, q in st["k"]], flush=True)
         k = st["k"]
-        if a.greedy_mesh and t >= k[-1][0] and not st.get("done"):
+        if a.squeeze_rounds and t >= k[-1][0] and not st.get("squeeze_done"):
+            plan_squeeze_round(t)
+        if (a.greedy_mesh and not a.squeeze_rounds and t >= k[-1][0]
+                and not st.get("done")):
             plan_greedy_press(t)
             k = st["k"]
         if (a.rim_strokes is not None and st.get("done")

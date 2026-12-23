@@ -197,7 +197,7 @@ def main():
     ap.add_argument("--azimuth", type=float, default=-60)
     ap.add_argument("--elevation", type=float, default=48)
     ap.add_argument("--bare-result", action="store_true",
-                    help="no nodes and joints at the last time")
+                    help="no nodes, joints and tool at the last time")
     ap.add_argument("--zoom", type=float, default=2.45)
     a = ap.parse_args()
     frames = read(a.run, a.times)
@@ -212,6 +212,9 @@ def main():
                                   np.cos(el) * np.sin(az), np.sin(el)])
     plt.rcParams.update({"font.family": "serif", "font.size": 8,
                          "mathtext.fontset": "cm"})
+    if a.bare_result:
+        t, P, *_ = frames[-1]
+        frames[-1] = (t, P, np.array([0, 0, 10.0]), None, [])
     frames.append((None, fill(V, F), np.array([0, 0, 10.0]), None, []))
     n = len(frames)
     fig, axes = plt.subplots(1, n, figsize=(7.1, 7.1 / n * 0.86 + 0.2),
@@ -224,8 +227,6 @@ def main():
     _, project = render(None, None, *view)
     with concurrent.futures.ProcessPoolExecutor(3) as pool:
         images = pool.map(panel, [(f[1], f[2], view) for f in frames])
-    if a.bare_result:
-        frames[n - 2] = (*frames[n - 2][:3], None, [])
     for ax, img, (t, P, c, nodes, joints), label in zip(
             axes[0], images, frames, labels):
         ax.imshow(img, interpolation="lanczos")

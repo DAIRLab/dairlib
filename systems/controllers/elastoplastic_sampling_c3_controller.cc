@@ -2070,7 +2070,7 @@ LCS ElastoPlasticSC3Controller::WithDentYield(
   VectorXd force(x_ref.size());  // [N], at the reference's knots
   for (size_t t = 0; t < x_ref.size(); t++) {
     force(t) = std::max(
-        0.05, pressure * SphereContactArea(particles_curr_, x_ref[t].head(3),
+        reduced_model_params_.ninth_vertex_min_yield.value_or(0.05), pressure * SphereContactArea(particles_curr_, x_ref[t].head(3),
                                            dir, kEERadius));
   }
   // The internal rows are [slack (n), slide +/- (2 n)]; p's joints are the

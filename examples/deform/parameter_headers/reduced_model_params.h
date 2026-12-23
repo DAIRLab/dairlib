@@ -50,6 +50,10 @@ struct ReducedModelParams {
   // is in contact with the dough along the planned path.  A shallow dent then
   // gives way before the dough slides, a deep one carries the dough along.
   std::optional<double> ninth_vertex_contact_pressure;
+  // T-078: lower bound of that yield force [N], default 0.05.  It should exceed
+  // p's weight (0.1 N at 0.01 kg): when a plan slides the EE along the dough
+  // without entering it, p otherwise falls and drags the nodes along.
+  std::optional<double> ninth_vertex_min_yield;
   // T-060: if > 0 [m], p lies in the mean direction of the particles near the
   // EE (weights exp(-(distance - closest) / this)), at the closest distance,
   // instead of at the closest particle.  Particles are 7 mm apart.
@@ -109,6 +113,7 @@ struct ReducedModelParams {
     a->Visit(DRAKE_NVP(ninth_vertex_min_mass));
     a->Visit(DRAKE_NVP(ninth_vertex_dent_yield));
     a->Visit(DRAKE_NVP(ninth_vertex_contact_pressure));
+    a->Visit(DRAKE_NVP(ninth_vertex_min_yield));
     a->Visit(DRAKE_NVP(ninth_vertex_softness));
     a->Visit(DRAKE_NVP(lcs_node_collision_radius));
     a->Visit(DRAKE_NVP(ee_effective_mass));

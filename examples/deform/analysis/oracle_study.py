@@ -250,6 +250,40 @@ def gains(a, d):
     return z["S"], out
 
 
+NAMES = [("", "Full method"), ("_rigiddent", "Rigid ninth node"),
+         ("_oldmodel", "Model not calibrated"),
+         ("_geomonly", "Slide rule for node motion"),
+         ("_noflow", "No flow field"), ("_nocen", "No centroid term"),
+         ("_sumcost", "Cost summed over knots"), ("_surfcost", "9-node surface cost"),
+         ("_nodecost", "Node cost")]
+
+
+def write_tex(path, res, index):
+    """Rows of the paper's table, all variants on the same states."""
+    base, rng = dict(zip(index[""], res[""])), np.random.default_rng(0)
+    A = np.array([base[k] for k in index["_noflow"]])
+    late = A[:, 0] > 5
+    lines = ["% written by dairlib examples/deform/analysis/oracle_study.py"]
+    for v, name in NAMES:
+        B = A if v == "" else res[v]
+        assert v == "" or index[v] == index["_noflow"]
+        i = rng.integers(len(A), size=(10000, len(A)))
+        d = np.median(B[i, 1] - A[i, 1], 1)
+        p, q = A[late], B[late]
+        j = rng.integers(len(p), size=(10000, len(p)))
+        e = 100 * (q[j, 2] - p[j, 2]).sum(1) / p[j, 3].sum(1)
+        ci = lambda x, f: "$[{}, {}]$".format(*(format(y, f) for y in np.quantile(x, [.025, .975])))
+        lines.append(f"{name} & {np.median(B[:, 1]):.2f} & {'--' if not v else ci(d, '.2f')} & "
+                     f"${100 * q[:, 2].sum() / q[:, 3].sum():.0f}$ & "
+                     f"{'--' if not v else ci(e, '.0f')} \\\\")
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    f = res[""]
+    for n, m in (("t<5", f[:, 0] < 5), ("t>5", f[:, 0] > 5)):
+        print(n, "best gain, median and quartiles [mm^2]", np.quantile(f[m][:, 3], [.5, .25, .75]),
+              "gain of the first choice", np.median(f[m][:, 2]))
+
+
 def table(a):
     with mp.Pool(a.jobs) as pool:
         truth = dict(zip(a.runs, pool.starmap(gains, [(a, d) for d in a.runs])))
@@ -307,6 +341,8 @@ def table(a):
                   f"[{np.quantile(dr, .025):5.2f}, {np.quantile(dr, .975):5.2f}]  share "
                   f"{(q[:, 2] - p[:, 2]).sum() / p[:, 3].sum():6.2f} "
                   f"[{np.quantile(ds, .025):5.2f}, {np.quantile(ds, .975):5.2f}]")
+    if a.tex:
+        write_tex(a.tex, res, index)
     np.savez(op.join(a.out, "table.npz"), **{"v" + k: r for k, r in res.items()})
 
 
@@ -316,6 +352,7 @@ def main():
     p.add_argument("runs", nargs="+")
     p.add_argument("--out", required=True)
     p.add_argument("--jobs", type=int, default=3)
+    p.add_argument("--tex")
     p.add_argument("--pd", action="store_true")
     p.add_argument("--max", type=int, default=1000)
     a = p.parse_args()

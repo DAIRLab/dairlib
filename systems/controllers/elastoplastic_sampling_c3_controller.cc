@@ -286,6 +286,14 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
   // Need to rebuild C3 plan objects since they use differently sized LCS.
   auto lcs_placeholder = LCS::CreatePlaceholderLCS(
       n_x_, n_u_, n_lambda_ + n_lambda_internal_, N_, dt_);
+  if (elastoplastic_sc3_options_.c3_osqp_settings_file.has_value()) {
+    solver_options_ =
+        drake::yaml::LoadYamlFile<c3::SolverOptionsFromYaml>(
+            *elastoplastic_sc3_options_.c3_osqp_settings_file)
+            .GetAsSolverOptions(drake::solvers::OsqpSolver::id());
+    std::cout << "T-082: C3's OSQP settings from "
+              << *elastoplastic_sc3_options_.c3_osqp_settings_file << std::endl;
+  }
   auto x_desired_placeholder = vector<VectorXd>(N_ + 1, VectorXd::Zero(n_x_));
   C3Options c3_options = elastoplastic_sc3_options_.GetC3Options();
   if (elastoplastic_sc3_options_.projection_type == "MIQP") {
@@ -681,6 +689,13 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
     if (use_ninth_vertex_) {
       for (auto& x_des : x_desired) {
         x_des.segment(3 + 3 * n_hex_nodes_, 3) = ninth_vertex_targets.at(i);
+        if (elastoplastic_sc3_options_.ee_target_touches_target.value_or(
+                false)) {
+          const Vector3d ee = test_state.head(3);
+          const Vector3d out = ee - ninth_vertex_targets.at(i);
+          x_des.head(3) = ninth_vertex_targets.at(i) +
+                          kEERadius * out / std::max(out.norm(), 1e-6);
+        }
       }
     }
 
@@ -1019,6 +1034,26 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
                   << " press "
                   << (best_press >= 0 ? best_press_cost : -1.0) << " c3 "
                   << c3_cost << " hold " << hold_costs[i] << std::endl;
+      }
+      if (t039_diag_ && !ablate_c3) {
+#pragma omp critical
+        {  // T-082: C3's own plan: what it wants and the goal it has.
+          const auto x_c3 = test_c3_object->GetStateSolution();
+          const auto u_c3 = test_c3_object->GetInputSolution();
+          const auto l_c3 = test_c3_object->GetForceSolution();
+          const int p0 = 3 + 3 * n_hex_nodes_;
+          std::cout << "T-082 plan: sample " << i << " ee "
+                    << test_state.head(3).transpose() << " p "
+                    << test_state.segment(p0, 3).transpose() << " p goal "
+                    << x_desired[0].segment(p0, 3).transpose() << " ee goal "
+                    << x_desired[0].head(3).transpose() << " | ee end - ee "
+                    << (x_c3.back() - test_state).head(3).transpose()
+                    << " p end - p "
+                    << (x_c3.back() - test_state).segment(p0, 3).transpose()
+                    << " | u0 " << u_c3.front().transpose() << " u end "
+                    << u_c3.back().transpose() << " | lambda0 max "
+                    << l_c3.front().maxCoeff() << std::endl;
+        }
       }
       if (t039_diag_) {
 #pragma omp critical
@@ -3001,6 +3036,15 @@ void ElastoPlasticSC3Controller::AttachNinthVertexToSamples(
         ninth_vertex_targets->at(s) =
             Vector3d(ee(0), ee(1), *floor - kEERadius);
       }
+    } else if (elastoplastic_sc3_options_.ninth_vertex_side_goal_depth
+                   .has_value() &&
+               (ee - attachment.p).normalized()(2) <= 0.5) {
+      Vector3d& goal = ninth_vertex_targets->at(s);
+      Vector3d inward = attachment.p - ee;
+      inward(2) = 0;
+      goal += *elastoplastic_sc3_options_.ninth_vertex_side_goal_depth *
+              inward / std::max(inward.norm(), 1e-6);
+      goal(2) = attachment.p(2);
     }
   }
 }

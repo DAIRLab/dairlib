@@ -130,6 +130,14 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // the reduced model.  Needs ablate_c3_plan, as it cannot score C3's plans.
   std::optional<std::string> learned_model_file;
 
+  // T-082: OSQP settings for C3's QPs.  Default: the hard-coded
+  // solvers/osqp_options_default.yaml (osqp_settings_file is never read).  A QP
+  // that hits max_iter is replaced by holding still.
+  std::optional<std::string> c3_osqp_settings_file;
+  // T-082: C3's goal for the EE.  If true: where the tool touches the target at
+  // p's goal, coming from its side of the dough.  Default: the common EE goal.
+  std::optional<bool> ee_target_touches_target;
+
   // T-060: if true, the dough rests where it is observed: in the LCS, the
   // ground contacts of the 4 lowest support nodes start closed, and those of p
   // and the other nodes start at the gap of the lowest particle.  The MPM dough
@@ -191,6 +199,12 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // position weight in C3's cost (default 1).
   std::optional<bool> ninth_vertex_target_below_ee;
   std::optional<double> ninth_vertex_cost_scale;
+  // T-082: at samples beside the dough (p not below the EE), move p's goal this
+  // far [m] past the target's surface, horizontally away from the EE, at p's
+  // own height.  At the surface itself the tool's lag and the gap to the dough
+  // use up the motion planned within the horizon, so no push is ever predicted
+  // to help.  Default: the goal stays on the surface.
+  std::optional<double> ninth_vertex_side_goal_depth;
   // T-045: if true, a press plan's feedforward force drops to zero as its
   // reference reaches the press floor.  E-114: with the full force held,
   // presses on thin dough went 15 mm below the floor, down to the table.
@@ -346,6 +360,8 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(ps_noise));
     a->Visit(DRAKE_NVP(ps_force_noise));
     a->Visit(DRAKE_NVP(learned_model_file));
+    a->Visit(DRAKE_NVP(c3_osqp_settings_file));
+    a->Visit(DRAKE_NVP(ee_target_touches_target));
     a->Visit(DRAKE_NVP(target_mesh_file));
     a->Visit(DRAKE_NVP(plastic_flow_damping));
     a->Visit(DRAKE_NVP(plastic_creep_compliance));
@@ -359,6 +375,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(ablate_c3_plan));
     a->Visit(DRAKE_NVP(ninth_vertex_target_below_ee));
     a->Visit(DRAKE_NVP(ninth_vertex_cost_scale));
+    a->Visit(DRAKE_NVP(ninth_vertex_side_goal_depth));
     a->Visit(DRAKE_NVP(candidate_press_taper_force));
     a->Visit(DRAKE_NVP(candidate_press_commit));
     a->Visit(DRAKE_NVP(candidate_push_forces));

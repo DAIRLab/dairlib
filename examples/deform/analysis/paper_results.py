@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tables of the paper (T-070), written from the scored runs.
 
-Writes main.tex, ablations.tex and summary.txt into <out dir>.  Only runs that
+Writes main.tex, ablations.tex, c3.tex, wall.tex and summary.txt into <out dir>.  Only runs that
 reached 60 s count; a run repeated under the same note counts once (the last).
 Cells without runs say \\pending{}, cells with fewer runs than planned carry the
 number of runs.  Intervals are 95% bootstrap intervals of the mean; differences
@@ -74,6 +74,18 @@ ABLATIONS = [
 ]
 
 
+# T-078: how the plan at a location is found; seeds of the ablations, moved targets
+C3 = [("Strokes", None), ("C3", "E-307"), ("Both", "E-308")]
+# T-079: name, start of the run's note, runs planned
+WALL = [
+    ("Ours", "E-309: final, wall, planner knows it", 5),
+    ("Ours, wall not in the model", "E-309: final, wall, planner does not know it", 5),
+    ("Ours, no wall", "E-309: final, no wall", 5),
+    ("Greedy press", "E-310", 1),
+    ("Scripted squeeze", "E-305: T-079 scripted squeeze, wall", 1),
+]
+
+
 def ci(v, n=10000):
     v = np.asarray(v, float)
     draws = np.random.default_rng(0).choice(v, (n, len(v))).mean(1)
@@ -117,6 +129,8 @@ def main():
     x = EXPERIMENTS[a.version]
     seeds, table = x["seeds"], main_table(x)
     wanted = set(x["ablations"]) | {e for b in table for es in b[3].values() for e in es}
+    if a.version == "surf22":
+        wanted |= {"E-305", "E-307", "E-308", "E-309", "E-310"}
     os.makedirs(a.out, exist_ok=True)
     found = runs(a.logs, wanted)
     with mp.Pool(a.jobs) as pool:
@@ -178,6 +192,34 @@ def main():
     open(op.join(a.out, "ablations.tex"), "w").write(
         "% written by dairlib examples/deform/analysis/paper_results.py\n"
         + "\n".join(lines) + "\n")
+    if a.version == "surf22":
+        lines = []
+        for name, exp in C3:
+            cells = []
+            for t, nominal in zip(MOVED, x["nominal"]):
+                rs = [r for r in res if r["exp"] == (exp or nominal)
+                      and r["target"] == t and r["seed"] in seeds]
+                cells.append(cell(rs, len(seeds)))
+                if rs:
+                    summary.append(f"C3 table | {name} | {t}: n={len(rs)} "
+                                   f"T {np.mean([r['Tf'] for r in rs]):.2f}")
+            lines.append(f"{name} & " + " & ".join(cells) + " \\\\")
+        open(op.join(a.out, "c3.tex"), "w").write(
+            "% written by dairlib examples/deform/analysis/paper_results.py\n"
+            + "\n".join(lines) + "\n")
+        lines = []
+        for name, note, planned in WALL:
+            rs = [r for r in res if r["note"].startswith(note)]
+            hit = [r["success"] for r in rs if r["success"] is not None]
+            lines.append(f"{name} & {cell(rs, planned)} & "
+                         f"{cell(rs, 0, 'gap')} & " + (f"{len(hit)}/{len(rs)}" if rs else "\\pending{}")
+                         + " & " + (f"{np.median(hit):.0f}" if hit else "--") + " \\\\")
+            if rs:
+                summary.append(f"wall | {name}: n={len(rs)} T {np.mean([r['Tf'] for r in rs]):.2f} "
+                               f"gap {np.mean([r['gap'] for r in rs]):.2f} success {len(hit)}/{len(rs)}")
+        open(op.join(a.out, "wall.tex"), "w").write(
+            "% written by dairlib examples/deform/analysis/paper_results.py\n"
+            + "\n".join(lines) + "\n")
     open(op.join(a.out, "summary.txt"), "w").write("\n".join(summary) + "\n")
     print("\n".join(summary))
 

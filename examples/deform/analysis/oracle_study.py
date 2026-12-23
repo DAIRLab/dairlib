@@ -10,11 +10,22 @@ free dough first sinks a little under its own weight.
              simulated along the logged tool path and compared with the log.
              --pd: they are simulated from the planner's reference and force
              with the robot model of its rollouts, which also tests that model.
+  strokes    Replays logged states through the controller, which prints every
+             stroke it scores (DEFORM_PRINT_STROKES), with the run's own
+             configuration and with its ablations.
+  simulate   Simulates the strokes of the run's own configuration.
+  table      How well does each configuration rank the same strokes, and how
+             much of the best stroke's gain does its first choice reach?
 
-Usage: oracle_study.py validate --out <dir> <run_dir> ...
+The states are fixed in TIMES, before any result.  Gains are changes of the
+planner's cost J = T^2 + (horizontal centroid offset)^2 [mm^2].
+
+Usage: oracle_study.py validate [--pd] --out <dir> <run_dir> ...
+       oracle_study.py strokes|simulate|table --out <dir> <run_dir> ...
 """
 import argparse
 import glob
+import multiprocessing as mp
 import os
 import os.path as op
 import re
@@ -31,6 +42,10 @@ from dairlib import lcmt_osc_output  # noqa: E402
 
 SIM = op.expanduser("~/mpm_drake/elastoplastic_drake")
 H = 0.25
+TIMES = [1, 3, 6, 10, 15, 22, 30, 45]
+PARAMS = "examples/deform/parameters/{}/deform_controller_params.yaml"
+VARIANTS = ["", "_rigiddent", "_k1000", "_k2", "_k1", "_oldmodel", "_geomonly", "_noflow",
+            "_nocen", "_surfcost", "_nodecost", "_sumcost"]
 
 
 def simulate(jobs, out, name, volume=2.16e-4):
@@ -50,7 +65,7 @@ def simulate(jobs, out, name, volume=2.16e-4):
     with open(op.join(out, name + ".log"), "w") as log:
         subprocess.run(
             ["bash", "-ic", f"conda activate mpm_drake_env && cd {SIM} && exec "
-             f"bazel-bin/examples/multibody/deformable/stroke_oracle --jobs={jf} --out={of}"],
+             f"bazel-bin/examples/multibody/deformable/stroke_oracle --batch=64 --jobs={jf} --out={of}"],
             check=True, stdout=log, stderr=log, start_new_session=True)
     return read(of)
 
@@ -151,15 +166,160 @@ def validate(a):
           f"rank corr {spearmanr(R[:, 9], R[:, 10])[0]:.2f}")
 
 
+def config_of(d):
+    return re.search(r"parameters/([^/]+)/", open(op.join(d, "run_info.txt")).read()
+                     .split("c3_args:")[1]).group(1)
+
+
+def replay(job):
+    """One state in a fresh controller: with the same seed, the first plan draws
+    the same samples in every configuration."""
+    d, config, out, port, t = job
+    name = op.basename(d.rstrip("/"))
+    params = PARAMS.format(config_of(d) + config)
+    if not op.exists(op.join(op.dirname(op.abspath(__file__)), "../../..", params)):
+        return d, config, None, None
+    log = op.join(out, f"{name}{config}_{t}.txt")
+    subprocess.run([sys.executable, op.join(op.dirname(op.abspath(__file__)), "c3_replay.py"), d,
+                    "--c3-params", params, "--port", str(port), "--controller-log", log,
+                    "--seed", str(t), "--times", str(t)], check=True, stdout=subprocess.DEVNULL,
+                   env=dict(os.environ, DEFORM_PRINT_STROKES="1"))
+    text = open(log).read()
+    S = [[float(x) for x in line.split()[1:]] for line in text.splitlines()
+         if line.startswith("STROKE")]
+    c = re.search(r"centroid from ([\d.]+) ([\d.]+)", text)
+    return d, config, [[t] + x for x in S], [float(x) for x in c.groups()] if c else []
+
+
+def strokes(a):
+    os.makedirs(a.out, exist_ok=True)
+    jobs = [(d, v, a.out, 7800 + i % 400, t) for i, (d, v, t) in
+            enumerate((d, v, t) for d in a.runs for v in VARIANTS for t in TIMES)]
+    found = {}
+    with mp.Pool(a.jobs) as pool:
+        for d, v, S, c in pool.imap(replay, jobs):
+            if S is not None:
+                old = found.setdefault((d, v), ([], []))
+                found[d, v] = (old[0] + S, c or old[1])
+    for (d, v), (S, c) in found.items():
+        np.savez(op.join(a.out, op.basename(d.rstrip("/")) + v + ".npz"), S=np.array(S), c=c)
+        print(f"{op.basename(d.rstrip('/'))}{v}: {len(S)} strokes", flush=True)
+
+
+def simulate_all(a):
+    for d in a.runs:
+        name = op.basename(d.rstrip("/"))
+        S = np.load(op.join(a.out, name + ".npz"))["S"]
+        _, times, frames, _, _ = nm.load_run(d)
+        for t in np.unique(S[:, 0]):
+            f = op.join(a.out, f"{name}_sim_{t:06.2f}.npz")
+            if op.exists(f):
+                continue
+            P0, jobs = at(times, frames, t), []
+            up = np.array([[0, *(P0.mean(0) + [0, 0, 0.12]), *np.zeros(6)]])
+            jobs.append((P0, H, 10, 2000, 200, up))  # nothing touches the dough
+            for s in S[S[:, 0] == t]:
+                xv, f_ = s[5:41].reshape(6, 6), np.vstack([s[41:56].reshape(5, 3), np.zeros(3)])
+                rows = np.column_stack([0.05 * np.arange(6), xv, f_])
+                rows[0, 4:7] = s[56:59]
+                jobs.append((P0, H, 10, 2000, 200, rows))
+            res = simulate(jobs, a.out, "sim_" + name)
+            np.savez(f, P0=P0, P=np.array([r[0] for r in res], np.float32),
+                     ee=np.array([r[1] for r in res], np.float32))
+            print(f"{name} t {t}: {len(res)} jobs", flush=True)
+
+
+def gains(a, d):
+    """Per state: true gain (T^2 and J) of every stroke, and S."""
+    name = op.basename(d.rstrip("/"))
+    z = np.load(op.join(a.out, name + ".npz"))
+    target, out = target_of(d), {}
+    for t in np.unique(z["S"][:, 0]):
+        f = op.join(a.out, f"{name}_sim_{t:06.2f}.npz")
+        if not op.exists(f):
+            continue
+        g = f.replace("_sim_", "_gain_")
+        if op.exists(g):
+            out[t] = np.load(g)["g"]
+            continue
+        T2 = [(cost(target, p), 1e6 * np.sum((p[:, :2].mean(0) - z["c"]) ** 2))
+              for p in np.load(f)["P"].astype(float)]
+        T2 = np.array(T2)
+        out[t] = T2[0] - T2[1:]
+        np.savez(g, g=out[t])
+    return z["S"], out
+
+
+def table(a):
+    with mp.Pool(a.jobs) as pool:
+        truth = dict(zip(a.runs, pool.starmap(gains, [(a, d) for d in a.runs])))
+    print("variant: states; rank correlation (median); share of the best gain reached by the"
+          " first choice (median, pooled); how often the choice does harm")
+    res, index = {}, {}
+    for v in VARIANTS:
+        rows, states = [], []
+        for d in a.runs:
+            S, G = truth[d]
+            f = op.join(a.out, op.basename(d.rstrip("/")) + v + ".npz")
+            if not op.exists(f):
+                continue
+            V = np.load(f)["S"]
+            for t, g in G.items():
+                s, w = S[S[:, 0] == t], V[np.abs(V[:, 0] - t) < 1e-3]
+                key = {(int(x[1]), int(x[2]), *np.round(x[5:8], 4)): x for x in w}
+                pick = [key.get((int(x[1]), int(x[2]), *np.round(x[5:8], 4))) for x in s]
+                ok = np.array([p is not None for p in pick])
+                if ok.mean() < 0.9:
+                    print(f"  {d} {v} t {t}: only {ok.mean():.2f} of the strokes match")
+                    continue
+                pred = np.array([p[3] - p[4] for p in pick if p is not None])
+                J = g.sum(1)[ok]
+                i = np.argmax(pred)
+                states.append((op.basename(d.rstrip("/")), t))
+                rows.append((t, spearmanr(pred, J)[0], J[i], J.max(), J.mean(), g[ok][i, 0],
+                             g[ok][:, 0].max(), (J > J[i]).mean()))
+        if not rows:
+            continue
+        R = res[v] = np.array(rows)
+        index[v] = states
+        for name, m in (("all", R[:, 0] > 0), ("t<5", R[:, 0] < 5), ("t>5", R[:, 0] > 5)):
+            q = R[m]
+            if not len(q):
+                continue
+            print(f"{v or 'surf22':12s} {name:4s} n {len(q):3d}  rank {np.nanmedian(q[:, 1]):5.2f}"
+                  f"  share median {np.median(q[:, 2] / q[:, 3]):5.2f} pooled {q[:, 2].sum() / q[:, 3].sum():5.2f}"
+                  f"  mean stroke {q[:, 4].sum() / q[:, 3].sum():5.2f}  harm {np.mean(q[:, 2] < 0):4.2f}"
+                  f"  better strokes {np.median(q[:, 7]):4.2f}")
+    print("paired with the full planner on the same states: difference of the median rank"
+          " correlation and of the pooled share, 95 % intervals over states")
+    rng = np.random.default_rng(0)
+    for v in list(res)[1:]:
+        base = {k: x for k, x in zip(index[""], res[""])}
+        A, B = np.array([base[k] for k in index[v]]), res[v]
+        for name, m in (("all", A[:, 0] > 0), ("t<5", A[:, 0] < 5), ("t>5", A[:, 0] > 5)):
+            p, q = A[m], B[m]
+            if len(p) < 3:
+                continue
+            i = rng.integers(len(p), size=(4000, len(p)))
+            dr = np.median(q[i, 1] - p[i, 1], 1)
+            ds = (q[i, 2].sum(1) - p[i, 2].sum(1)) / p[i, 3].sum(1)
+            print(f"{v:12s} {name:4s} n {len(p):3d}  rank {np.median(q[:, 1] - p[:, 1]):6.2f} "
+                  f"[{np.quantile(dr, .025):5.2f}, {np.quantile(dr, .975):5.2f}]  share "
+                  f"{(q[:, 2] - p[:, 2]).sum() / p[:, 3].sum():6.2f} "
+                  f"[{np.quantile(ds, .025):5.2f}, {np.quantile(ds, .975):5.2f}]")
+    np.savez(op.join(a.out, "table.npz"), **{"v" + k: r for k, r in res.items()})
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("stage", choices=["validate"])
+    p.add_argument("stage", choices=["validate", "strokes", "simulate", "table"])
     p.add_argument("runs", nargs="+")
     p.add_argument("--out", required=True)
+    p.add_argument("--jobs", type=int, default=3)
     p.add_argument("--pd", action="store_true")
     p.add_argument("--max", type=int, default=1000)
     a = p.parse_args()
-    globals()[a.stage](a)
+    dict(validate=validate, strokes=strokes, simulate=simulate_all, table=table)[a.stage](a)
 
 
 if __name__ == "__main__":

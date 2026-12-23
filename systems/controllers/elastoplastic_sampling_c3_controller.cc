@@ -938,7 +938,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
           for (int j = 0; j < N_; j++) line << " " << u_ref[j].transpose();
           line << " " << test_state.segment(n_q_, 3).transpose() << "\n";
 #pragma omp critical
-          std::cout << line.str();
+          std::cout << line.str() << std::flush;
         }
         if (cost_k < best_screen) {
           best_screen = cost_k;

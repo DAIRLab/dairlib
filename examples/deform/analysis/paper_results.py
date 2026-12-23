@@ -64,7 +64,7 @@ ABLATIONS = [
     ("_k2", "Network at $2\\times$ material strength"),
     ("_k1", "Network at $1\\times$ material strength"),
     ("_oldmodel", "Model not calibrated"),
-    ("_geomonly", "Slide rule for node motion"),
+    ("_geomonly", "No node motion"),
     ("_nodecost", "Node cost"),
     ("_surfcost", "9-node surface cost"),
     ("_sumcost", "Cost summed over knots"),

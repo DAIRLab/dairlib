@@ -16,3 +16,13 @@ for t in flat75x3 groove_x3; do
     --model-opt "ninth_vertex_dent_yield: 4.4   # T-080" \
     --model-opt "ninth_vertex_contact_pressure: 3600   # T-080"
 done
+# A slide rule in place of the node motion and the flow field: a push dents the dough by up to
+# $d mm, the rest of its way moves the whole dough.  The rule is only used without the flow
+# field, so these start from _noflow (_geomonly keeps the field: no node motion, no slide rule).
+for t in flat75x3 groove_x3; do
+  b=${t}_surf22_noc3_12
+  for d in 2 4 8 12 16 24 32; do
+    mk ${b}_noflow ${b}_slide$d --opt "full_shape_push_slide: [0.1, $(python3 -c "print($d/1000)")]   # T-080" \
+      --opt "full_shape_node_motion: false   # T-080" --opt "full_shape_push_slide_adds: false   # T-080"
+  done
+done

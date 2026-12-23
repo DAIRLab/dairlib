@@ -46,7 +46,8 @@ H = 0.25
 TIMES = [1, 3, 6, 10, 15, 22, 30, 45]
 PARAMS = "examples/deform/parameters/{}/deform_controller_params.yaml"
 # T-080: other materials; the model's constants scaled with them (the configuration of
-# this name), or not.  The slide rule has no constant that friction or yield would set.
+# this name), or not.  _geomonly: the dough moves only by the imprint and the flow field, not
+# with the nodes (it does not use the slide rule, see make_material_configs.sh).
 MATERIALS = dict(friction05="--friction_scale=0.5", friction2="--friction_scale=2",
                  yield05="--yield_scale=0.5", yield2="--yield_scale=2")
 VARIANTS = ["", "_rigiddent", "_k1000", "_k2", "_k1", "_oldmodel", "_geomonly", "_noflow",
@@ -257,7 +258,7 @@ def gains(a, d):
 
 NAMES = [("", "Full method"), ("_rigiddent", "Rigid ninth node"),
          ("_oldmodel", "Model not calibrated"),
-         ("_geomonly", "Slide rule for node motion"),
+         ("_geomonly", "No node motion"),
          ("_noflow", "No flow field"), ("_nocen", "No centroid term"),
          ("_sumcost", "Cost summed over knots"), ("_surfcost", "9-node surface cost"),
          ("_nodecost", "Node cost")]
@@ -353,7 +354,7 @@ def table(a):
 
 def materials(a):
     """Table over the materials, states after 5 s, from the files that `table` wrote: gain and
-    harm of the first choice with rescaled constants, with the old ones, and by the slide rule."""
+    harm of the first choice with rescaled constants, with the old ones, and without node motion."""
     names = [("", "As fitted"), ("friction05", r"Friction $\times 0.5$"),
              ("friction2", r"Friction $\times 2$"), ("yield05", r"Yield $\times 0.5$"),
              ("yield2", r"Yield $\times 2$")]

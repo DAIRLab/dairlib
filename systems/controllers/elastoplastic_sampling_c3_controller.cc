@@ -589,6 +589,21 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
                 << " ms, " << found.size() << " strokes" << std::endl;
     }
   }
+  // T-083: predictive sampling around each location's nominal stroke.
+  const bool use_ps = elastoplastic_sc3_options_.ps_samples.value_or(0) > 0 &&
+                      !achieved_fixed_goal_;
+  if (use_ps) {
+    for (int i = 0; i < num_total_samples; i++) {
+      Stroke nominal;  // empty: hold still
+      if (i == SampleIndex::kCurrentLocation) {
+        nominal = is_doing_c3_ ? ps_nominal_curr_ : ps_nominal_target_;
+      } else if (!is_doing_c3_ && i == SampleIndex::kCurrentReposTarget) {
+        nominal = ps_nominal_target_;
+      }
+      cem_strokes[i] = PredictiveSamples(candidate_states[i], nominal);
+    }
+  }
+  const bool own_strokes = use_cem || use_ps;  // not the catalogue
   if (use_ninth_vertex_) {
     AttachNinthVertexToSamples(
         particles_curr_, x_lcs_curr,
@@ -631,7 +646,9 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
   vector<double> hold_costs(num_total_samples, 0.0);
   // T-032 commit: the latched press, replanned at the current location.
   const int latch =
-      (press_commit_ && is_doing_c3_ && !print_strokes_) ? press_latch_ : -1;
+      (press_commit_ && is_doing_c3_ && !print_strokes_ && !use_ps)
+          ? press_latch_
+          : -1;
   bool latch_done = false;
 #pragma omp parallel for num_threads(num_threads_to_use_)
   for (int i = 0; i < num_total_samples; i++) {
@@ -915,9 +932,9 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
                 .first;
       }
       const size_t num_candidates =
-          use_cem ? cem_strokes[i].size() : press_candidates_.size();
+          own_strokes ? cem_strokes[i].size() : press_candidates_.size();
       for (size_t k = 0; k < num_candidates; k++) {
-        auto [x_ref, u_ref] = use_cem ? StrokePlan(test_state, cem_strokes[i][k])
+        auto [x_ref, u_ref] = own_strokes ? StrokePlan(test_state, cem_strokes[i][k])
                                       : CandidatePlan(test_state, k);
         if (x_ref.empty()) continue;
         num_scored++;
@@ -1025,10 +1042,13 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
         refine(best_x, best_u, &best_press_cost, &best_XX);
         all_sample_dynamically_feasible_plans_.at(i) = best_XX;
 #pragma omp critical
-        if (i == SampleIndex::kCurrentLocation && use_cem) {
+        if (i == SampleIndex::kCurrentLocation && own_strokes) {
           std::cout << "T-066: stroke "
-                    << 1e3 * cem_strokes[i][best_press].head(3).transpose()
-                    << " mm, " << cem_strokes[i][best_press](3)
+                    << 1e3 * cem_strokes[i][best_press].head(
+                                 cem_strokes[i][best_press].size() - 1)
+                                 .transpose()
+                    << " mm, "
+                    << cem_strokes[i][best_press].tail(1)(0)
                     << " N at the current location: " << best_press_cost
                     << " vs " << c3_cost << std::endl;
         } else if (i == SampleIndex::kCurrentLocation) {
@@ -1152,7 +1172,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
   // mode while it runs; once it is done, reposition at once.
   bool press_latched_now = false;
   bool press_finished_now = false;
-  if (press_commit_ && is_doing_c3_) {
+  if (press_commit_ && is_doing_c3_ && !use_ps) {
     if (latch >= 0 && !latch_done) {
       press_latch_age_++;
       press_latched_now = true;
@@ -1387,6 +1407,21 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
         AddToUnsuccessfulBuffer(candidate_states[0]);
       }
       pursued_target_source_ = PursuedTargetSource::kNoTarget;
+    }
+  }
+
+  if (use_ps) {  // T-083: the next nominals.
+    const auto chosen = [&](int i) {
+      return i < num_total_samples && press_choice[i] >= 0
+                 ? cem_strokes[i].at(press_choice[i])
+                 : Stroke();
+    };
+    if (is_doing_c3_) {
+      ps_nominal_curr_ = ContinueStroke(chosen(SampleIndex::kCurrentLocation));
+      ps_nominal_target_ = Stroke();
+    } else {
+      ps_nominal_target_ = chosen(best_sample_index_);
+      ps_nominal_curr_ = Stroke();
     }
   }
 
@@ -1645,15 +1680,94 @@ ElastoPlasticSC3Controller::DragPlan(const VectorXd& x0, double force,
 std::pair<vector<VectorXd>, vector<VectorXd>>
 ElastoPlasticSC3Controller::StrokePlan(const VectorXd& x0,
                                        const Stroke& stroke) const {
-  const Vector3d d = stroke.head(3);
+  // Displacements at evenly spaced knots (linear in between), then the force.
+  const int n_knots = (stroke.size() - 1) / 3;
+  DRAKE_THROW_UNLESS(n_knots >= 1 && stroke.size() == 3 * n_knots + 1);
+  const auto at = [&](double s) -> Vector3d {  // s: 0 to 1 over the horizon
+    const double k = s * n_knots;
+    const int j = std::min(static_cast<int>(k), n_knots - 1);
+    const Vector3d a =
+        j == 0 ? Vector3d::Zero() : Vector3d(stroke.segment(3 * (j - 1), 3));
+    return a + (k - j) * (Vector3d(stroke.segment(3 * j, 3)) - a);
+  };
   vector<VectorXd> x_ref(N_ + 1, x0);
+  vector<VectorXd> u_ref(N_, VectorXd::Zero(n_u_));
+  Vector3d previous = Vector3d::Zero();
   for (int k = 1; k <= N_; k++) {
-    x_ref[k].head(3) += d * k / N_;
-    x_ref[k].segment(n_q_, 3) = d / (N_ * dt_);
+    const Vector3d d = at(static_cast<double>(k) / N_);
+    const Vector3d step = d - previous;
+    x_ref[k].head(3) += d;
+    x_ref[k].segment(n_q_, 3) = step / dt_;
+    if (step.norm() > 1e-6 / N_) {
+      u_ref[k - 1] = stroke(3 * n_knots) * step.normalized();
+    }
+    previous = d;
   }
-  const Vector3d force =
-      d.norm() > 1e-6 ? Vector3d(stroke(3) * d.normalized()) : Vector3d::Zero();
-  return {x_ref, vector<VectorXd>(N_, force)};
+  return {x_ref, u_ref};
+}
+
+ElastoPlasticSC3Controller::Stroke ElastoPlasticSC3Controller::ContinueStroke(
+    const Stroke& stroke) const {
+  if (stroke.size() == 0) return stroke;
+  const int n_knots = (stroke.size() - 1) / 3;
+  Vector3d last = stroke.segment(3 * (n_knots - 1), 3);
+  if (n_knots > 1) last -= stroke.segment(3 * (n_knots - 2), 3);
+  Stroke next = stroke;
+  for (int k = 0; k < n_knots; k++) next.segment(3 * k, 3) = (k + 1) * last;
+  return next;
+}
+
+vector<ElastoPlasticSC3Controller::Stroke>
+ElastoPlasticSC3Controller::PredictiveSamples(const VectorXd& x0,
+                                              const Stroke& nominal) const {
+  const int n_knots = elastoplastic_sc3_options_.ps_knots.value_or(1);
+  const double noise = elastoplastic_sc3_options_.ps_noise.value_or(0.015);
+  const double force_noise =
+      elastoplastic_sc3_options_.ps_force_noise.value_or(2.0);
+  const double max_stroke =
+      elastoplastic_sc3_options_.cem_max_stroke.value_or(0.03);
+  const double max_force =
+      elastoplastic_sc3_options_.cem_max_force.value_or(3.5);
+  // Lowest allowed displacement: not into the platform.
+  const double dz_min = std::min(
+      particles_curr_.row(2).minCoeff() + kEERadius - x0(2), 0.0);
+  const auto normal = []() {
+    return std::sqrt(-2 * std::log(1 - RandomUniform(0, 1))) *
+           std::cos(2 * M_PI * RandomUniform(0, 1));
+  };
+  const Stroke mean =
+      nominal.size() > 0 ? nominal : Stroke(Stroke::Zero(3 * n_knots + 1));
+  vector<Stroke> out;
+  for (int j = 0; j < *elastoplastic_sc3_options_.ps_samples; j++) {
+    Stroke stroke = mean;
+    if (j > 0) {
+      Vector3d offset = Vector3d::Zero();  // a random walk over the knots
+      for (int k = 0; k < n_knots; k++) {
+        for (int i = 0; i < 3; i++) {
+          offset(i) += noise / std::sqrt(n_knots) * normal();
+        }
+        stroke.segment(3 * k, 3) += offset;
+      }
+      stroke(3 * n_knots) += force_noise * normal();
+    } else if (nominal.size() == 0) {
+      continue;  // holding still is always scored
+    }
+    // Speed limit per segment, platform, and force limits.
+    Vector3d previous = Vector3d::Zero(), previous_raw = Vector3d::Zero();
+    for (int k = 0; k < n_knots; k++) {
+      const Vector3d raw = stroke.segment(3 * k, 3);
+      Vector3d step = raw - previous_raw;
+      const double limit = max_stroke / n_knots;
+      if (step.norm() > limit) step *= limit / step.norm();
+      previous_raw = raw;
+      previous += step;
+      previous(2) = std::max(previous(2), dz_min);
+      stroke.segment(3 * k, 3) = previous;
+    }
+    stroke(3 * n_knots) = std::clamp(stroke(3 * n_knots), 0.0, max_force);
+    out.push_back(stroke);
+  }
+  return out;
 }
 
 vector<std::pair<VectorXd, ElastoPlasticSC3Controller::Stroke>>
@@ -1705,7 +1819,7 @@ ElastoPlasticSC3Controller::CemSearch(const VectorXd& x0, bool fixed_location,
   };
   // The state and stroke of a draw; an empty state if it is not allowed.
   const auto decode = [&](const Draw& q) {
-    Stroke stroke;
+    Stroke stroke(4);
     stroke << q.segment(5, 3), q(8);
     VectorXd state = x0;
     if (!fixed_location) {

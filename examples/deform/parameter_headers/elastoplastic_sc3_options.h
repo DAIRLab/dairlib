@@ -112,6 +112,19 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   std::optional<double> cem_max_stroke;
   std::optional<double> cem_max_force;
 
+  // T-083: predictive sampling (Howell et al. 2022) at every sampled location,
+  // in place of the catalogue of candidate presses and pushes.  A plan is a
+  // piecewise linear EE reference with ps_knots knots over the horizon and a
+  // feedforward force along it.  Each location rolls out its nominal plan and
+  // ps_samples - 1 copies with Gaussian noise (ps_noise [m] on the end of the
+  // reference, ps_force_noise [N]) and keeps the best, which is the next
+  // nominal, continued with its last velocity.  New locations start from
+  // holding still.  Plans are not committed.
+  std::optional<int> ps_samples;
+  std::optional<int> ps_knots;
+  std::optional<double> ps_noise;
+  std::optional<double> ps_force_noise;
+
   // T-060: if true, the dough rests where it is observed: in the LCS, the
   // ground contacts of the 4 lowest support nodes start closed, and those of p
   // and the other nodes start at the gap of the lowest particle.  The MPM dough
@@ -323,6 +336,10 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(cem_around_elites));
     a->Visit(DRAKE_NVP(cem_max_stroke));
     a->Visit(DRAKE_NVP(cem_max_force));
+    a->Visit(DRAKE_NVP(ps_samples));
+    a->Visit(DRAKE_NVP(ps_knots));
+    a->Visit(DRAKE_NVP(ps_noise));
+    a->Visit(DRAKE_NVP(ps_force_noise));
     a->Visit(DRAKE_NVP(target_mesh_file));
     a->Visit(DRAKE_NVP(plastic_flow_damping));
     a->Visit(DRAKE_NVP(plastic_creep_compliance));

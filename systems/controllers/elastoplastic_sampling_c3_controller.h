@@ -116,7 +116,7 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   DragPlan(const Eigen::VectorXd& x0, double force, double angle) const;
   // T-066: a stroke of the EE, (displacement over the horizon [m],
   // feedforward force along it [N]).
-  using Stroke = Eigen::Vector4d;
+  using Stroke = Eigen::VectorXd;
   std::pair<std::vector<Eigen::VectorXd>, std::vector<Eigen::VectorXd>>
   StrokePlan(const Eigen::VectorXd& x0, const Stroke& stroke) const;
   // Change of cost over holding still for each (state, stroke); infinite
@@ -130,6 +130,15 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
       const Eigen::VectorXd& x0, bool fixed_location, int n,
       const StrokeScorer& score) const;
   mutable std::optional<Stroke> cem_latch_;  // the committed stroke
+  // T-083, predictive sampling (see ps_samples): the nominal strokes at the
+  // current location and at the repositioning target, empty for holding still.
+  mutable Stroke ps_nominal_curr_;
+  mutable Stroke ps_nominal_target_;
+  // The nominal and ps_samples - 1 noisy copies of it, starting from x0.
+  std::vector<Stroke> PredictiveSamples(const Eigen::VectorXd& x0,
+                                        const Stroke& nominal) const;
+  // The part of a stroke after the next plan's time is its last velocity, held.
+  Stroke ContinueStroke(const Stroke& stroke) const;
   // Candidate k (press or push) at a sample state.
   std::pair<std::vector<Eigen::VectorXd>, std::vector<Eigen::VectorXd>>
   CandidatePlan(const Eigen::VectorXd& x0, int k) const;

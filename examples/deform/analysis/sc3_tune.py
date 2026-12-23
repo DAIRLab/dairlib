@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""T-082: tune C3 (one parameter set for all targets) on logged states.
+
+Optuna (TPE) over C3's weights and ADMM settings.  Objective: mean over logged
+states of (best C3 gain) / (best stroke gain + 2), both predicted by the
+reduced model, in percent of the cost of holding still (sc3_offline.py); 1 is
+about as good as the stroke catalogue.  The stroke gains are the
+baseline config's, so they do not move with the parameters.
+Run with an Optuna python, e.g. /home/bibit/logs/sc3_tune/venv/bin/python.
+
+Usage: sc3_tune.py --study <name> --trials 100 [--port 7900]
+       sc3_tune.py --study <name> --best 5 [--runs <dirs>]   # score on other runs
+"""
+import argparse
+import os.path as op
+import re
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
+import optuna
+
+import sc3_offline as so
+
+LOG = "/home/bibit/logs/2026/12_23_26"
+# C3-only runs of seed 20 and C3-beside-strokes runs of seed 21, all targets.
+TUNE = [f"{LOG}/{d:06d}" for d in (19, 13, 14, 12, 32, 30, 31, 29)]
+HELD_OUT = [f"{LOG}/{d:06d}" for d in (38, 36, 37, 33, 42, 40, 41, 39)]
+TIMES = [1, 2, 3, 5, 8, 12, 18, 25]
+OPTIONS = op.join(so.ROOT, "examples/deform/parameters/groove_x3_surf22_noc3_12_c3and3c/elastoplastic_sc3_options.yaml")
+BASE = dict(admm_iter=3, rho_scale=3.0, w_Q=45.0, w_G=0.03, w_U=0.26, p_scale=5.0, ee_xy=10.0, ee_vel=5.0,
+            g_ee=100.0, g_int=1.0, ratio_ee=400.0, ratio_ground=4.0, ratio_int=1.0, end_on_qp=False)
+
+
+def suggest(t):
+    f = lambda n, lo, hi: t.suggest_float(n, lo, hi, log=True)
+    return dict(admm_iter=t.suggest_int("admm_iter", 2, 15), rho_scale=f("rho_scale", 1.02, 6), w_Q=f("w_Q", 2, 2000),
+                w_G=f("w_G", 1e-3, 3), w_U=f("w_U", 1e-2, 10), p_scale=f("p_scale", 0.5, 200), ee_xy=f("ee_xy", 0.01, 100),
+                ee_vel=f("ee_vel", 0.01, 50), g_ee=f("g_ee", 1, 3000), g_int=f("g_int", 0.01, 100),
+                ratio_ee=f("ratio_ee", 0.1, 1e5), ratio_ground=f("ratio_ground", 0.01, 1e3),
+                ratio_int=f("ratio_int", 1e-3, 1e3), end_on_qp=t.suggest_categorical("end_on_qp", [False, True]))
+
+
+def rows(key):
+    """Lengths of the rows of a list-of-lists option."""
+    text = re.search(rf"^{key}: \[(.*?)\]\]", open(OPTIONS).read(), re.S | re.M).group(1)
+    text = re.sub(r"#.*", "", text)
+    return [len(re.findall(r"\d+", r)) for r in re.findall(r"\[([^\]]*)", text + "]")]
+
+
+def options(p):
+    """yaml lines for a parameter dictionary."""
+    # The first four entries of each contact list are the EE-dough contact.
+    n = lambda k, ee, rest: f"{k}: " + str([[ee] * 4 + [rest] * (m - 4) for m in rows(k)])
+    slack = int(re.search(r"^g_internal_slack: \[(.*?)\]", open(OPTIONS).read(), re.S | re.M).group(1).count("1"))
+    lines = [f"admm_iter: {p['admm_iter']}", f"rho_scale: {p['rho_scale']}", f"w_Q: {p['w_Q']}", f"w_G: {p['w_G']}",
+             f"w_U: {p['w_U']}", f"ninth_vertex_cost_scale: {p['p_scale']}",
+             f"end_on_qp_step: {str(p['end_on_qp']).lower()}",
+             "q_vector: " + str([p["ee_xy"]] * 2 + [0.01] + [200] * 27 + [p["ee_vel"]] * 3 + [0.05] * 27),
+             n("g_eta_list", p["g_ee"], 1), n("u_lambda_list", p["ratio_ee"], p["ratio_ground"])]
+    for part, m in (("slack", slack), ("sigma", 2 * slack)):
+        lines += [f"g_internal_{part}: {[p['g_int']] * m}", f"g_eta_internal_{part}: {[p['g_int']] * m}",
+                  f"u_internal_{part}: {[p['ratio_int']] * m}"]
+    return lines
+
+
+def evaluate(p, runs, port, jobs=8):
+    with ThreadPoolExecutor(jobs) as pool:
+        out = pool.map(lambda j: so.replay(j[1], "_c3and3c", options(p), TIMES, port + 2 * j[0], threads=3), enumerate(runs))
+        return {(run, round(r[0], 1)): r for run, (_, rs) in zip(runs, out) for r in rs}
+
+
+def score(res, ref):
+    keys = [k for k in ref if k in res]
+    if len(keys) < 0.8 * len(ref):
+        return 0.0
+    return float(np.mean([res[k][2] / (ref[k][3] + 2) for k in keys]))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--study", required=True)
+    ap.add_argument("--trials", type=int, default=0)
+    ap.add_argument("--port", type=int, default=7900)
+    ap.add_argument("--best", type=int, default=0)
+    ap.add_argument("--runs", nargs="+", default=HELD_OUT)
+    a = ap.parse_args()
+    study = optuna.create_study(study_name=a.study, direction="maximize", load_if_exists=True,
+                                storage="sqlite:////home/bibit/logs/sc3_tune/optuna.db",
+                                sampler=optuna.samplers.TPESampler(multivariate=True, group=True, constant_liar=True, n_startup_trials=30))
+    if a.trials:
+        ref = evaluate(BASE, TUNE, a.port)
+        print("baseline", len(ref), "states", round(score(ref, ref), 3), flush=True)
+        if not study.trials:
+            study.enqueue_trial(BASE)
+
+        def objective(t):
+            res = evaluate(suggest(t), TUNE, a.port)
+            t.set_user_attr("gain", float(np.mean([r[2] for r in res.values()])) if res else 0.0)
+            return score(res, ref)
+        study.optimize(objective, n_trials=a.trials, catch=(Exception,))
+    if a.best:
+        ref = evaluate(BASE, a.runs, a.port)
+        print(f"baseline on these runs: {score(ref, ref):.3f}; C3 {np.mean([r[2] for r in ref.values()]):.2f} % and "
+              f"strokes {np.mean([r[3] for r in ref.values()]):.2f} % of the hold cost, {len(ref)} states")
+        done = sorted((t for t in study.trials if t.value is not None), key=lambda t: -t.value)[:a.best]
+        for t in done:
+            res = evaluate({**BASE, **t.params}, a.runs, a.port)
+            print(f"trial {t.number}: tuned on {t.value:.3f}, here {score(res, ref):.3f}, "
+                  f"C3 {np.mean([r[2] for r in res.values()]):.2f} %  "
+                  + " ".join(f"{k}={v:.3g}" for k, v in t.params.items()), flush=True)
+
+
+if __name__ == "__main__":
+    main()

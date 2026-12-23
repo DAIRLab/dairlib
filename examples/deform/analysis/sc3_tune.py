@@ -10,10 +10,12 @@ Run with an Optuna python, e.g. /home/bibit/logs/sc3_tune/venv/bin/python.
 
 Usage: sc3_tune.py --study <name> --trials 100 [--port 7900]
        sc3_tune.py --study <name> --best 5 [--runs <dirs>]   # score on other runs
+       sc3_tune.py --study <name> --export <trial> --suffix _t6   # closed-loop configs, C3 only
 """
 import argparse
 import os.path as op
 import re
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -67,8 +69,22 @@ def options(p):
 def evaluate(p, runs, port, jobs=8):
     with ThreadPoolExecutor(jobs) as pool:
         out = pool.map(lambda j: so.replay(j[1], "_c3and3c", options(p), TIMES, port + 2 * j[0], threads=3,
-                                             model_opts=[f"sim_to_control_stiffness_multiplier: {float(p['stiffness'])}"]), enumerate(runs))
+                                             model_opts=model_options(p)), enumerate(runs))
         return {(run, round(r[0], 1)): r for run, (_, rs) in zip(runs, out) for r in rs}
+
+
+def model_options(p):
+    return [f"sim_to_control_stiffness_multiplier: {float(p['stiffness'])}"]
+
+
+def export(p, suffix):
+    """parameters/<target>_surf22_noc3_12_c3only3c<suffix> for the four moved targets."""
+    for t in ("flat75x3", "groove_x3", "cross_y3", "bowl_xy25"):
+        src = f"{t}_surf22_noc3_12_c3only3c"
+        cmd = ["python3", op.join(so.HERE, "make_config.py"), src, src + suffix]
+        cmd += [x for o in options(p) for x in ("--opt", o)] + [x for o in model_options(p) for x in ("--model-opt", o)]
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
+        print(src + suffix)
 
 
 def score(res, ref):
@@ -84,12 +100,17 @@ def main():
     ap.add_argument("--trials", type=int, default=0)
     ap.add_argument("--port", type=int, default=7900)
     ap.add_argument("--best", type=int, default=0)
+    ap.add_argument("--export", type=int)
+    ap.add_argument("--suffix", default="_tuned")
     ap.add_argument("--jobs", type=int, default=8, help="runs replayed at once, about 1.7 cores each")
     ap.add_argument("--runs", nargs="+", default=HELD_OUT)
     a = ap.parse_args()
     study = optuna.create_study(study_name=a.study, direction="maximize", load_if_exists=True,
                                 storage="sqlite:////home/bibit/logs/sc3_tune/optuna.db",
                                 sampler=optuna.samplers.TPESampler(multivariate=True, group=True, constant_liar=True, n_startup_trials=30))
+    if a.export is not None:
+        export({**BASE, **study.trials[a.export].params}, a.suffix)
+        return
     if a.trials:
         for t in study.get_trials(states=[optuna.trial.TrialState.RUNNING]):  # of a stopped run
             study.tell(t.number, state=optuna.trial.TrialState.FAIL)
@@ -111,7 +132,8 @@ def main():
         for t in done:
             res = evaluate({**BASE, **t.params}, a.runs, a.port, a.jobs)
             print(f"trial {t.number}: tuned on {t.value:.3f}, here {score(res, ref):.3f}, "
-                  f"C3 {np.mean([r[2] for r in res.values()]):.2f} %  "
+                  f"C3 {np.mean([r[2] for r in res.values()]):.2f} %, "
+                  f"strokes (must not move) {np.mean([r[3] for r in res.values()]):.2f} %  "
                   + " ".join(f"{k}={v:.3g}" for k, v in t.params.items()), flush=True)
 
 

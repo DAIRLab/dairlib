@@ -900,12 +900,14 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
       double best_screen = std::numeric_limits<double>::infinity();
       int best_press = -1;
       vector<VectorXd> best_x, best_u;
+      int num_scored = 0;
       const size_t num_candidates =
           use_cem ? cem_strokes[i].size() : press_candidates_.size();
       for (size_t k = 0; k < num_candidates; k++) {
         auto [x_ref, u_ref] = use_cem ? StrokePlan(test_state, cem_strokes[i][k])
                                       : CandidatePlan(test_state, k);
         if (x_ref.empty()) continue;
+        num_scored++;
         const double cost_k =
             CalcCostFromPlan(cost_type, test_system, test_system, c3_costmat,
                              x_desired, x_ref, u_ref, force_tracking_disabled,
@@ -925,6 +927,16 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
             cost_type, test_system, lcs_candidates_for_cost.at(i), c3_costmat,
             x_desired, best_x, best_u, force_tracking_disabled, false,
             cost_guesses);
+      }
+      if (t039_diag_) {
+        // Size of the planning problem: every applicable stroke is screened on
+        // the planning LCS, the best one is simulated on the finer cost LCS.
+#pragma omp critical
+        std::cout << "T-070 size: sample " << i << " strokes " << num_scored
+                  << " screening " << test_system.N() << " steps of "
+                  << test_system.num_lambdas() << " variables, final "
+                  << lcs_candidates_for_cost.at(i).N() << " steps of "
+                  << lcs_candidates_for_cost.at(i).num_lambdas() << std::endl;
       }
       if (t039_diag_ && i == SampleIndex::kCurrentLocation) {
         // T-039 diagnostic: why a press wins or not at the current location.

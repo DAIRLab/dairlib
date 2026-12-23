@@ -233,10 +233,17 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   std::optional<Eigen::Vector2d> push_slide_;  // T-057
   // The push_slide_ to use for a stroke that starts at ee (T-074).
   std::optional<Eigen::Vector2d> PushSlide(const Eigen::Vector3d& ee) const;
+  // T^2 [m^2] of the particles after a rollout, and their horizontal centroid.
+  double PredictedShapeError(const Eigen::Matrix3Xd& nodes_start,
+                             const Eigen::Matrix3Xd& nodes_end,
+                             const Eigen::Matrix3Xd& ee_path,
+                             Eigen::Vector2d* centroid = nullptr) const;
   bool full_shape_node_motion_{true};          // T-057
   bool push_slide_adds_{false};                // T-060
   bool full_shape_terminal_cost_{false};       // T-061
   double full_shape_centroid_weight_{0};       // T-075
+  std::optional<FlowField> flow_field_;        // T-076
+  double flow_field_bias_{0};                  // T-076
   Eigen::Vector2d target_centroid_{0, 0};
   std::optional<ShapeTarget> shape_target_;
   // Sum over plan steps of scale * n_hex * Q_node(t) * E(S(x_t), target).

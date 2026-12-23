@@ -336,13 +336,59 @@ double ShapeTarget::ParticleDistance(const Matrix3Xd& particles) const {
   return target_term + depth_term / particles.cols();
 }
 
+namespace {
+
+/// Moves the particles by the affine map that best fits the nodes' motion.
+void ApplyNodeMotion(const Matrix3Xd& nodes_start, const Matrix3Xd& nodes_end,
+                     double table_z, Matrix3Xd* out) {
+  constexpr double kRidge = 1e-5;  // [m^2], 8 nodes ~3 cm from the center
+  const Matrix3Xd motion = nodes_end - nodes_start;
+  if (motion.cwiseAbs().maxCoeff() <= 1e-6) return;
+  const Vector3d center = nodes_start.rowwise().mean();
+  const Matrix3Xd arm = nodes_start.colwise() - center;
+  const Vector3d shift = motion.rowwise().mean();
+  const Matrix3d gram = arm * arm.transpose() + kRidge * Matrix3d::Identity();
+  const Matrix3d linear =
+      gram.ldlt().solve(arm * motion.transpose()).transpose();
+  *out += (linear * (out->colwise() - center)).eval();
+  out->colwise() += shift;
+  out->row(2) = out->row(2).cwiseMax(table_z);
+}
+
+/// Particles that the sphere sweeps over end up on its front.  Returns if any.
+bool Imprint(const Matrix3Xd& ee_path, double ee_radius, double table_z,
+             Matrix3Xd* out) {
+  const double r2 = ee_radius * ee_radius;
+  bool touched = false;
+  for (int i = 1; i < ee_path.cols(); i++) {
+    const Vector3d step = ee_path.col(i) - ee_path.col(i - 1);
+    const double length = step.norm();
+    if (length < 1e-6) continue;
+    const Vector3d d = step / length;
+    for (int j = 0; j < out->cols(); j++) {
+      const Vector3d q = out->col(j) - ee_path.col(i);
+      const double s = q.dot(d);
+      const double front2 = r2 - (q.squaredNorm() - s * s);
+      if (front2 <= 0) continue;
+      const double front = std::sqrt(front2);
+      // Only what was ahead of the sphere's center when the step began.
+      if (s >= front || s + length <= 0) continue;
+      out->col(j) += (front - s) * d;
+      (*out)(2, j) = std::max((*out)(2, j), table_z);
+      touched = true;
+    }
+  }
+  return touched;
+}
+
+}  // namespace
+
 Matrix3Xd PredictParticles(const Matrix3Xd& particles,
                            const Matrix3Xd& nodes_start,
                            const Matrix3Xd& nodes_end, const Matrix3Xd& ee_path,
                            double ee_radius, double table_z,
                            const std::optional<Eigen::Vector2d>& push_slide,
                            bool slide_adds) {
-  constexpr double kRidge = 1e-5;       // [m^2], 8 nodes ~3 cm from the center
   constexpr double kMinLayer = 0.01;    // [m]
   constexpr double kCell = 0.004;       // [m]
   constexpr double kColumn = 0.006;     // [m]
@@ -356,18 +402,8 @@ Matrix3Xd PredictParticles(const Matrix3Xd& particles,
                      total_travel.head(2).norm() > kMinStep;
 
   // 1. Skin and, for pushes, the slide rule (instead or on top).
-  const Matrix3Xd motion = nodes_end - nodes_start;
-  if ((!slide || slide_adds) && motion.cwiseAbs().maxCoeff() > kMinStep) {
-    const Vector3d center = nodes_start.rowwise().mean();
-    const Matrix3Xd arm = nodes_start.colwise() - center;
-    const Vector3d shift = motion.rowwise().mean();
-    const Matrix3d gram =
-        arm * arm.transpose() + kRidge * Matrix3d::Identity();
-    const Matrix3d linear =
-        gram.ldlt().solve(arm * motion.transpose()).transpose();
-    out += linear * (particles.colwise() - center);
-    out.colwise() += shift;
-    out.row(2) = out.row(2).cwiseMax(table_z);
+  if (!slide || slide_adds) {
+    ApplyNodeMotion(nodes_start, nodes_end, table_z, &out);
   }
   if (slide) {
     Vector3d dir(total_travel(0), total_travel(1), 0);
@@ -390,25 +426,7 @@ Matrix3Xd PredictParticles(const Matrix3Xd& particles,
   // 2. Imprint.
   const double r2 = ee_radius * ee_radius;
   const Matrix3Xd skinned = out;
-  bool touched = false;
-  for (int i = 1; i < ee_path.cols(); i++) {
-    const Vector3d step = ee_path.col(i) - ee_path.col(i - 1);
-    const double length = step.norm();
-    if (length < kMinStep) continue;
-    const Vector3d d = step / length;
-    for (int j = 0; j < out.cols(); j++) {
-      const Vector3d q = out.col(j) - ee_path.col(i);
-      const double s = q.dot(d);
-      const double front2 = r2 - (q.squaredNorm() - s * s);
-      if (front2 <= 0) continue;
-      const double front = std::sqrt(front2);
-      // Only what was ahead of the sphere's center when the step began.
-      if (s >= front || s + length <= 0) continue;
-      out.col(j) += (front - s) * d;
-      out(2, j) = std::max(out(2, j), table_z);
-      touched = true;
-    }
-  }
+  const bool touched = Imprint(ee_path, ee_radius, table_z, &out);
 
   // 3. Flow, for (mostly) downward motion.
   const int last = ee_path.cols() - 1;
@@ -438,6 +456,39 @@ Matrix3Xd PredictParticles(const Matrix3Xd& particles,
     const Eigen::Vector2d r = out.col(j).head(2) - ee.head(2);
     out.col(j).head(2) += rate / std::max(r.squaredNorm(), r2) * r;
   }
+  return out;
+}
+
+Matrix3Xd PredictParticles(const Matrix3Xd& particles,
+                           const Matrix3Xd& nodes_start,
+                           const Matrix3Xd& nodes_end, const Matrix3Xd& ee_path,
+                           double ee_radius, double table_z,
+                           const FlowField& field, double* depth) {
+  Matrix3Xd out = particles;
+  ApplyNodeMotion(nodes_start, nodes_end, table_z, &out);
+  *depth = 0;
+  const Vector3d end = ee_path.col(ee_path.cols() - 1);
+  const Vector3d travel = end - ee_path.col(0);
+  if (travel.norm() < 1e-6) return out;
+  const Vector3d e = travel.normalized();
+  Matrix3Xd dented = out;
+  if (!Imprint(ee_path, ee_radius, table_z, &dented)) return out;
+  *depth = std::max(0.0, (e.transpose() * (dented - out)).maxCoeff());
+
+  const double soft2 = std::pow(field.softening * ee_radius, 2);
+  for (int j = 0; j < out.cols(); j++) {
+    const Vector3d q = out.col(j) - end;
+    const double rho2 = q.squaredNorm() + soft2;
+    const double decay =
+        std::pow(ee_radius * ee_radius / rho2, 0.5 * field.power);
+    Vector3d u = *depth * decay *
+                 (field.along * e + field.radial * q.dot(e) / rho2 * q);
+    const double z = std::max(out(2, j) - table_z, 0.0);
+    u.head(2) *= z / (z + field.table_slip * ee_radius + 1e-9);
+    u(2) *= z / (z + field.table_normal * ee_radius + 1e-9);
+    out.col(j) += u;
+  }
+  Imprint(ee_path, ee_radius, table_z, &out);
   return out;
 }
 

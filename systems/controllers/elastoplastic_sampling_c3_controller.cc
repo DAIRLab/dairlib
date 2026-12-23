@@ -144,6 +144,15 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
         std::cout << "T-057: pushes slide the dough by max(" << slide->at(0)
                   << " D, D - " << slide->at(1) << " m)" << std::endl;
       }
+      const auto& field = elastoplastic_sc3_options_.full_shape_flow_field;
+      if (field.has_value()) {
+        DRAKE_THROW_UNLESS(field->size() == 7);
+        const auto& f = *field;
+        flow_field_ = FlowField{f[0], f[1], f[2], f[3], f[4], f[5]};
+        flow_field_bias_ = f[6];
+        std::cout << "T-076: the dough around a dent moves by the flow field"
+                  << std::endl;
+      }
       std::cout << "T-056: ranking by the predicted full particle shape"
                 << std::endl;
     }
@@ -943,12 +952,8 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
                 for (int skin = 0; skin < 2; skin++) {
                   (skin ? with : without)
                       << " "
-                      << 1e6 * shape_target_->ParticleDistance(PredictParticles(
-                                   particles_curr_, n0, skin ? nt : n0,
-                                   path.leftCols(t + 1), kEERadius,
-                                   shape_target_->lo()(2),
-                                   PushSlide(path.col(0)),
-                                   push_slide_adds_));
+                      << 1e6 * PredictedShapeError(n0, skin ? nt : n0,
+                                                   path.leftCols(t + 1));
                 }
               }
               std::cout << " | T2 with nodes" << with.str() << " | without"
@@ -1799,6 +1804,22 @@ std::optional<double> ElastoPlasticSC3Controller::PressFloorZ(double x,
     }
   }
   return z - (kEERadius - press_floor_offset_);
+}
+
+double ElastoPlasticSC3Controller::PredictedShapeError(
+    const Eigen::Matrix3Xd& nodes_start, const Eigen::Matrix3Xd& nodes_end,
+    const Eigen::Matrix3Xd& ee_path, Vector2d* centroid) const {
+  const double table_z = shape_target_->lo()(2);
+  double depth = 0;
+  const Eigen::Matrix3Xd predicted =
+      flow_field_.has_value()
+          ? PredictParticles(particles_curr_, nodes_start, nodes_end, ee_path,
+                             kEERadius, table_z, *flow_field_, &depth)
+          : PredictParticles(particles_curr_, nodes_start, nodes_end, ee_path,
+                             kEERadius, table_z, PushSlide(ee_path.col(0)),
+                             push_slide_adds_);
+  if (centroid != nullptr) *centroid = predicted.topRows(2).rowwise().mean();
+  return shape_target_->ParticleDistance(predicted) - flow_field_bias_ * depth;
 }
 
 std::optional<Vector2d> ElastoPlasticSC3Controller::PushSlide(
@@ -2743,16 +2764,14 @@ double ElastoPlasticSC3Controller::ShapeRankingCost(
         if (t + 1 < XX.size()) continue;
         weight = XX.size();
       }
-      const Eigen::Matrix3Xd predicted = PredictParticles(
-          particles_curr_, hex_nodes_start,
+      Vector2d centroid;
+      double error = PredictedShapeError(
+          hex_nodes_start,
           full_shape_node_motion_ ? hex_nodes : hex_nodes_start,
-          ee_path.leftCols(t + 1), kEERadius, shape_target_->lo()(2),
-          PushSlide(ee_path.col(0)), push_slide_adds_);
-      double error = shape_target_->ParticleDistance(predicted);
+          ee_path.leftCols(t + 1), &centroid);
       if (full_shape_centroid_weight_ > 0) {
         error += full_shape_centroid_weight_ *
-                 (predicted.topRows(2).rowwise().mean() - target_centroid_)
-                     .squaredNorm();
+                 (centroid - target_centroid_).squaredNorm();
       }
       cost += weight * shape_ranking_cost_scale_ * n_hex_nodes_ *
               Q_cost[t](3, 3) * error;

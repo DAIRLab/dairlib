@@ -85,6 +85,13 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // (E-221, E-222).  Unset or 0: T^2 only.
   std::optional<double> full_shape_centroid_weight;
 
+  // T-076: how the dough around the sphere moves in the predicted full shape,
+  // instead of full_shape_push_slide and the radial flow under a press:
+  // [along, radial, power, softening, table_slip, table_normal, bias].  The
+  // first six are FlowField in shape_distance.h; bias [m] times the depth D of
+  // the dent is subtracted from T^2, which the smooth field overestimates.
+  std::optional<std::vector<double>> full_shape_flow_field;
+
   // T-061: if true, the EE starts at rest in every sample but the current
   // location.  Otherwise samples inherit the current EE velocity (up to 0.2 m/s
   // while repositioning), and an EE that "holds" there may run into the dough.
@@ -300,6 +307,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(rest_ground_contacts));
     a->Visit(DRAKE_NVP(full_shape_terminal_cost));
     a->Visit(DRAKE_NVP(full_shape_centroid_weight));
+    a->Visit(DRAKE_NVP(full_shape_flow_field));
     a->Visit(DRAKE_NVP(c3_refines_primitive));
     a->Visit(DRAKE_NVP(samples_start_at_rest));
     a->Visit(DRAKE_NVP(cem_rounds));

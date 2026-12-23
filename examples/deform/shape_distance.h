@@ -120,6 +120,27 @@ Eigen::Matrix3Xd PredictParticles(const Eigen::Matrix3Xd& particles,
                                       push_slide = std::nullopt,
                                   bool slide_adds = false);
 
+/// T-076: how the dough around a dent moves, for any stroke direction e:
+///   u(q) = D (R/rho)^power [ along e + radial (q.e) q / rho^2 ],
+/// q from the sphere's last center, rho^2 = |q|^2 + (softening R)^2, D the
+/// largest distance the sphere pushes a particle ahead of it (the form of a
+/// regularized point force in an incompressible medium).  Close to the table
+/// the horizontal part fades over table_slip R and the vertical one over
+/// table_normal R.  Fitted by analysis/flow_field_study.py.
+struct FlowField {
+  double along, radial, power, softening, table_slip, table_normal;
+};
+
+/// As above, with one flow field for presses and pushes instead of the radial
+/// flow and the slide rule: node motion, then the field, then the imprint.
+/// `depth` returns D [m].
+Eigen::Matrix3Xd PredictParticles(const Eigen::Matrix3Xd& particles,
+                                  const Eigen::Matrix3Xd& nodes_start,
+                                  const Eigen::Matrix3Xd& nodes_end,
+                                  const Eigen::Matrix3Xd& ee_path,
+                                  double ee_radius, double table_z,
+                                  const FlowField& field, double* depth);
+
 /// The name used before mesh targets existed.
 using BoxShapeTarget = ShapeTarget;
 

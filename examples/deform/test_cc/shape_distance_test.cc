@@ -299,6 +299,41 @@ TEST_F(PredictParticlesTest, PushSlideMatchesPython) {
             PredictParticles(particles_, start_, end, path_, 0.0195, 0.1));
 }
 
+// T-076.  Reference values from field_predict (flow_field_study.py).
+TEST_F(PredictParticlesTest, FlowFieldMatchesPython) {
+  const FlowField field{2.28, 3.53, 2.97, 1.01, 1.54, 3.18};
+  Matrix3Xd end = start_.colwise() + Vector3d(0.003, 0.001, 0);
+  end += Vector3d(0.02, -0.01, 0).asDiagonal() * (start_.colwise() - center_);
+  double depth = -1;
+  Matrix3Xd out = PredictParticles(particles_, start_, end, path_, 0.0195, 0.1,
+                                   field, &depth);
+  EXPECT_LT((out.rowwise().sum() - Vector3d(185.4161305375828,
+                                            112.55625915024198,
+                                            54.629680667022875))
+                .norm(), 1e-8);
+  EXPECT_NEAR(depth, 0.023091261426819148, 1e-11);
+  EXPECT_LT((out.col(227) - Vector3d(0.41747443480554969, 0.22335609264257938,
+                                     0.12324945249506467)).norm(), 1e-10);
+  Matrix3Xd path(3, 4);
+  for (int i = 0; i < 4; i++) {
+    path.col(i) = Vector3d(0.352 + 0.006 * i, 0.25 + 0.002 * i / 3, 0.125);
+  }
+  out = PredictParticles(particles_, start_, end, path, 0.0195, 0.1, field,
+                         &depth);
+  EXPECT_LT((out.rowwise().sum() - Vector3d(185.20912503464984,
+                                            112.46107272745492,
+                                            56.570086570637073))
+                .norm(), 1e-8);
+  EXPECT_NEAR(depth, 0.0030128413002446859, 1e-11);
+  EXPECT_LT((out.col(227) - Vector3d(0.41707586283083409, 0.22495552541110267,
+                                     0.12625209221059633)).norm(), 1e-10);
+  // No contact, no field.
+  const Matrix3Xd still = path_.col(0).replicate(1, 3);
+  EXPECT_EQ(PredictParticles(particles_, start_, start_, still, 0.0195, 0.1,
+                             field, &depth), particles_);
+  EXPECT_EQ(depth, 0);
+}
+
 TEST(PointTriangleDistanceTest, RegionsAndBox) {
   Eigen::Matrix3d t;
   t << 0, 1, 0,  //

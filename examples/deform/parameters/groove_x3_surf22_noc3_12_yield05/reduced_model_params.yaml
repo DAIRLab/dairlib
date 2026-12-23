@@ -1,0 +1,71 @@
+# Reduction type options (defined as ReducedModelTypes enum in
+# reduced_model_params.h):
+#   0. kSupportDirections:  grabs support points along specified directions.
+reduction_type: 0
+
+## Parameters for support_directions type reduction.
+support_directions_vec: [[1, 1,  1], [-1, 1,  1], [-1, -1,  1], [1, -1,  1],
+                         [1, 1, -1], [-1, 1, -1], [-1, -1, -1], [1, -1, -1]]
+# Each tetrahedron [a, b, c, d] is ordered so its signed volume
+# (b-a).((c-a)x(d-a))/6 is positive for the undeformed box; a negative signed
+# volume at run time means the tetrahedron inverted (see mpm_model_reducer.cc).
+tetrahedra_vec: [[2, 5, 7, 6],
+                 [0, 2, 7, 3],
+                 [0, 2, 5, 7],
+                 [0, 1, 5, 2],
+                 [0, 4, 7, 5]] # results in 18 unique connections:
+                                # 12 for the wireframe of a cube,
+                                # +6 for a diagonal on each cube face.
+
+## Parameters for all reduction types.
+
+# Which spring constant computation method to use (defined as
+# SpringConstantMethods enum in reduced_model_params.h):
+#   0. kVanGelder:  "Approximate simulation of elastic membranes by triangulated
+#      spring meshes" 1998
+#   1. kLloydEtAl:  "Identification of spring parameters for deformable object
+#      simulation" 2007
+spring_constant_method: 1
+
+# Deformable model parameters:  for good sim agreement, match the settings in
+# mpm_drake/examples/multibody/deformable/parameters/mpm_params.yaml
+sim_youngs_modulus: 2e4         # match MPM sim
+sim_yield_stress: 5e2   # T-080
+sim_to_control_stiffness_multiplier: 8.0  # a multiplier so the reduced model is
+                                          # stiffer than the MPM sim, to
+                                          # encourage the controller to exert
+                                          # more force.
+
+# For good sim agreement, match the settings in
+# mpm_drake/examples/multibody/deformable/parameters/elastoplastic_sim_params.yaml
+sim_density: 1000.0                     # match MPM sim
+sim_to_control_density_multiplier: 1.0  # a multiplier so the reduced model has
+                                        # more inertia than the MPM sim.  The
+                                        # reduced model will distribute the
+                                        # total mass evenly across the nodes.
+object_half_widths: [0.03, 0.03, 0.03]  # match MPM sim
+
+# T-006: 9th node p = the dough point closest to the end effector (or to each
+# sample location, inside the controller), attached to the hex face it lies
+# over by 4 elastoplastic connections.  Needs the matching controller options
+# (22 internal connections, 9-node q_vector): see parameters/ninth_vertex/.
+use_ninth_vertex: true
+ninth_vertex_min_volume: 1.0e-6   # [m^3]; the full 6 cm cube is 2.16e-4
+ninth_vertex_min_mass: 0.01       # [kg]; the 8 hex nodes have ~0.027 each
+
+# T-022: LCS node collision sphere radius [m]; <= 0 keeps the URDF 1 cm sphere.
+# Node centers sit on the dough boundary (support points), so 1 cm starts
+# them inside the platform and makes the EE touch them 1 cm early.
+lcs_node_collision_radius: 0.002   # T-055: real contact starts ~18 mm from the EE center
+
+# T-028: soft support points (weighted particles within 3 mm of the max projection).
+support_softness: 0.003
+ninth_vertex_dent_yield: 1.1   # T-080
+
+# T-034: the EE contacts only p (the dough point closest to it) in the LCS.
+ee_contacts_ninth_vertex_only: true
+
+# T-054: the OSC-controlled Franka is 7-27 kg at the EE, not 57 g
+ee_effective_mass: 10
+ninth_vertex_contact_pressure: 900   # T-080
+ninth_vertex_softness: 0.004   # T-060

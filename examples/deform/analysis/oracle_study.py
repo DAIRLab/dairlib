@@ -44,11 +44,15 @@ SIM = op.expanduser("~/mpm_drake/elastoplastic_drake")
 H = 0.25
 TIMES = [1, 3, 6, 10, 15, 22, 30, 45]
 PARAMS = "examples/deform/parameters/{}/deform_controller_params.yaml"
+# T-080: other materials; the model's constants scaled with them (the configuration of
+# this name), or not.  The slide rule has no constant that friction or yield would set.
+MATERIALS = dict(friction05="--friction_scale=0.5", friction2="--friction_scale=2",
+                 yield05="--yield_scale=0.5", yield2="--yield_scale=2")
 VARIANTS = ["", "_rigiddent", "_k1000", "_k2", "_k1", "_oldmodel", "_geomonly", "_noflow",
             "_nocen", "_surfcost", "_nodecost", "_sumcost"]
 
 
-def simulate(jobs, out, name, volume=2.16e-4):
+def simulate(jobs, out, name, flags=""):
     """jobs: (P0, duration, mass, kp, kd, rows of t x v f); returns a list of
     (final particles, tool path)."""
     os.makedirs(out, exist_ok=True)
@@ -65,7 +69,7 @@ def simulate(jobs, out, name, volume=2.16e-4):
     with open(op.join(out, name + ".log"), "w") as log:
         subprocess.run(
             ["bash", "-ic", f"conda activate mpm_drake_env && cd {SIM} && exec "
-             f"bazel-bin/examples/multibody/deformable/stroke_oracle --batch=64 --jobs={jf} --out={of}"],
+             f"bazel-bin/examples/multibody/deformable/stroke_oracle --batch=64 --jobs={jf} --out={of} {flags}"],
             check=True, stdout=log, stderr=log, start_new_session=True)
     return read(of)
 
@@ -194,7 +198,7 @@ def replay(job):
 def strokes(a):
     os.makedirs(a.out, exist_ok=True)
     jobs = [(d, v, a.out, 7800 + i % 400, t) for i, (d, v, t) in
-            enumerate((d, v, t) for d in a.runs for v in VARIANTS for t in TIMES)]
+            enumerate((d, v, t) for d in a.runs for v in a.variants for t in (a.times or TIMES))]
     found = {}
     with mp.Pool(a.jobs) as pool:
         for d, v, S, c in pool.imap(replay, jobs):
@@ -212,8 +216,8 @@ def simulate_all(a):
         S = np.load(op.join(a.out, name + ".npz"))["S"]
         _, times, frames, _, _ = nm.load_run(d)
         for t in np.unique(S[:, 0]):
-            f = op.join(a.out, f"{name}_sim_{t:06.2f}.npz")
-            if op.exists(f):
+            f = op.join(a.out, f"{name}{a.material}_sim_{t:06.2f}.npz")
+            if op.exists(f) or (a.times and int(t) not in a.times):
                 continue
             P0, jobs = at(times, frames, t), []
             up = np.array([[0, *(P0.mean(0) + [0, 0, 0.12]), *np.zeros(6)]])
@@ -223,10 +227,10 @@ def simulate_all(a):
                 rows = np.column_stack([0.05 * np.arange(6), xv, f_])
                 rows[0, 4:7] = s[56:59]
                 jobs.append((P0, H, 10, 2000, 200, rows))
-            res = simulate(jobs, a.out, "sim_" + name)
+            res = simulate(jobs, a.out, f"sim_{name}{a.material}", MATERIALS.get(a.material, ""))
             np.savez(f, P0=P0, P=np.array([r[0] for r in res], np.float32),
                      ee=np.array([r[1] for r in res], np.float32))
-            print(f"{name} t {t}: {len(res)} jobs", flush=True)
+            print(f"{name}{a.material} t {t}: {len(res)} jobs", flush=True)
 
 
 def gains(a, d):
@@ -235,7 +239,7 @@ def gains(a, d):
     z = np.load(op.join(a.out, name + ".npz"))
     target, out = target_of(d), {}
     for t in np.unique(z["S"][:, 0]):
-        f = op.join(a.out, f"{name}_sim_{t:06.2f}.npz")
+        f = op.join(a.out, f"{name}{a.material}_sim_{t:06.2f}.npz")
         if not op.exists(f):
             continue
         g = f.replace("_sim_", "_gain_")
@@ -290,7 +294,7 @@ def table(a):
     print("variant: states; rank correlation (median); share of the best gain reached by the"
           " first choice (median, pooled); how often the choice does harm")
     res, index = {}, {}
-    for v in VARIANTS:
+    for v in a.variants:
         rows, states = [], []
         for d in a.runs:
             S, G = truth[d]
@@ -353,6 +357,9 @@ def main():
     p.add_argument("--out", required=True)
     p.add_argument("--jobs", type=int, default=3)
     p.add_argument("--tex")
+    p.add_argument("--material", default="", choices=["", *MATERIALS])
+    p.add_argument("--variants", nargs="+", default=VARIANTS)
+    p.add_argument("--times", nargs="+", type=int)
     p.add_argument("--pd", action="store_true")
     p.add_argument("--max", type=int, default=1000)
     a = p.parse_args()

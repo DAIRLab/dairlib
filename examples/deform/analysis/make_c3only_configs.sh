@@ -13,7 +13,9 @@
 #   c3and3b     c3only3b beside the sampled strokes (the better plan wins)
 #   c3only3c    c3only3b5, and p's yield force stays above its weight in rollouts
 #   c3and3c     c3only3c beside the sampled strokes
-# (c3only3b, b5, c and c3and3b, c also for cross_y3 and bowl_xy25.)
+#   c3ref3c     c3and3c, and C3 also starts from the best stroke of each sample and
+#               replaces it when its plan is better (T-062)
+# (c3only3b, b5, c and c3and3b, c, c3ref3c also for cross_y3 and bowl_xy25.)
 set -e
 cd "$(dirname "$0")/../../.."
 P=examples/deform/parameters
@@ -41,4 +43,5 @@ for t in flat75 flat75x3 groove_x3 cross_y3 bowl_xy25; do
   mk $b ${b}_c3and3b "${IT[@]}" "${B[@]}"
   mk ${b}_c3only3b5 ${b}_c3only3c "${Y[@]}"
   mk ${b}_c3and3b ${b}_c3and3c --opt "ninth_vertex_cost_scale: 5.0   # T-078" "${Y[@]}"
+  mk ${b}_c3and3c ${b}_c3ref3c --opt "c3_refines_primitive: 1.0   # T-078"
 done

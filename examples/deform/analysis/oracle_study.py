@@ -16,6 +16,7 @@ free dough first sinks a little under its own weight.
   simulate   Simulates the strokes of the run's own configuration.
   table      How well does each configuration rank the same strokes, and how
              much of the best stroke's gain does its first choice reach?
+  materials  One table over the materials, after `table --material` for each.
 
 The states are fixed in TIMES, before any result.  Gains are changes of the
 planner's cost J = T^2 + (horizontal centroid offset)^2 [mm^2].
@@ -328,11 +329,11 @@ def table(a):
                   f"  share median {np.median(q[:, 2] / q[:, 3]):5.2f} pooled {q[:, 2].sum() / q[:, 3].sum():5.2f}"
                   f"  mean stroke {q[:, 4].sum() / q[:, 3].sum():5.2f}  harm {np.mean(q[:, 2] < 0):4.2f}"
                   f"  better strokes {np.median(q[:, 7]):4.2f}")
-    print("paired with the full planner on the same states: difference of the median rank"
+    print(f"paired with {a.ref or 'the full planner'} on the same states: difference of the median rank"
           " correlation and of the pooled share, 95 % intervals over states")
     rng = np.random.default_rng(0)
-    for v in list(res)[1:]:
-        base = {k: x for k, x in zip(index[""], res[""])}
+    for v in [v for v in res if v != a.ref]:
+        base = {k: x for k, x in zip(index[a.ref], res[a.ref])}
         A, B = np.array([base[k] for k in index[v]]), res[v]
         for name, m in (("all", A[:, 0] > 0), ("t<5", A[:, 0] < 5), ("t>5", A[:, 0] > 5)):
             p, q = A[m], B[m]
@@ -347,23 +348,46 @@ def table(a):
                   f"[{np.quantile(ds, .025):5.2f}, {np.quantile(ds, .975):5.2f}]")
     if a.tex:
         write_tex(a.tex, res, index)
-    np.savez(op.join(a.out, "table.npz"), **{"v" + k: r for k, r in res.items()})
+    np.savez(op.join(a.out, f"table{a.material}.npz"), **{"v" + k: r for k, r in res.items()})
+
+
+def materials(a):
+    """Table over the materials, states after 5 s, from the files that `table` wrote: gain and
+    harm of the first choice with rescaled constants, with the old ones, and by the slide rule."""
+    names = [("", "As fitted"), ("friction05", r"Friction $\times 0.5$"),
+             ("friction2", r"Friction $\times 2$"), ("yield05", r"Yield $\times 0.5$"),
+             ("yield2", r"Yield $\times 2$")]
+    lines = []
+    for m, name in names:
+        z = np.load(op.join(a.out, f"table{m}.npz"))
+        cells = [name]
+        for v in ("_" + m if m else "", "", "_geomonly"):
+            q = z["v" + v]
+            q = q[q[:, 0] > 5]
+            cells.append(f"${np.nanmedian(q[:, 1]):.2f}$ & ${100 * q[:, 2].sum() / q[:, 3].sum():.0f}$"
+                         f" & ${100 * np.mean(q[:, 2] < 0):.0f}$")
+        print(len(q), cells)
+        lines.append(" & ".join(cells) + r" \\")
+    if a.tex:
+        open(a.tex, "w").write("\n".join(lines) + "\n")
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("stage", choices=["validate", "strokes", "simulate", "table"])
+    p.add_argument("stage", choices=["validate", "strokes", "simulate", "table", "materials"])
     p.add_argument("runs", nargs="+")
     p.add_argument("--out", required=True)
     p.add_argument("--jobs", type=int, default=3)
     p.add_argument("--tex")
     p.add_argument("--material", default="", choices=["", *MATERIALS])
     p.add_argument("--variants", nargs="+", default=VARIANTS)
+    p.add_argument("--ref", default="", help="variant that the others are paired with")
     p.add_argument("--times", nargs="+", type=int)
     p.add_argument("--pd", action="store_true")
     p.add_argument("--max", type=int, default=1000)
     a = p.parse_args()
-    dict(validate=validate, strokes=strokes, simulate=simulate_all, table=table)[a.stage](a)
+    dict(validate=validate, strokes=strokes, simulate=simulate_all, table=table,
+         materials=materials)[a.stage](a)
 
 
 if __name__ == "__main__":

@@ -166,6 +166,13 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // T-046, ablation: if true, the C3 plan of every sample is replaced by
   // holding still, so only the press and push primitives act on the dough.
   std::optional<bool> ablate_c3_plan;
+  // T-078: C3's goal for the ninth vertex p.  Default: the point of the target
+  // surface closest to the EE.  If true and p lies below the EE: the point where
+  // the EE would touch the target when it moves straight down (needs
+  // candidate_press_tool_floor for carved targets).  The scale multiplies p's
+  // position weight in C3's cost (default 1).
+  std::optional<bool> ninth_vertex_target_below_ee;
+  std::optional<double> ninth_vertex_cost_scale;
   // T-045: if true, a press plan's feedforward force drops to zero as its
   // reference reaches the press floor.  E-114: with the full force held,
   // presses on thin dough went 15 mm below the floor, down to the table.
@@ -327,6 +334,8 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(rollout_guesses_contact_mode));
     a->Visit(DRAKE_NVP(rollout_fast_lemke));
     a->Visit(DRAKE_NVP(ablate_c3_plan));
+    a->Visit(DRAKE_NVP(ninth_vertex_target_below_ee));
+    a->Visit(DRAKE_NVP(ninth_vertex_cost_scale));
     a->Visit(DRAKE_NVP(candidate_press_taper_force));
     a->Visit(DRAKE_NVP(candidate_press_commit));
     a->Visit(DRAKE_NVP(candidate_push_forces));

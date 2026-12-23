@@ -203,7 +203,9 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
       }
     }
   }
-  if (!press_candidates_.empty()) {
+  if (!press_candidates_.empty() ||
+      elastoplastic_sc3_options_.ninth_vertex_target_below_ee.value_or(
+          false)) {
     // Press plans give only the EE reference; the object states must come
     // from an impedance rollout.
     const auto ct = progress_params_.cost_type;
@@ -642,6 +644,13 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
     }
 
     C3::CostMatrices c3_costmat(Q_, R_, G_, U_);
+    if (use_ninth_vertex_ &&
+        elastoplastic_sc3_options_.ninth_vertex_cost_scale.has_value()) {
+      for (MatrixXd& Q : c3_costmat.Q) {  // T-078
+        Q.block(3 + 3 * n_hex_nodes_, 3 + 3 * n_hex_nodes_, 3, 3) *=
+            *elastoplastic_sc3_options_.ninth_vertex_cost_scale;
+      }
+    }
     if (elastoplastic_sc3_options_.projection_type == "MIQP") {
       test_c3_object = std::make_shared<C3MIQP>(test_system, c3_costmat,
                                                 x_desired, c3_options);
@@ -2740,6 +2749,17 @@ void ElastoPlasticSC3Controller::AttachNinthVertexToSamples(
     ninth_vertex_masses->at(s) = connections.mass;
     ninth_vertex_targets->at(s) =
         shape_target_->ClosestSurfacePoint(ee);
+    // T-078: p on top of the dough goes to where the EE would touch the target
+    // straight below (the closest point is often the rim beside a groove).
+    if (elastoplastic_sc3_options_.ninth_vertex_target_below_ee.value_or(
+            false) &&
+        (ee - attachment.p).normalized()(2) > 0.5) {
+      const std::optional<double> floor = PressFloorZ(ee(0), ee(1));
+      if (floor.has_value()) {
+        ninth_vertex_targets->at(s) =
+            Vector3d(ee(0), ee(1), *floor - kEERadius);
+      }
+    }
   }
 }
 

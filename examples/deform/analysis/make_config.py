@@ -15,8 +15,11 @@ import re
 import shutil
 import sys
 
+import yaml
+
 sys.path.insert(0, op.dirname(op.abspath(__file__)))
 import shape_distance as sd  # noqa: E402
+from sc3_offline import set_opt  # noqa: E402
 from target_meshes import DIRECTIONS  # noqa: E402
 
 ROOT = op.join(op.dirname(op.abspath(__file__)), "../parameters")
@@ -56,10 +59,10 @@ def main():
         f = op.join(dst, name)
         s = open(f).read().rstrip("\n") + "\n"
         for o in lines:
-            key = o.split(":")[0]
-            s, n = re.subn(rf"(?m)^{key}:.*$", o, s)
-            if n == 0:
-                s += o + "\n"
+            s = set_opt(s, o)
+        data = yaml.safe_load(s)  # fail here, not when the controller starts
+        for o in lines:
+            assert data[o.split(":")[0]] == yaml.safe_load(o)[o.split(":")[0]], o
         open(f, "w").write(s)
     print(op.normpath(dst))
 

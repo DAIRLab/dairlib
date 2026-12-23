@@ -1,0 +1,26 @@
+#!/bin/bash
+# T-078: does C3 shape the dough in closed loop when it is the only planner?
+# surf22 without the sampled strokes: every plan comes from C3, at the current
+# location and at the samples.  For flat75, flat75x3 and groove_x3:
+#   c3only      60 ADMM iterations, rho_scale 1.15 (plans that satisfy the LCS)
+#   c3only3     3 iterations, rho_scale 3, as in the original SC3 (plans that
+#               violate the LCS; they only have to work in closed loop)
+#   c3only3p    the same, and C3 keeps its location for up to 17 plans (4.25 s)
+#               instead of leaving once the rollout predicts no gain
+set -e
+cd "$(dirname "$0")/../../.."
+P=examples/deform/parameters
+mk() { python3 examples/deform/analysis/make_config.py "$@" > /dev/null; }
+OFF=(--opt "candidate_press_forces: []   # T-078: no strokes"
+     --opt "candidate_push_forces: []   # T-078"
+     --opt "candidate_push_to_target_forces: []   # T-078"
+     --opt "ablate_c3_plan: false   # T-078")
+for t in flat75 flat75x3 groove_x3; do
+  b=${t}_surf22_noc3_12
+  mk $b ${b}_c3only "${OFF[@]}"
+  sed -i -E 's/^num_additional_samples_repos: .*/num_additional_samples_repos: 3/; s/^num_additional_samples_c3: .*/num_additional_samples_c3: 4/' \
+    $P/${b}_c3only/sampling_params.yaml   # as in _few, for the solve time
+  mk $b ${b}_c3only3 "${OFF[@]}" --opt "admm_iter: 3   # T-078" --opt "rho_scale: 3   # T-078"
+  mk ${b}_c3only3 ${b}_c3only3p --opt "reposition_when_plan_holds: null   # T-078"
+  sed -i -E 's/^(num_control_loops_to_wait(_position)?): .*/\1: 17/' $P/${b}_c3only3p/progress_params.yaml
+done

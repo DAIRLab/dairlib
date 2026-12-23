@@ -685,19 +685,30 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
 
     // Set up C3 with proper projection type and post-solve cost matrices.
     std::shared_ptr<C3> test_c3_object;
-    vector<VectorXd> x_desired(N_ + 1, x_lcs_des.value());
-    if (use_ninth_vertex_) {
-      for (auto& x_des : x_desired) {
-        x_des.segment(3 + 3 * n_hex_nodes_, 3) = ninth_vertex_targets.at(i);
+    // The goal of C3 with p's goal at a fraction of the way from p (T-082).
+    const auto desired_states = [&](double fraction) {
+      vector<VectorXd> x_des(N_ + 1, x_lcs_des.value());
+      if (!use_ninth_vertex_) return x_des;
+      const Vector3d p = test_state.segment(3 + 3 * n_hex_nodes_, 3);
+      const Vector3d goal =
+          fraction == 1 ? ninth_vertex_targets.at(i)
+                        : Vector3d(p + fraction *
+                                           (ninth_vertex_targets.at(i) - p));
+      for (auto& x : x_des) {
+        x.segment(3 + 3 * n_hex_nodes_, 3) = goal;
         if (elastoplastic_sc3_options_.ee_target_touches_target.value_or(
                 false)) {
-          const Vector3d ee = test_state.head(3);
-          const Vector3d out = ee - ninth_vertex_targets.at(i);
-          x_des.head(3) = ninth_vertex_targets.at(i) +
-                          kEERadius * out / std::max(out.norm(), 1e-6);
+          const Vector3d out = test_state.head(3) - goal;
+          x.head(3) = goal + kEERadius * out / std::max(out.norm(), 1e-6);
         }
       }
-    }
+      return x_des;
+    };
+    const vector<double> goal_fractions =
+        elastoplastic_sc3_options_.c3_goal_fractions.value_or(
+            vector<double>{1.0});
+    DRAKE_THROW_UNLESS(!goal_fractions.empty());
+    const vector<VectorXd> x_desired = desired_states(goal_fractions.front());
 
     C3::CostMatrices c3_costmat(Q_, R_, G_, U_);
     if (use_ninth_vertex_ &&
@@ -806,6 +817,25 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
           CalcCost(cost_type, lcs_candidates_for_cost.at(i), c3_costmat,
                    test_c3_object, force_tracking_disabled,
                    print_cost_breakdown || verbose_);
+      // T-082: more goals for C3 at this location; keep the best plan.
+      if (goal_fractions.size() > 1) {
+        vector<VectorXd> best_x_c3 = test_c3_object->GetStateSolution();
+        vector<VectorXd> best_u_c3 = test_c3_object->GetInputSolution();
+        for (size_t g = 1; g < goal_fractions.size(); g++) {
+          test_c3_object->UpdateTarget(desired_states(goal_fractions[g]));
+          test_c3_object->Solve(test_state);
+          const auto [cost_g, XX_g] =
+              CalcCost(cost_type, lcs_candidates_for_cost.at(i), c3_costmat,
+                       test_c3_object, force_tracking_disabled, false);
+          if (cost_g < c3_cost) {
+            c3_cost = cost_g;
+            all_sample_dynamically_feasible_plans_.at(i) = XX_g;
+            best_x_c3 = test_c3_object->GetStateSolution();
+            best_u_c3 = test_c3_object->GetInputSolution();
+          }
+        }
+        test_c3_object->OverrideSolution(best_x_c3, best_u_c3);
+      }
     }
     if (need_hold_costs) {
       // Holding still at the sample: the EE reference stays at x0.

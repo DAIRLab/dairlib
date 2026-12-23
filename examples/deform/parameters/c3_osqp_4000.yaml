@@ -5,7 +5,7 @@ int_options:
   verbose: 0
   warm_starting: 1
   polishing: 1
-  scaled_termination: 1
+  scaled_termination: 0
   check_termination: 25
   polish_refine_iter: 3
   scaling: 10
@@ -23,6 +23,6 @@ double_options:
   delta: 1e-6
   adaptive_rho_tolerance: 5
   adaptive_rho_fraction: 0.4
-  time_limit: 1.0
+  time_limit: 1000.0
 
 string_options: {}

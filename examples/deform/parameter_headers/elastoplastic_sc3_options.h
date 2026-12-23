@@ -205,6 +205,11 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // use up the motion planned within the horizon, so no push is ever predicted
   // to help.  Default: the goal stays on the surface.
   std::optional<double> ninth_vertex_side_goal_depth;
+  // T-082: goals of the ninth vertex that C3 tries at every sampled location, as
+  // fractions of the way from p to its goal above.  C3 is solved for each, and the
+  // plan whose rollout costs least is kept: one goal is too shallow early in a
+  // run or overshoots late.  Default: [1].
+  std::optional<std::vector<double>> c3_goal_fractions;
   // T-045: if true, a press plan's feedforward force drops to zero as its
   // reference reaches the press floor.  E-114: with the full force held,
   // presses on thin dough went 15 mm below the floor, down to the table.
@@ -376,6 +381,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(ninth_vertex_target_below_ee));
     a->Visit(DRAKE_NVP(ninth_vertex_cost_scale));
     a->Visit(DRAKE_NVP(ninth_vertex_side_goal_depth));
+    a->Visit(DRAKE_NVP(c3_goal_fractions));
     a->Visit(DRAKE_NVP(candidate_press_taper_force));
     a->Visit(DRAKE_NVP(candidate_press_commit));
     a->Visit(DRAKE_NVP(candidate_push_forces));

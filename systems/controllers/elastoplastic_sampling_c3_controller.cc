@@ -784,8 +784,14 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
     for (int i : vector<int>({2})) {
       RowVectorXd A = VectorXd::Zero(n_u_);
       A(i) = 1.0;
+      const bool at_table =
+          elastoplastic_sc3_options_.no_downward_force_at_table.value_or(
+              false) &&
+          shape_target_.has_value() &&
+          test_state(2) < shape_target_->lo()(2) + kEERadius + 0.005;
       test_c3_object->AddLinearConstraint(
-          A, elastoplastic_sc3_options_.u_vertical_limits[0],
+          A,
+          at_table ? 0.0 : elastoplastic_sc3_options_.u_vertical_limits[0],
           elastoplastic_sc3_options_.u_vertical_limits[1],
           c3::ConstraintVariable::INPUT);
     }

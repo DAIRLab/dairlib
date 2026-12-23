@@ -210,6 +210,10 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // plan whose rollout costs least is kept: one goal is too shallow early in a
   // run or overshoots late.  Default: [1].
   std::optional<std::vector<double>> c3_goal_fractions;
+  // T-082: if true, C3 may not push down (u_z >= 0) at samples where the EE is
+  // within 5 mm of the table.  The LCS has no EE-table contact, so C3 pressed the
+  // tool into the table beside the dough, where friction then held it.
+  std::optional<bool> no_downward_force_at_table;
   // T-045: if true, a press plan's feedforward force drops to zero as its
   // reference reaches the press floor.  E-114: with the full force held,
   // presses on thin dough went 15 mm below the floor, down to the table.
@@ -382,6 +386,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(ninth_vertex_cost_scale));
     a->Visit(DRAKE_NVP(ninth_vertex_side_goal_depth));
     a->Visit(DRAKE_NVP(c3_goal_fractions));
+    a->Visit(DRAKE_NVP(no_downward_force_at_table));
     a->Visit(DRAKE_NVP(candidate_press_taper_force));
     a->Visit(DRAKE_NVP(candidate_press_commit));
     a->Visit(DRAKE_NVP(candidate_push_forces));

@@ -16,7 +16,7 @@
 #   _8node       no ninth node, plastic network
 #   _fine        targets for the fine MPM grid (T-018), all four moved targets
 #   and the bar beside the wall (T-079): bar_x10_wall_..., its _blind version
-#   (wall not in the model), and _leave8 (visits end after 2 s; T-083).  See
+#   (wall not in the model), and _leave8 (visits end after 2 s; T-084).  See
 #   make_wall_configs.sh for the simulator option.
 set -e
 cd "$(dirname "$0")/../../.."
@@ -80,6 +80,6 @@ sed -i -E 's/^mu_per_pair_type: .*/mu_per_pair_type: [0.4165, 1, 0.78, 0.78]   #
            s/^resolve_contacts_to_lists: \[\[0, 1, 5, 0\]/resolve_contacts_to_lists: [[0, 1, 5, 4]/
            s/^( +)\[1, 1, 8, 0\]/\1[1, 1, 8, 4]/' $P/$d/elastoplastic_sc3_options.yaml
 python3 examples/deform/analysis/extend_c3_weights.py $P/$d/elastoplastic_sc3_options.yaml 40
-# T-083: a visit without a clear drop of the node cost ends after 8 plans (2 s) instead of 35
+# T-084: a visit without a clear drop of the node cost ends after 8 plans (2 s) instead of 35
 mk $d ${d}_leave8
-sed -i -E 's/^progress_enforced_over_n_loops: 35.*/progress_enforced_over_n_loops: 8   # T-083/' $P/${d}_leave8/progress_params.yaml
+sed -i -E 's/^progress_enforced_over_n_loops: 35.*/progress_enforced_over_n_loops: 8   # T-084/' $P/${d}_leave8/progress_params.yaml

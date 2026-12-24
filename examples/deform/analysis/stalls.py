@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""T-083: time that the EE spends in contact mode without doing anything.
+"""T-084: time that the EE spends in contact mode without doing anything.
 
 A stall is a stretch of contact mode of at least --min seconds in which the EE
 stays within --radius of where it was at the start of the stretch.  Reported:

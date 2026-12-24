@@ -9,6 +9,13 @@
 #   _force50     force limit 50 N instead of 10 N
 #   _geomonly    particles moved by geometry only, no motion of the network
 #   _nodecost    cost of the node targets instead of the predicted full shape
+#   _nocen       no centroid term
+#   _noflow      the old prediction (slide rule and radial press flow)
+#   _rigiddent   rigid ninth node: nothing in the model is plastic
+#   _k8          plastic network too (the setting of the strokes)
+#   _8node       no ninth node, plastic network
+#   and the bar beside the wall (T-079): bar_x10_wall_..., its _blind version
+#   (wall not in the model).  See make_wall_configs.sh for the simulator option.
 set -e
 cd "$(dirname "$0")/../../.."
 v=c3only3c_$1; P=examples/deform/parameters
@@ -30,4 +37,38 @@ for t in flat75x3 groove_x3; do
     --opt "full_shape_push_slide_adds: false   # ablation"
   mk $b ${b}_nodecost --opt "shape_ranking_cost_scale: 0   # ablation" \
     --opt "full_shape_ranking_cost: false   # ablation"
+  mk $b ${b}_nocen --opt "full_shape_centroid_weight: 0.0   # ablation"
+  mk $b ${b}_noflow
+  sed -i '/^full_shape_flow_field:/d' $P/${b}_noflow/elastoplastic_sc3_options.yaml
+  mk $b ${b}_rigiddent --model-opt "ninth_vertex_contact_pressure: 100000   # ablation"
+  K8="sim_to_control_stiffness_multiplier: 8.0   # ablation"
+  mk $b ${b}_k8 --model-opt "$K8"
+  mk $b ${b}_8node --model-opt "$K8" --model-opt "use_ninth_vertex: false   # ablation" \
+    --model-opt "ee_contacts_ninth_vertex_only: false   # ablation" \
+    --model-opt "ninth_vertex_contact_pressure: 0   # ablation: no p"
+  python3 - $P/${b}_8node/elastoplastic_sc3_options.yaml <<'EOF'
+# shorten the weight lists: 18 instead of 22 joints, 8 instead of 9 nodes
+import re, sys
+s = open(sys.argv[1]).read()
+def cut(key, fn):
+    global s
+    m = re.search(rf"(?m)^{key}: \[([^\]]*)\]", s)
+    v = [x for x in re.split(r"[,\s]+", re.sub(r"#.*", "", m.group(1))) if x]
+    s = s[:m.start()] + f"{key}: [" + ", ".join(fn(v)) + "]" + s[m.end():]
+for p in ("g", "u", "g_eta", "u_eta"):
+    cut(f"{p}_internal_slack", lambda v: v[:18])
+    cut(f"{p}_internal_sigma", lambda v: v[:36])
+cut("q_vector", lambda v: v[:27] + v[30:57])
+for key in ("g_x", "u_x"):
+    cut(key, lambda v: v[:54])
+open(sys.argv[1], "w").write(s)
+EOF
 done
+W="walls: [[0.28, 0.285, 0.1, 0.48, 0.31, 0.16]]   # T-079"
+d=bar_x10_wall_surf22_noc3_12_$v
+mk flat75x3_surf22_noc3_12_$v ${d}_blind --mesh targets/bar_x10_wall.obj
+mk ${d}_blind $d --model-opt "$W" --opt "object_contacts_fixed_boxes: true   # T-079"
+sed -i -E 's/^mu_per_pair_type: .*/mu_per_pair_type: [0.4165, 1, 0.78, 0.78]   # T-060, T-079/
+           s/^resolve_contacts_to_lists: \[\[0, 1, 5, 0\]/resolve_contacts_to_lists: [[0, 1, 5, 4]/
+           s/^( +)\[1, 1, 8, 0\]/\1[1, 1, 8, 4]/' $P/$d/elastoplastic_sc3_options.yaml
+python3 examples/deform/analysis/extend_c3_weights.py $P/$d/elastoplastic_sc3_options.yaml 40

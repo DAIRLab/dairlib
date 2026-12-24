@@ -14,6 +14,7 @@
 #   _rigiddent   rigid ninth node: nothing in the model is plastic
 #   _k8          plastic network too (the setting of the strokes)
 #   _8node       no ninth node, plastic network
+#   _fine        targets for the fine MPM grid (T-018), all four moved targets
 #   and the bar beside the wall (T-079): bar_x10_wall_..., its _blind version
 #   (wall not in the model).  See make_wall_configs.sh for the simulator option.
 set -e
@@ -63,6 +64,12 @@ for key in ("g_x", "u_x"):
     cut(key, lambda v: v[:54])
 open(sys.argv[1], "w").write(s)
 EOF
+done
+# T-018: the same parameters with targets for the fine MPM grid (_fine; simulator options as in E-299)
+for t in flat75x3 groove_x3 cross_y3 bowl_xy25; do
+  src=${t}_surf22_noc3_12_$v; dst=${src}_fine; ref=${t}_surf22_noc3_12_fine
+  mk $src $dst --opt "$(opt target_mesh_file $ref)"
+  cp $P/$ref/goal_params.yaml $P/$dst/goal_params.yaml
 done
 W="walls: [[0.28, 0.285, 0.1, 0.48, 0.31, 0.16]]   # T-079"
 d=bar_x10_wall_surf22_noc3_12_$v

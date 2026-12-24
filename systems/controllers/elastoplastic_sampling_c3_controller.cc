@@ -1,5 +1,7 @@
 #include "systems/controllers/elastoplastic_sampling_c3_controller.h"
 
+#include <array>
+#include <atomic>
 #include <omp.h>
 
 #include <cstdlib>
@@ -673,9 +675,19 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
           ? press_latch_
           : -1;
   bool latch_done = false;
+  // T-082: thread time per part of the loop, printed with DEFORM_T039_DIAG.
+  std::array<std::atomic<long>, 3> part_us{};
 #pragma omp parallel for num_threads(num_threads_to_use_)
   for (int i = 0; i < num_total_samples; i++) {
    try {
+    auto lap = std::chrono::steady_clock::now();
+    const auto add_time = [&](int part) {
+      const auto now = std::chrono::steady_clock::now();
+      part_us[part] +=
+          std::chrono::duration_cast<std::chrono::microseconds>(now - lap)
+              .count();
+      lap = now;
+    };
     bool print_cost_breakdown =
         radio_out->channel[7] && (i == SampleIndex::kCurrentLocation);
 
@@ -804,7 +816,9 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
           vector<VectorXd>(N_, test_state),
           vector<VectorXd>(N_, VectorXd::Zero(n_u_)));
     } else {
+      add_time(0);
       test_c3_object->Solve(test_state);
+      add_time(1);
     }
 
     // T-048: recent contact modes on the planning LCS and on the cost LCS.
@@ -829,7 +843,9 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
         vector<VectorXd> best_u_c3 = test_c3_object->GetInputSolution();
         for (size_t g = 1; g < goal_fractions.size(); g++) {
           test_c3_object->UpdateTarget(desired_states(goal_fractions[g]));
+          add_time(2);
           test_c3_object->Solve(test_state);
+          add_time(1);
           const auto [cost_g, XX_g] =
               CalcCost(cost_type, lcs_candidates_for_cost.at(i), c3_costmat,
                        test_c3_object, force_tracking_disabled, false);
@@ -842,6 +858,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
         }
         test_c3_object->OverrideSolution(best_x_c3, best_u_c3);
       }
+      add_time(2);
     }
     if (need_hold_costs) {
       // Holding still at the sample: the EE reference stays at x0.
@@ -1218,10 +1235,15 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
     lcs_ms += std::chrono::duration<double, std::milli>(c3_start - lcs_start)
                   .count();
     loop_ms += duration_ms.count();
-    if (++count == 20) {
+    if (++count == 20 || t039_diag_) {
       std::cout << "timing: " << num_total_samples << " samples, LCS build "
                 << lcs_ms / count << " ms, plans and costs " << loop_ms / count
                 << " ms (" << num_threads_to_use_ << " threads)" << std::endl;
+      if (t039_diag_) {
+        std::cout << "T-082 timing: thread time [ms] before the first solve "
+                  << 1e-3 * part_us[0] << ", solves " << 1e-3 * part_us[1]
+                  << ", costs of C3 plans " << 1e-3 * part_us[2] << std::endl;
+      }
       lcs_ms = loop_ms = 0;
       count = 0;
     }

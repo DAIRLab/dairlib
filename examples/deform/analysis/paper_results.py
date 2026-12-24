@@ -7,7 +7,7 @@ Cells without runs say \\pending{}, cells with fewer runs than planned carry the
 number of runs.  Intervals are 95% bootstrap intervals of the mean; differences
 are paired by seed or by starting condition.
 
-Usage: paper_results.py <out dir> [--logs /home/bibit/logs/2026] [--jobs 2] [--version surf21]
+Usage: paper_results.py <out dir> [--logs /home/bibit/logs/2026] [--jobs 2] [--version surf21 | surf22 | sc3]
 """
 import argparse
 import glob
@@ -34,17 +34,24 @@ EXPERIMENTS = {
                    nominal=["E-280", "E-281", "E-282", "E-283"], centred=["E-284"],
                    cem=["E-292", "E-293", "E-294", "E-295"],
                    ablations=["E-280", "E-281", "E-289", "E-290"], seeds=range(50, 55)),
+    # T-082: C3 at sampled locations; s2: the fixed strokes on the same seeds and starts
+    "sc3": dict(starts=["E-337"], nominal=["E-336"], centred=["E-338"],
+                cem=["E-292", "E-293", "E-294", "E-295"], ablations=["E-336", "E-339"],
+                s2=dict(starts=["E-285", "E-286", "E-287", "E-288"],
+                        nominal=["E-280", "E-281", "E-282", "E-283"]),
+                seeds=range(50, 55)),
 }
 
 
 def main_table(x):
     """block title, targets, runs planned per cell, {method: experiments}"""
     cem = {"Cross-entropy search": x["cem"]} if x["cem"] else {}
+    s2 = {k: {"Fixed strokes": v} for k, v in x.get("s2", {}).items()}
     return [
         ("Ten random starts, moved targets", MOVED, 10,
-         {"Ours": x["starts"], "Greedy press": ["E-245"], "Told push, then press": ["E-246"]}),
+         {"Ours": x["starts"], **s2.get("starts", {}), "Greedy press": ["E-245"], "Told push, then press": ["E-246"]}),
         ("Nominal start, moved targets", MOVED, 10,
-         {"Ours": x["nominal"], **cem, "Greedy press": ["E-235"],
+         {"Ours": x["nominal"], **s2.get("nominal", {}), **cem, "Greedy press": ["E-235"],
           "Told push, then press": ["E-236"]}),
         ("Nominal start, centred targets", CENTRED, 5,
          {"Ours": x["centred"], "Greedy press": ["E-237"]}),
@@ -73,6 +80,21 @@ ABLATIONS = [
     ("_c3few", "4 or 5 locations, with C3 plans"),
 ]
 
+# T-082: the same for C3 at sampled locations
+ABLATIONS_SC3 = [
+    ("", "Full method"),
+    ("_8node", "No ninth node"),
+    ("_rigiddent", "Rigid ninth node"),
+    ("_k8", "Plastic network"),
+    ("_onegoal", "One goal per location"),
+    ("_tablepress", "May push into the table"),
+    ("_force50", "Force limit $50$\\,N"),
+    ("_noflow", "No flow field"),
+    ("_geomonly", "No node motion"),
+    ("_nocen", "No centroid term"),
+    ("_nodecost", "Node cost"),
+]
+
 
 # T-078: how the plan at a location is found; seeds of the ablations, moved targets
 C3 = [("Strokes", None), ("C3", "E-307"), ("Both", "E-308")]
@@ -84,6 +106,8 @@ WALL = [
     ("Greedy press", "E-310", 1),
     ("Scripted squeeze", "E-305: T-079 scripted squeeze, wall", 1),
 ]
+WALL_SC3 = [(n, w.replace("E-309: final", "E-340: SC3 final"), p) for n, w, p in WALL[:3]] + [
+    ("Fixed strokes", WALL[0][1], 5)] + WALL[3:]
 
 
 def ci(v, n=10000):
@@ -125,10 +149,14 @@ def main():
     ap.add_argument("--logs", default="/home/bibit/logs/2026")
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--version", default="surf21", choices=EXPERIMENTS)
+    ap.add_argument("--sc3", default="s6u10", help="version of SC3 (make_sc3_configs.sh)")
     a = ap.parse_args()
     x = EXPERIMENTS[a.version]
     seeds, table = x["seeds"], main_table(x)
     wanted = set(x["ablations"]) | {e for b in table for es in b[3].values() for e in es}
+    wall_rows = WALL_SC3 if a.version == "sc3" else WALL
+    if a.version == "sc3":
+        wanted |= {"E-305", "E-309", "E-310", "E-340"}
     if a.version == "surf22":
         wanted |= {"E-305", "E-307", "E-308", "E-309", "E-310"}
     os.makedirs(a.out, exist_ok=True)
@@ -164,14 +192,17 @@ def main():
         "% written by dairlib examples/deform/analysis/paper_results.py\n"
         + "\n".join(lines[:-1]) + "\n")
 
+    base = f"{a.version}_noc3_12"
+    if a.version == "sc3":
+        base = f"surf22_noc3_12_c3only3c_{a.sc3}"
     lines, by = [], {}
     for r in res:
         if r["exp"] in x["ablations"] and r["seed"] in seeds:
             m = re.fullmatch(
-                rf"(flat75x3|groove_x3)_{a.version}_noc3_12(_\w+)?", r["config"])
+                rf"(flat75x3|groove_x3)_{base}(_\w+)?", r["config"])
             if m:
                 by.setdefault((m[1], m[2] or ""), {})[r["seed"]] = r
-    for suffix, name in ABLATIONS:
+    for suffix, name in ABLATIONS_SC3 if a.version == "sc3" else ABLATIONS:
         if a.version == "surf21" and suffix in ("_noflow", "_nocen"):
             continue
         cells = []
@@ -207,8 +238,9 @@ def main():
         open(op.join(a.out, "c3.tex"), "w").write(
             "% written by dairlib examples/deform/analysis/paper_results.py\n"
             + "\n".join(lines) + "\n")
+    if a.version != "surf21":
         lines = []
-        for name, note, planned in WALL:
+        for name, note, planned in wall_rows:
             rs = [r for r in res if r["note"].startswith(note)]
             hit = [r["success"] for r in rs if r["success"] is not None]
             lines.append(f"{name} & {cell(rs, planned)} & "

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""T-070: two groups of runs compared, paired by target and seed.
+"""T-070: two groups of runs compared, paired by target and seed,
+or by starting condition for runs from the random starts ("start N" in the note).
 
 Reads the score.json of runs that score_runs.py or paper_results.py has scored.
 Differences are A minus B with a 95% bootstrap interval of the mean (pairs are
@@ -11,8 +12,14 @@ import argparse
 import glob
 import json
 import os.path as op
+import re
 
 import numpy as np
+
+
+def key(s):
+    m = re.search(r"\bstart (\d+),", s["note"])
+    return s["target"], f"start {m.group(1)}" if m else s["seed"]
 
 
 def main():
@@ -26,9 +33,9 @@ def main():
         s = json.load(open(f))
         for g, exps in zip(groups, (x.a, x.b)):
             if s["exp"] in exps.split(",") and s["t_end"] >= 59:
-                g[s["target"], s["seed"]] = s
+                g[key(s)] = s
     A, B = groups
-    keys = sorted(set(A) & set(B))
+    keys = sorted(set(A) & set(B), key=str)
     print(f"{len(keys)} pairs; A minus B")
     at = lambda s, t: float(np.interp(t, s["t"], s["T"]))
     rng = np.random.default_rng(0)

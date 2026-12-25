@@ -737,8 +737,11 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
       test_c3_object = std::make_shared<C3QP>(test_system, c3_costmat,
                                                 x_desired, c3_options);
     } else if (elastoplastic_sc3_options_.projection_type == "C3+") {
-      test_c3_object = std::make_shared<C3Plus>(test_system, c3_costmat,
-                                                x_desired, c3_options);
+      auto c3_plus = std::make_shared<C3Plus>(test_system, c3_costmat,
+                                              x_desired, c3_options);
+      c3_plus->set_use_riccati_qp(
+          elastoplastic_sc3_options_.c3_riccati_qp.value_or(false));
+      test_c3_object = c3_plus;
     }  // Unknown projection types are rejected in the initialization.
 
     if (!elastoplastic_sc3_options_.include_walls) {

@@ -134,6 +134,9 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   // solvers/osqp_options_default.yaml (osqp_settings_file is never read).  A QP
   // that hits max_iter is replaced by holding still.
   std::optional<std::string> c3_osqp_settings_file;
+  // T-085: solve the QPs of C3+ with c3::RiccatiQP (exact, and factorizations
+  // shared by the goals of a location) instead of OSQP.
+  std::optional<bool> c3_riccati_qp;
   // T-082: C3's goal for the EE.  If true: where the tool touches the target at
   // p's goal, coming from its side of the dough.  Default: the common EE goal.
   std::optional<bool> ee_target_touches_target;
@@ -370,6 +373,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(ps_force_noise));
     a->Visit(DRAKE_NVP(learned_model_file));
     a->Visit(DRAKE_NVP(c3_osqp_settings_file));
+    a->Visit(DRAKE_NVP(c3_riccati_qp));
     a->Visit(DRAKE_NVP(ee_target_touches_target));
     a->Visit(DRAKE_NVP(target_mesh_file));
     a->Visit(DRAKE_NVP(plastic_flow_damping));

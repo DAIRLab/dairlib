@@ -15,6 +15,7 @@
 #   _k8          plastic network too (the setting of the strokes)
 #   _8node       no ninth node, plastic network
 #   _fine        targets for the fine MPM grid (T-018), all four moved targets
+#   _exact       C3 QPs solved exactly (T-085), all four moved targets
 #   and the bar beside the wall (T-079): bar_x10_wall_..., its _blind version
 #   (wall not in the model), and _leave8 (visits end after 2 s; T-084).  See
 #   make_wall_configs.sh for the simulator option.
@@ -83,3 +84,7 @@ python3 examples/deform/analysis/extend_c3_weights.py $P/$d/elastoplastic_sc3_op
 # T-084: a visit without a clear drop of the node cost ends after 8 plans (2 s) instead of 35
 mk $d ${d}_leave8
 sed -i -E 's/^progress_enforced_over_n_loops: 35.*/progress_enforced_over_n_loops: 8   # T-084/' $P/${d}_leave8/progress_params.yaml
+# T-085: the same parameters, with C3's QPs solved exactly instead of by OSQP at 1e-4
+for t in flat75x3 groove_x3 cross_y3 bowl_xy25; do
+  mk ${t}_surf22_noc3_12_$v ${t}_surf22_noc3_12_${v}_exact --opt "c3_riccati_qp: true   # T-085"
+done

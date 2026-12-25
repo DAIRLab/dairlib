@@ -108,7 +108,10 @@ def style():
     plt.rcParams.update({"font.size": 7, "font.family": "serif",
                          "text.color": INK, "axes.labelcolor": INK2,
                          "xtick.color": INK2, "ytick.color": INK2,
-                         "axes.edgecolor": GRID, "pdf.fonttype": 42})
+                         "axes.edgecolor": GRID, "pdf.fonttype": 42,
+                         # Compressed images of few colors (the flat slab)
+                         # get black stripes in poppler.
+                         "pdf.compression": 0})
 
 
 def dough_map(P, XY, z0):

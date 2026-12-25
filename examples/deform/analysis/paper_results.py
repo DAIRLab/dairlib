@@ -37,6 +37,7 @@ EXPERIMENTS = {
     # T-082: C3 at sampled locations; s2: the fixed strokes on the same seeds and starts
     "sc3": dict(starts=["E-337"], nominal=["E-336"], centred=["E-338"],
                 cem=["E-292", "E-293", "E-294", "E-295"], ablations=["E-336", "E-339"],
+                realtime=["E-348"],  # T-085: exact QPs, every plan one period late
                 s2=dict(starts=["E-285", "E-286", "E-287", "E-288"],
                         nominal=["E-280", "E-281", "E-282", "E-283"]),
                 seeds=range(50, 55)),
@@ -46,12 +47,13 @@ EXPERIMENTS = {
 def main_table(x):
     """block title, targets, runs planned per cell, {method: experiments}"""
     cem = {"Cross-entropy search": x["cem"]} if x["cem"] else {}
+    rt = {"Ours, in real time": x["realtime"]} if x.get("realtime") else {}
     s2 = {k: {"Fixed strokes": v} for k, v in x.get("s2", {}).items()}
     return [
         ("Ten random starts, moved targets", MOVED, 10,
          {"Ours": x["starts"], **s2.get("starts", {}), "Greedy press": ["E-245"], "Told push, then press": ["E-246"]}),
         ("Nominal start, moved targets", MOVED, 10,
-         {"Ours": x["nominal"], **s2.get("nominal", {}), **cem, "Greedy press": ["E-235"],
+         {"Ours": x["nominal"], **rt, **s2.get("nominal", {}), **cem, "Greedy press": ["E-235"],
           "Told push, then press": ["E-236"]}),
         ("Nominal start, centred targets", CENTRED, 5,
          {"Ours": x["centred"], "Greedy press": ["E-237"]}),

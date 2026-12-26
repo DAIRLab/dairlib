@@ -22,14 +22,24 @@ import sys
 import numpy as np
 
 sys.path.insert(0, op.dirname(op.abspath(__file__)))
-from skin_cost_study import (DT, add_start, at, decode_c3_output,  # noqa: E402
+from skin_cost_study import (DT, R_EE, add_start, at, decode_c3_output,  # noqa: E402
                              flow, imprint, lcm, lcmt_c3_state, lcmt_material_points,
                              lcmt_sampling_c3_debug, sd, skin, slide, sr)
 
 NAMES = ["controller", "slide rule", "imprint only", "no far field"]
 
 
+def tip_radius(d):
+    """The run's own tip radius (T-073); older runs do not name it."""
+    for f in glob.glob(op.join(d, "c3_params_override", "reduced_model_params.yaml")):
+        m = re.search(r"^ee_radius:\s*([\d.]+)", open(f).read(), re.M)
+        if m:
+            return float(m.group(1))
+    return R_EE
+
+
 def steps(d):
+    r = tip_radius(d)
     _, _, config, _, _ = sr.describe(d)
     name = sr.TARGETS[re.sub(r"_(surf|nv).*", "", config)]
     target = sd.MeshTarget(sd.load_obj(op.join(sr.TARGET_DIR, name + ".obj")))
@@ -64,15 +74,15 @@ def steps(d):
         press = -e[2] >= 0.7 * np.linalg.norm(e)
         h = np.r_[0, 0, 1.0] if press else np.r_[e[:2], 0] / np.linalg.norm(e[:2])
         S = skin(P0, n[0], n[-1])
-        start = [S if press else slide(S, ee, d0=1.0),
-                 P0 if press else slide(P0, ee), P0, S]
+        start = [S if press else slide(S, ee, d0=1.0, r=r),
+                 P0 if press else slide(P0, ee, r=r), P0, S]
         base = t2(P0)
         # T-074: a sideways stroke that starts over the dough is a drag.
         under = (np.linalg.norm((P0 - ee[0])[:, :2], axis=1) < 0.01) & (P0[:, 2] < ee[0][2])
         kind = 1 if press else 2 if under.any() else 0
         row = [kind, t, base, h @ (P1 - P0).mean(0), t2(P1) - base]
         for S in start:
-            G = flow(imprint(S, ee), S, ee)
+            G = flow(imprint(S, ee, r), S, ee, r)
             row += [h @ (G - P0).mean(0), t2(G) - base]
         rows.append(row)
     return np.array(rows, float).reshape(-1, 5 + 2 * len(NAMES))

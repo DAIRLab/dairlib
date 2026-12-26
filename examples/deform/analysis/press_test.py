@@ -105,8 +105,11 @@ def block(name, t, pts):
 
 
 def main():
+    global R_EE
     p = argparse.ArgumentParser()
     p.add_argument("--lcm_url", default=None)
+    p.add_argument("--radius", type=float, default=R_EE,
+                   help="of the tip [m]; as run_sim_headless.sh --tool-radius")
     p.add_argument("--speed", type=float, default=0.005, help="[m/s]")
     p.add_argument("--depth", type=float, default=0.02,
                    help="[m] below the initial top")
@@ -159,6 +162,7 @@ def main():
     p.add_argument("--squeeze-sides", type=int, nargs="+", default=[270],
                    help="[deg] outward normals of the target's faces to push on")
     a, _ = p.parse_known_args()
+    R_EE = a.radius
     lc = lcm.LCM(a.lcm_url) if a.lcm_url else lcm.LCM()
     st = {"top": None, "xy": None}
 

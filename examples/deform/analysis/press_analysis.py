@@ -64,11 +64,14 @@ def load(run):
 
 
 def main():
+    global R_EE
     p = argparse.ArgumentParser()
     p.add_argument("run")
     p.add_argument("--every", type=int, default=2, help="print every n-th interval")
     p.add_argument("--csv", default=None)
+    p.add_argument("--radius", type=float, default=R_EE)
     a = p.parse_args()
+    R_EE = a.radius
     ids = body_ids(a.run)
     ee = [ids[n] for n in ("end_effector_tip", "end_effector_peg",
                            "end_effector_flange") if n in ids]

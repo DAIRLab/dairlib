@@ -228,7 +228,8 @@ int DoMain(int argc, char* argv[]) {
           deform_controller_params.reduced_model_params
               .lcs_node_collision_radius,
           deform_controller_params.reduced_model_params.ee_effective_mass
-              .value_or(-1));
+              .value_or(-1),
+          deform_controller_params.reduced_model_params.tip_radius());
   // T-079: the walls, as fixed boxes.
   const vector<vector<double>> walls =
       deform_controller_params.reduced_model_params.walls.value_or(

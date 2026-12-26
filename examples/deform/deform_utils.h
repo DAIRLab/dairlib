@@ -120,13 +120,13 @@ void SetDefaultSpringDamperPositions(
 
 /// Add LCS models to the plant for the deformable graph network demo.  This
 /// adds the floating spherical EE, deformable nodes, a ground, and optionally
-/// a box.
+/// a box.  ee_radius replaces the radius of the EE sphere (T-073).
 std::vector<drake::multibody::ModelInstanceIndex>
 AddLCSModelsForDeformableToPlant(
     drake::multibody::MultibodyPlant<double>* plant,
     drake::geometry::SceneGraph<double>* scene_graph, const int& n_nodes,
     const bool& include_box, double node_collision_radius = -1,
-    double ee_effective_mass = -1);
+    double ee_effective_mass = -1, double ee_radius = 0.0195);
 
 /// Add the deformable LCS model to the plant for the deformable graph network
 /// demo.  This adds the deformable nodes, each left at the point-model URDF's

@@ -60,6 +60,10 @@ struct ReducedModelParams {
   std::optional<double> ninth_vertex_softness;
   // T-022: LCS node collision sphere radius [m]; <= 0 keeps the URDF's 1 cm.
   double lcs_node_collision_radius{-1};
+  // T-073: radius of the spherical tip [m].  Default: that of
+  // end_effector_full.urdf.  The simulator needs the same tip
+  // (run_sim_headless.sh --tool-radius).
+  std::optional<double> ee_radius;
   // T-054: mass of the LCS end effector [kg], without gravity.  The OSC
   // cancels gravity and tracks the EE's acceleration, so a force on the real EE
   // moves the Franka's operational-space mass (7-27 kg at the dough poses,
@@ -96,6 +100,8 @@ struct ReducedModelParams {
   double mass;
   double density;  // reduced-model density [kg/m^3]
 
+  double tip_radius() const { return ee_radius.value_or(0.0195); }
+
   int num_nodes() const {
     return support_directions.cols() + (use_ninth_vertex ? 1 : 0);
   }
@@ -121,6 +127,7 @@ struct ReducedModelParams {
     a->Visit(DRAKE_NVP(ninth_vertex_min_yield));
     a->Visit(DRAKE_NVP(ninth_vertex_softness));
     a->Visit(DRAKE_NVP(lcs_node_collision_radius));
+    a->Visit(DRAKE_NVP(ee_radius));
     a->Visit(DRAKE_NVP(ee_effective_mass));
     a->Visit(DRAKE_NVP(ee_contacts_ninth_vertex_only));
     a->Visit(DRAKE_NVP(walls));

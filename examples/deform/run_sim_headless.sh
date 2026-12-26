@@ -4,7 +4,7 @@
 # duration.
 #
 # Usage (from anywhere; run inside tmux, since runs take minutes):
-#   examples/deform/run_sim_headless.sh <wall_seconds> [--visualizer] [--lockstep <dt>] [--plan-delay] [--sim-end <s>] [--c3-params <yaml>] [--gdb-controller] [--seed <n>] [--lcm-port <port>] [--omp-threads <n>] [--driver "<cmd>"] [--sim-param "key: value"]... [--start <k>] [--note "<text>"]
+#   examples/deform/run_sim_headless.sh <wall_seconds> [--visualizer] [--lockstep <dt>] [--plan-delay] [--sim-end <s>] [--c3-params <yaml>] [--gdb-controller] [--seed <n>] [--lcm-port <port>] [--omp-threads <n>] [--driver "<cmd>"] [--sim-param "key: value"]... [--start <k>] [--tool-radius <m>] [--note "<text>"]
 #
 # <wall_seconds> is a wall-clock cap.  With --sim-end <s> (lockstep only) the
 # simulator exits after <s> seconds of sim time, which ends the run early, so
@@ -29,6 +29,8 @@
 # --sim-param "key: value" (repeatable): replace a key of the simulator's
 # elastoplastic_sim_params.yaml or mpm_params.yaml for this run only.  The
 # run's copies are in <run dir>/sim_res/ (T-068, T-069).
+# --tool-radius <m>: radius of the simulated spherical tip (T-073).  Use a
+# parameter set whose reduced_model_params.yaml has the same ee_radius.
 # --start <k>: random starting condition k of analysis/start_conditions.py.
 #
 # --seed <n>: seed the controller's sampling random engine (default: random).
@@ -80,6 +82,7 @@ while [[ $# -gt 0 ]]; do
     --omp-threads) SIM_ENV="OMP_NUM_THREADS=$2"; shift ;;
     --driver) DRIVER="$2"; shift ;;
     --sim-param) SIM_PARAMS+=("$2"); shift ;;
+    --tool-radius) SIM_PARAMS+=("tool_radius: $2"); shift ;;
     --start) mapfile -t -O ${#SIM_PARAMS[@]} SIM_PARAMS < <(python3 "$(dirname "${BASH_SOURCE[0]}")/analysis/start_conditions.py" "$2"); shift ;;
     *) echo "unknown argument $1"; exit 2 ;;
   esac

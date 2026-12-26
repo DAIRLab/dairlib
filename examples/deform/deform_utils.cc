@@ -210,25 +210,34 @@ void SetDefaultSpringDamperPositions(
 vector<ModelInstanceIndex> AddLCSModelsForDeformableToPlant(
     MultibodyPlant<double>* plant, SceneGraph<double>* scene_graph,
     const int& n_nodes, const bool& include_box,
-    double node_collision_radius, double ee_effective_mass) {
+    double node_collision_radius, double ee_effective_mass,
+    double ee_radius) {
   Parser parser_lcs(plant);
   parser_lcs.SetAutoRenaming(true);
-  ModelInstanceIndex ee_model_index;
+  std::ifstream in(FindResourceOrThrow(kEndEffectorSimpleModel));
+  std::stringstream buf;
+  buf << in.rdbuf();
+  std::string urdf = buf.str();
+  const auto replace_all = [&urdf](const std::string& tag,
+                                   const std::string& rep) {
+    size_t pos = urdf.find(tag);
+    DRAKE_THROW_UNLESS(pos != std::string::npos);
+    for (; pos != std::string::npos; pos = urdf.find(tag, pos + rep.size())) {
+      urdf.replace(pos, tag.size(), rep);
+    }
+  };
+  // T-073: the radius of the tip.
+  replace_all("<sphere radius=\"0.0195\"/>",
+              "<sphere radius=\"" + std::to_string(ee_radius) + "\"/>");
   if (ee_effective_mass > 0) {
     // T-054: the EE as the operational space controller moves it.
-    std::ifstream in(FindResourceOrThrow(kEndEffectorSimpleModel));
-    std::stringstream buf;
-    buf << in.rdbuf();
-    std::string urdf = buf.str();
-    const std::string tag = "<mass value=\"0.057\"/>";
-    const size_t pos = urdf.find(tag);
-    DRAKE_THROW_UNLESS(pos != std::string::npos);
-    urdf.replace(pos, tag.size(),
-                 "<mass value=\"" + std::to_string(ee_effective_mass) + "\"/>");
-    ee_model_index = parser_lcs.AddModelsFromString(urdf, "urdf")[0];
+    replace_all("<mass value=\"0.057\"/>",
+                "<mass value=\"" + std::to_string(ee_effective_mass) + "\"/>");
+  }
+  const ModelInstanceIndex ee_model_index =
+      parser_lcs.AddModelsFromString(urdf, "urdf")[0];
+  if (ee_effective_mass > 0) {
     plant->set_gravity_enabled(ee_model_index, false);
-  } else {
-    ee_model_index = parser_lcs.AddModels(kEndEffectorSimpleModel)[0];
   }
   parser_lcs.AddModels(kGroundModel);
 

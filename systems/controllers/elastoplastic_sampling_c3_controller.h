@@ -279,7 +279,7 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   static constexpr char kDrag{4};  // T-074, (force, direction [rad])
   std::vector<char> candidate_is_push_;
   static constexpr int kMaxPushLatchPlans{8};
-  double press_floor_offset_{0.0175};
+  double press_floor_offset_{0.0175};  // default: EE radius - 2 mm
   bool press_commit_{false};
   // The committed press (index into press_candidates_) and its age in plans.
   mutable int press_latch_{-1};
@@ -310,7 +310,8 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   static constexpr double kTopGrid{0.001};
   Eigen::Vector2d target_top_grid_lo_;
   Eigen::MatrixXd target_top_grid_;
-  static constexpr double kEERadius{0.0195};
+  // T-073: radius of the EE sphere [m] (reduced_model_params.tip_radius()).
+  const double ee_radius_;
   // Mean of the target triangles' vertices, xy (as PushPlan's goal).
   Eigen::Vector2d TargetCentroidXY() const;
   // T-044: a sample beside the dough's outline (see surface_side_fraction).

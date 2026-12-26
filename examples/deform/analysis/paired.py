@@ -7,6 +7,8 @@ Differences are A minus B with a 95% bootstrap interval of the mean (pairs are
 drawn again within each target).
 
 Usage: paired.py E-336 E-280,E-281,E-282,E-283 [--logs /home/bibit/logs/2026]
+An experiment that holds several methods is split by a text in the notes,
+e.g. paired.py "E-351:SC3" "E-351:S2,".
 """
 import argparse
 import glob
@@ -22,6 +24,15 @@ def key(s):
     return s["target"], f"start {m.group(1)}" if m else s["seed"]
 
 
+def member(s, exps):
+    # Commas separate experiments, but may also end the text of a note.
+    for e in re.findall(r"E-\d+(?::[^,]*,?(?!E-))?", exps):
+        exp, _, text = e.partition(":")
+        if s["exp"] == exp and text in s["note"]:
+            return True
+    return False
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("a")
@@ -32,7 +43,7 @@ def main():
     for f in sorted(glob.glob(op.join(x.logs, "12_2*_26", "*", "score.json"))):
         s = json.load(open(f))
         for g, exps in zip(groups, (x.a, x.b)):
-            if s["exp"] in exps.split(",") and s["t_end"] >= 59:
+            if member(s, exps) and s["t_end"] >= 59:
                 g[key(s)] = s
     A, B = groups
     keys = sorted(set(A) & set(B), key=str)

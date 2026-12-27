@@ -20,7 +20,7 @@ import numpy as np
 
 
 def key(s):
-    m = re.search(r"\bstart (\d+),", s["note"])
+    m = re.search(r"\bstart ((?:ball|roll)?\d+),", s["note"])
     return s["target"], f"start {m.group(1)}" if m else s["seed"]
 
 

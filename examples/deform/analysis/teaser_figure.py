@@ -35,8 +35,8 @@ from dairlib import (lcmt_elastoplastic_network, lcmt_material_points,  # noqa: 
 from press_test import load_mesh, top_height  # noqa: E402
 
 R_EE, R_PEG, TABLE = 0.0195, 0.0127, 0.10  # end_effector_full.urdf
-DOUGH, STEEL, BOARD = [np.array(c) for c in (
-    (0.93, 0.78, 0.55), (0.50, 0.53, 0.58), (0.93, 0.93, 0.92))]
+DOUGH, STEEL, BOARD, WALL = [np.array(c) for c in (
+    (0.93, 0.78, 0.55), (0.50, 0.53, 0.58), (0.93, 0.93, 0.92), (0.66, 0.70, 0.76))]
 BLUE, ORANGE, INK = "#2a78d6", "#d1400f", "#1f1f1e"
 
 
@@ -57,10 +57,11 @@ def read(run, times):
         return before[-1] if before else msgs[0]
     out = []
     for t in times:
-        n = last(net, t)
+        n = last(net, t) if net else None  # none in the scripted baselines
         out.append((t, np.array(last(mpm, t).points, float),
                     np.array(last(ee, t).tracking_data[0].y),
-                    np.array(n.points, float), list(n.connections)))
+                    np.array(n.points, float) if n else None,
+                    list(n.connections) if n else []))
     return out
 
 
@@ -112,9 +113,10 @@ def tool(x, c):
     return np.minimum(ball, peg)
 
 
-def render(dough, c, cam, look, up, f, W, H, top):
+def render(dough, c, cam, look, up, f, W, H, top, wall=None):
     """RGB image (None without a dough) and the projection of points to
-    pixels; the peg is cut off at the height `top`."""
+    pixels; the peg is cut off at the height `top`.  `wall`: x_min, y_min,
+    x_max, y_max, z_max of a box on the board."""
     fwd = (look - cam) / np.linalg.norm(look - cam)
     right = np.cross(fwd, up)
     right /= np.linalg.norm(right)
@@ -133,8 +135,12 @@ def render(dough, c, cam, look, up, f, W, H, top):
     D /= np.linalg.norm(D, axis=1)[:, None]
 
     def scene(x):
-        return np.stack([0.7 * dough(x), np.maximum(tool(x, c), x[:, 2] - top),
-                         x[:, 2] - TABLE])
+        d = [0.7 * dough(x), np.maximum(tool(x, c), x[:, 2] - top), x[:, 2] - TABLE]
+        if wall is not None:
+            lo, hi = np.array([*wall[:2], TABLE - 0.01]), np.array(wall[2:])
+            q = np.abs(x - (lo + hi) / 2) - (hi - lo) / 2
+            d.append(np.linalg.norm(np.maximum(q, 0), axis=1) + np.minimum(q.max(1), 0))
+        return np.stack(d)
 
     def march(o, d, t, tmax, steps):
         live, near = np.arange(len(o)), np.full(len(o), np.inf)
@@ -165,7 +171,7 @@ def render(dough, c, cam, look, up, f, W, H, top):
     ao = np.ones(len(x))
     for r in (0.004, 0.009, 0.016):
         ao -= 0.28 * np.clip(1 - scene(x + r * n).min(0) / r, 0, 1)
-    base = np.stack([DOUGH, STEEL, BOARD])[which]
+    base = np.stack([DOUGH, STEEL, BOARD, WALL])[which]
     diffuse = np.clip(n @ light, 0, 1) * shadow
     color = base * (0.42 * ao + 0.68 * diffuse)[:, None]
     half = light - D[hit]

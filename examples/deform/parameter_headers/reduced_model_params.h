@@ -88,6 +88,10 @@ struct ReducedModelParams {
   // maximum to 0.  The argmax (unset or <= 0) flips between distant particles
   // when an edge or face of the dough is perpendicular to the direction.
   std::optional<double> support_softness;
+  // T-086: if set, the controller does not see the simulator's particles but a
+  // cloud filled in under a height image of the free surface, with this noise
+  // per pixel [m] (depth_observation.h).
+  std::optional<double> depth_camera_noise;
 
   // Build as matrix type when serializing.
   Eigen::Matrix3Xd support_directions;
@@ -131,6 +135,7 @@ struct ReducedModelParams {
     a->Visit(DRAKE_NVP(ee_effective_mass));
     a->Visit(DRAKE_NVP(ee_contacts_ninth_vertex_only));
     a->Visit(DRAKE_NVP(walls));
+    a->Visit(DRAKE_NVP(depth_camera_noise));
 
     // Convert vectors to matrices.
     support_directions.resize(3, support_directions_vec.size());

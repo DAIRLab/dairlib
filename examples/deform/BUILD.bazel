@@ -32,6 +32,7 @@ cc_library(
         "mpm_model_reducer.h",
     ],
     deps = [
+        ":depth_observation",
         ":ninth_vertex",
         "//examples/deform/parameter_headers:deform_params",
         "//lcm:lcm_trajectory_saver",
@@ -50,6 +51,25 @@ cc_library(
     deps = [
         "//examples/deform/parameter_headers:deform_params",
         "@drake//:drake_shared_library",
+    ],
+)
+
+cc_library(
+    name = "depth_observation",
+    srcs = ["depth_observation.cc"],
+    hdrs = ["depth_observation.h"],
+    deps = [
+        "@drake//:drake_shared_library",
+    ],
+)
+
+cc_test(
+    name = "depth_observation_test",
+    size = "small",
+    srcs = ["test_cc/depth_observation_test.cc"],
+    deps = [
+        ":depth_observation",
+        "@googletest//:gtest_main",
     ],
 )
 

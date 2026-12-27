@@ -409,5 +409,67 @@ void NinthVertexAugmenter::OutputNetwork(
   output->total_mass += connections.mass;
 }
 
+DepthCamera::DepthCamera(
+    const ReducedModelParams& params,
+    const drake::multibody::MultibodyPlant<double>& franka_plant,
+    const std::string& end_effector_name)
+    : franka_plant_(franka_plant),
+      franka_context_(franka_plant.CreateDefaultContext()),
+      end_effector_body_(franka_plant.GetBodyByName(end_effector_name)),
+      observation_([&params]() {
+        DepthObservationParams p;
+        p.noise = params.depth_camera_noise.value();
+        p.tool_radius = params.tip_radius();
+        return p;
+      }()) {
+  this->set_name("DepthCamera");
+  last_.utime = -1;
+  last_.num_points = 0;
+  material_points_input_port_ =
+      this->DeclareAbstractInputPort(
+              "lcmt_material_points",
+              drake::Value<dairlib::lcmt_material_points>{})
+          .get_index();
+  franka_state_input_port_ =
+      this->DeclareVectorInputPort(
+              "x_franka",
+              OutputVector<double>(franka_plant.num_positions(),
+                                   franka_plant.num_velocities(),
+                                   franka_plant.num_actuators()))
+          .get_index();
+  this->DeclareAbstractOutputPort("lcmt_material_points",
+                                  dairlib::lcmt_material_points(),
+                                  &DepthCamera::OutputPoints);
+}
+
+void DepthCamera::OutputPoints(const Context<double>& context,
+                               dairlib::lcmt_material_points* output) const {
+  const auto& points = this->EvalInputValue<dairlib::lcmt_material_points>(
+      context, material_points_input_port_);
+  if (points->num_points < 1) {  // nothing received yet
+    *output = *points;
+    return;
+  }
+  if (points->utime != last_.utime) {
+    const OutputVector<double>* franka_output =
+        (OutputVector<double>*)this->EvalVectorInput(context,
+                                                     franka_state_input_port_);
+    franka_plant_.SetPositions(franka_context_.get(),
+                               franka_output->GetPositions());
+    const Eigen::Vector3d tool =
+        franka_plant_.EvalBodyPoseInWorld(*franka_context_, end_effector_body_)
+            .translation();
+    const Matrix3Xd cloud =
+        observation_.Update(MaterialPointsToMatrix(*points), tool);
+    last_.utime = points->utime;
+    last_.num_points = cloud.cols();
+    last_.points.assign(cloud.cols(), std::vector<float>(3));
+    for (int i = 0; i < cloud.cols(); i++) {
+      for (int j = 0; j < 3; j++) last_.points[i][j] = cloud(j, i);
+    }
+  }
+  *output = last_;
+}
+
 }  // namespace systems
 }  // namespace dairlib

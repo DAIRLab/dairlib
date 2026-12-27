@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
 """T-081: video of several runs side by side, rendered from their LCM logs with
-the ray marcher of teaser_figure.py (no display, no simulator).  Upper row: the
-runs; lower row: their targets, from the same camera.
+the ray marcher of teaser_figure.py (no display, no simulator).  One row per
+method; last row: the targets, from the same camera.  A wall of the simulation
+(run_info.txt) is drawn; T comes from the run's curve.npz (paper_figures.py).
 
 Usage (from ~/dairlib):
   python3 examples/deform/analysis/run_video.py out.mp4 \\
       <run_dir>:box_flat75_x3:Slab <run_dir>:groove_d20_x3:Groove \\
       --speed 2 --fps 15 --end 60 --width 480 --jobs 6
+  More rows: --row "Greedy press" <run_dir>:<mesh>:<label> ...
+  supplement_video.py makes the whole supplementary video with this.
 """
 import argparse
 import multiprocessing as mp
 import os
 import os.path as op
+import re
 import subprocess
 import sys
 
@@ -60,48 +64,100 @@ def write(img, text, org, scale=0.6, color=INK):
     cv2.putText(img, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, color, 1, cv2.LINE_AA)
 
 
+def wall_of(run):
+    m = re.search(r"^sim_param: walls: \[\[(.*?)\]\]", open(op.join(run, "run_info.txt")).read(), re.M)
+    if not m:
+        return None
+    b = [float(x) for x in m.group(1).split(",")]
+    return (b[0], b[1], b[3], b[4], b[5])
+
+
+def error_of(run, t):
+    f = op.join(run, "curve.npz")
+    if not op.exists(f):
+        return None
+    c = np.load(f)
+    return float(np.interp(t, c["t"], c["T"])) if t >= c["t"][0] else None
+
+
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("out")
-    p.add_argument("runs", nargs="+", help="<run_dir>:<target mesh>:<label>")
+    p.add_argument("runs", nargs="*", help="<run_dir>:<target mesh>:<label>")
+    p.add_argument("--row", nargs="+", action="append", default=[],
+                   metavar=("NAME", "RUN"), help="a further row, with its name")
     p.add_argument("--speed", type=float, default=2)
     p.add_argument("--fps", type=int, default=15)
+    p.add_argument("--start", type=float, default=0)
     p.add_argument("--end", type=float, default=60)
     p.add_argument("--width", type=int, default=480)
     p.add_argument("--zoom", type=float, default=2.3)
     p.add_argument("--nodes", action="store_true", help="draw the reduced model")
+    p.add_argument("--no-target", action="store_true", help="no row of targets")
     p.add_argument("--jobs", type=int, default=6)
+    p.add_argument("--still", type=float, help="write one image at this time")
     a = p.parse_args()
     W, H, bar = a.width, int(0.8 * a.width) // 2 * 2, 40
-    times = np.arange(0, a.end + 1e-6, a.speed / a.fps)
-    jobs, targets, labels = [], [], []
-    for r in a.runs:
-        d, mesh, label = r.split(":")
-        frames = read(d, times)
-        V, F = load_mesh(op.join(op.dirname(op.abspath(__file__)), "../targets", mesh + ".obj"))
-        view = view_of(frames[0][1], V, W, H, a.zoom)
-        jobs.append([(P, c, n if a.nodes else None, j, V, view) for _, P, c, n, j in frames])
-        targets.append((fill(V, F), np.array([0, 0, 10.0]), None, [], V, view))
-        labels.append(label)
-    n = len(labels)
-    ff = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt",
-                           "bgr24", "-s", f"{n * W}x{2 * (H + bar)}", "-r", str(a.fps), "-i", "-",
-                           "-c:v", "libx264", "-crf", "20", "-pix_fmt", "yuv420p", a.out],
-                          stdin=subprocess.PIPE)
+    times = np.arange(a.start, a.end + 1e-6, a.speed / a.fps)
+    if a.still is not None:
+        times = np.array([a.still])
+    rows = ([["", *a.runs]] if a.runs else []) + a.row
+    n = max(len(r) - 1 for r in rows)
+    jobs, info, targets, views = [], [], [None] * n, [None] * n
+    for name, *runs in rows:
+        for k, r in enumerate(runs):
+            d, mesh, label = r.split(":")
+            frames = read(d, times)
+            V, F = load_mesh(op.join(op.dirname(op.abspath(__file__)), "../targets", mesh + ".obj"))
+            if views[k] is None:  # one camera per column
+                first = read(d, [0])[0][1] if a.start or a.still else frames[0][1]
+                views[k] = view_of(first, V, W, H, a.zoom)
+                targets[k] = (fill(V, F), np.array([0, 0, 10.0]), None, [], V,
+                              (*views[k], wall_of(d)))
+            view = (*views[k], wall_of(d))
+            jobs.append([(P, c, q if a.nodes else None, j, V, view) for _, P, c, q, j in frames])
+            info.append((name, label, d))
+        jobs += [None] * (n - len(runs))
+        info += [None] * (n - len(runs))
+    n_rows = len(rows) + (not a.no_target)
+    size = (n_rows * (H + bar), n * W, 3)
+    blank = np.full((H, W, 3), 255, np.uint8)
+    ff = None if a.still is not None else subprocess.Popen(
+        ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt",
+         "bgr24", "-s", f"{size[1]}x{size[0]}", "-r", str(a.fps), "-i", "-",
+         "-c:v", "libx264", "-crf", "20", "-pix_fmt", "yuv420p", a.out],
+        stdin=subprocess.PIPE)
     with mp.Pool(a.jobs) as pool:
-        low = np.hstack(pool.map(panel, targets))
-        work = pool.imap(panel, [f for row in zip(*jobs) for f in row], chunksize=1)
+        low = pool.map(panel, targets)
+        work = pool.imap(panel, [f for row in zip(*[j for j in jobs if j]) for f in row],
+                         chunksize=1)
         for t in times:
-            top = np.hstack([next(work) for _ in range(n)])
-            page = np.full((2 * (H + bar), n * W, 3), 255, np.uint8)
-            page[bar:bar + H], page[2 * bar + H:] = top, low
-            for k, label in enumerate(labels):
-                write(page, label, (k * W + 12, 27))
-                write(page, "Target", (k * W + 12, bar + H + 27))
-            write(page, f"{t:4.1f} s   (video at {a.speed:g}x)", (n * W - 250, 27))
-            ff.stdin.write(page.tobytes())
-    ff.stdin.close()
-    sys.exit(ff.wait())
+            page = np.full(size, 255, np.uint8)
+            for m, job in enumerate(jobs):
+                y, x = m // n * (H + bar), m % n * W
+                page[y + bar:y + bar + H, x:x + W] = next(work) if job else blank
+                if not job:
+                    continue
+                name, label, d = info[m]
+                write(page, f"{label}   {name}" if name and label else name or label,
+                      (x + 12, y + 27), 0.55)
+                T = error_of(d, t)
+                if T is not None:
+                    write(page, f"T = {T:.1f} mm", (x + W - 125, y + bar + H - 12), 0.5)
+            if not a.no_target:
+                for k in range(n):
+                    y = len(rows) * (H + bar)
+                    page[y + bar:, k * W:(k + 1) * W] = low[k]
+                    write(page, "Target", (k * W + 12, y + 27), 0.55)
+            write(page, f"{t:4.1f} s   ({a.speed:g}x)", (n * W - 135, 27), 0.5)
+            if ff:
+                ff.stdin.write(page.tobytes())
+            else:
+                cv2.imwrite(a.out, page)
+    if ff:
+        ff.stdin.close()
+        sys.exit(ff.wait())
 
 
 if __name__ == "__main__":

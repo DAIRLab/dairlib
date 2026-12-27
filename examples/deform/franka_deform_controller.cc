@@ -142,6 +142,26 @@ int DoMain(int argc, char* argv[]) {
       builder.AddSystem(LcmSubscriberSystem::Make<dairlib::lcmt_radio_out>(
           lcm_channel_params.radio_channel, &lcm));
 
+  // T-086: the particles, or what a depth camera would show of them.
+  const drake::systems::OutputPort<double>* points_port =
+      &mpm_points_sub->get_output_port();
+  if (reduced_model_params.depth_camera_noise.has_value()) {
+    auto camera = builder.AddSystem<dairlib::systems::DepthCamera>(
+        reduced_model_params, plant_franka, kEndEffectorName);
+    builder.Connect(*points_port,
+                    camera->get_input_port_lcmt_material_points());
+    builder.Connect(franka_state_receiver->get_output_port(),
+                    camera->get_input_port_franka_state());
+    points_port = &camera->get_output_port();
+    auto seen_points_publisher = builder.AddSystem(
+        LcmPublisherSystem::Make<dairlib::lcmt_material_points>(
+            "DEPTH_CAMERA_POINTS", &lcm,
+            TriggerTypeSet({TriggerType::kForced})));
+    builder.Connect(*points_port, seen_points_publisher->get_input_port());
+    std::cout << "T-086: the dough is seen through a depth camera, noise "
+              << *reduced_model_params.depth_camera_noise << " m" << std::endl;
+  }
+
   // 3) Convert MPM points to a reduced elastoplastic network model.  This
   // involves first converting the MPM points to tetrahedra, then converting to
   // an elastoplastic network.
@@ -169,7 +189,7 @@ int DoMain(int argc, char* argv[]) {
       LcmPublisherSystem::Make<dairlib::lcmt_elastoplastic_network>(
           lcm_channel_params.reduced_model_channel, &lcm,
           TriggerTypeSet({TriggerType::kForced})));
-  builder.Connect(mpm_points_sub->get_output_port(),
+  builder.Connect(*points_port,
                   mpm_to_tetrahedra->get_input_port_lcmt_material_points());
   builder.Connect(
       mpm_to_tetrahedra->get_output_port_lcmt_tetrahedra(),
@@ -189,7 +209,7 @@ int DoMain(int argc, char* argv[]) {
         *network_port,
         ninth_vertex_augmenter->get_input_port_lcmt_elastoplastic_network());
     builder.Connect(
-        mpm_points_sub->get_output_port(),
+        *points_port,
         ninth_vertex_augmenter->get_input_port_lcmt_material_points());
     builder.Connect(franka_state_receiver->get_output_port(),
                     ninth_vertex_augmenter->get_input_port_franka_state());
@@ -354,7 +374,7 @@ int DoMain(int argc, char* argv[]) {
   builder.Connect(franka_kinematics->get_output_port_lcs_state(),
                   controller->get_input_port_lcs_state());
   builder.Connect(*network_port, controller->get_input_port_elastoplastic());
-  builder.Connect(mpm_points_sub->get_output_port(),
+  builder.Connect(*points_port,
                   controller->get_input_port_material_points());
   builder.Connect(radio_sub->get_output_port(),
                   controller->get_input_port_radio());

@@ -6,6 +6,7 @@
 #include "dairlib/lcmt_elastoplastic_network.hpp"
 #include "dairlib/lcmt_material_points.hpp"
 #include "dairlib/lcmt_tetrahedra.hpp"
+#include "examples/deform/depth_observation.h"
 #include "examples/deform/ninth_vertex.h"
 #include "examples/deform/parameter_headers/reduced_model_params.h"
 
@@ -129,6 +130,38 @@ class NinthVertexAugmenter : public drake::systems::LeafSystem<double> {
   drake::systems::InputPortIndex material_points_input_port_;
   drake::systems::InputPortIndex franka_state_input_port_;
   drake::systems::OutputPortIndex network_output_port_;
+};
+
+/// T-086: replaces the particles by what a depth camera would show
+/// (DepthObservation), once per new particle message.
+class DepthCamera : public drake::systems::LeafSystem<double> {
+ public:
+  DepthCamera(const ReducedModelParams& params,
+              const drake::multibody::MultibodyPlant<double>& franka_plant,
+              const std::string& end_effector_name);
+
+  const drake::systems::InputPort<double>& get_input_port_lcmt_material_points()
+      const {
+    return this->get_input_port(material_points_input_port_);
+  }
+  const drake::systems::InputPort<double>& get_input_port_franka_state() const {
+    return this->get_input_port(franka_state_input_port_);
+  }
+
+ private:
+  void OutputPoints(const drake::systems::Context<double>& context,
+                    dairlib::lcmt_material_points* output) const;
+
+  const drake::multibody::MultibodyPlant<double>& franka_plant_;
+  std::unique_ptr<drake::systems::Context<double>> franka_context_;
+  const drake::multibody::Body<double>& end_effector_body_;
+  // The last image and its message, kept here (not in the context), as the
+  // controller keeps its plans: the diagram runs in one LCM-driven loop.
+  mutable DepthObservation observation_;
+  mutable dairlib::lcmt_material_points last_;
+
+  drake::systems::InputPortIndex material_points_input_port_;
+  drake::systems::InputPortIndex franka_state_input_port_;
 };
 
 }  // namespace systems

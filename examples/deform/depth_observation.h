@@ -16,7 +16,8 @@ namespace systems {
 /// cut off at the sphere.
 /// Reconstruction: columns of 3 x 3 pixels, at least 5 of them with material,
 /// are filled from the table to their mean height, with points about one
-/// column width apart (the spacing of the simulator's particles).  Undercuts
+/// column width apart (the spacing of the simulator's particles).  The columns
+/// are placed so that the cloud has the centroid and volume of the image.  Undercuts
 /// and the volume of the dough are not known to it.
 struct DepthObservationParams {
   double noise{0};         // [m]
@@ -41,6 +42,11 @@ class DepthObservation {
   const Eigen::MatrixXd& heights() const { return heights_; }
 
  private:
+  /// The columns that start at pixel (i0, j0), filled with points; adds their
+  /// volume to `volume`.
+  Eigen::Matrix3Xd Fill(const Eigen::MatrixXd& image, int i0, int j0,
+                        double* volume) const;
+
   const DepthObservationParams params_;
   Eigen::MatrixXd heights_;
   std::mt19937 generator_;

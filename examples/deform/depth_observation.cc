@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 namespace dairlib {
@@ -66,22 +67,63 @@ Matrix3Xd DepthObservation::Update(const Matrix3Xd& particles,
   });
   heights_ = image;
 
+  // The columns can start at 3 x 3 places on the pixel grid.  Take the one whose
+  // cloud best has the centroid and the volume of the image: columns at the edge
+  // count as full or as empty, which can otherwise shift the cloud by 1-2 mm or
+  // change its volume by 10-15%.
+  double volume = 0;
+  Eigen::Vector2d center(0, 0);
+  for (int j = 0; j < ny; j++) {
+    for (int i = 0; i < nx; i++) {
+      volume += image(i, j);
+      center += image(i, j) * Eigen::Vector2d(at(c.x_min, i), at(c.y_min, j));
+    }
+  }
+  if (volume <= 0) return Matrix3Xd(3, 0);
+  center /= volume;
+  const double pixel_area = c.pixel * c.pixel;
+  volume *= pixel_area;
+  // An error of the volume, as a displacement of all edges of a square.
+  const double edge = std::sqrt((image.array() > 0).count() * pixel_area) / 4;
+  Matrix3Xd best(3, 0);
+  double best_error = std::numeric_limits<double>::infinity();
+  for (int i0 = 0; i0 < 3; i0++) {
+    for (int j0 = 0; j0 < 3; j0++) {
+      double filled = 0;
+      const Matrix3Xd cloud = Fill(image, i0, j0, &filled);
+      if (cloud.cols() == 0) continue;
+      const double error =
+          std::hypot((cloud.topRows<2>().rowwise().mean() - center).norm(),
+                     edge * (filled / volume - 1));
+      if (error < best_error) {
+        best_error = error;
+        best = cloud;
+      }
+    }
+  }
+  return best;
+}
+
+Matrix3Xd DepthObservation::Fill(const MatrixXd& image, int i0, int j0,
+                                 double* volume) const {
+  const auto& c = params_;
   const double width = 3 * c.pixel;
   std::vector<Vector3d> points;
-  for (int a = 0; a < c.columns_x; a++) {
-    for (int b = 0; b < c.columns_y; b++) {
-      const auto block = image.block<3, 3>(3 * a, 3 * b);
+  for (int i = i0; i + 3 <= image.rows(); i += 3) {
+    for (int j = j0; j + 3 <= image.cols(); j += 3) {
+      const auto block = image.block<3, 3>(i, j);
       const int full = (block.array() > 0).count();
       if (full < 5) continue;
       const double top = block.sum() / full;
+      *volume += top * width * width;
       // Points stand at the middle of the pixels with material, not of the
-      // column, so that the cloud does not shift with the grid.
+      // column.
       double x = 0, y = 0;
-      for (int i = 0; i < 3; i++) {
-        for (int j = 0; j < 3; j++) {
-          if (block(i, j) <= 0) continue;
-          x += at(c.x_min, 3 * a + i) / full;
-          y += at(c.y_min, 3 * b + j) / full;
+      for (int a = 0; a < 3; a++) {
+        for (int b = 0; b < 3; b++) {
+          if (block(a, b) <= 0) continue;
+          x += (c.x_min + (i + a + 0.5) * c.pixel) / full;
+          y += (c.y_min + (j + b + 0.5) * c.pixel) / full;
         }
       }
       const int n = std::max(1, static_cast<int>(std::round(top / width)));

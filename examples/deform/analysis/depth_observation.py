@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """T-086: what would the planner see if cameras above the table saw only the
-free surface of the dough?  Python prototype of depth_observation.cc, checked
+free surface of the dough?  Python prototype of depth_observation.cc (which also
+aligns the columns with the centroid and volume of the image), checked
 on logged runs.
 
 Camera: height of the surface on a grid of PIXEL, the top of balls of radius

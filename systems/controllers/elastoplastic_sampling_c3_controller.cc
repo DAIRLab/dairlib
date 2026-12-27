@@ -186,6 +186,23 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
     }
   }
 
+  // T-087: SampleIsAcceptable drops samples outside the workspace without a
+  // word; with a small tip that was every sample beside the dough.
+  if (shape_target_.has_value() && sampling_params_.filter_samples_for_safety &&
+      elastoplastic_sc3_options_.surface_side_fraction.value_or(0) > 0) {
+    const double side_z =
+        shape_target_->lo()(2) +
+        elastoplastic_sc3_options_.surface_side_height.value_or(0.025);
+    const double lowest = elastoplastic_sc3_options_.workspace_limits[2][3] +
+                          elastoplastic_sc3_options_.workspace_margins;
+    if (side_z < lowest - 1e-9) {
+      throw std::runtime_error(
+          "surface_side_height puts every sample beside the dough at z = " +
+          std::to_string(side_z) + " m, below the workspace limit plus margin " +
+          std::to_string(lowest) + " m");
+    }
+  }
+
   // T-032: candidate press plans.
   if (elastoplastic_sc3_options_.candidate_press_forces.has_value() &&
       elastoplastic_sc3_options_.candidate_press_depths.has_value()) {

@@ -7,8 +7,14 @@ turned about the vertical by up to 45 degrees (every orientation, by symmetry),
 and its sides are 5 to 7.2 cm at the nominal volume of 216 cm^3.  Its underside
 starts at the nominal height.
 
-Usage: start_conditions.py <k>   prints, one per line, the simulator parameters
-                                 of start k (0 to 9) for run_sim_headless.sh --sim-param
+T-089: ball0..ball4 and roll0..roll4 (drawn Dec 27 from another fixed seed, also
+before any run with them) have the same volume but a round shape: a ball of 7.4 cm
+diameter, and a roll of 10 cm length and 5.2 cm diameter.  Same range of centers;
+the roll points in any direction.
+
+Usage: start_conditions.py <k>   prints, one per line, the simulator parameters of
+                                 start k (0 to 9, ball0, roll0, ...) for
+                                 run_sim_headless.sh --sim-param
        start_conditions.py       prints a table
 """
 import sys
@@ -32,18 +38,35 @@ def starts():
     return out
 
 
+def round_starts():
+    rng = np.random.default_rng(89)
+    ball = np.full(3, (6 * SIDE ** 3 / np.pi) ** (1 / 3))
+    length = 0.10
+    d = np.sqrt(4 * SIDE ** 3 / (np.pi * length))
+    out = {}
+    for k in range(5):
+        for name, shape, s in [("ball", "ellipsoid", ball),
+                               ("roll", "cylinder", np.array([length, d, d]))]:
+            xy = CENTER + rng.uniform(-0.015, 0.015, 2)
+            yaw = rng.uniform(-np.pi / 2, np.pi / 2)
+            out[f"{name}{k}"] = (xy, yaw, s, shape)
+    return out
+
+
 def main():
-    S = starts()
+    S = {str(k): (*v, "box") for k, v in enumerate(starts())} | round_starts()
     if len(sys.argv) < 2:
-        for k, (xy, yaw, s) in enumerate(S):
+        for k, (xy, yaw, s, shape) in S.items():
             print(f"{k}: center ({100 * xy[0]:.1f}, {100 * xy[1]:.1f}) cm, yaw "
                   f"{np.degrees(yaw):5.1f} deg, sides "
-                  + " x ".join(f"{100 * v:.1f}" for v in s) + " cm")
+                  + " x ".join(f"{100 * v:.1f}" for v in s) + f" cm, {shape}")
         return
-    xy, yaw, s = S[int(sys.argv[1])]
+    xy, yaw, s, shape = S[sys.argv[1]]
     print(f"q_init_object: [{np.cos(yaw / 2):.6f}, 0, 0, {np.sin(yaw / 2):.6f}, "
           f"{xy[0]:.5f}, {xy[1]:.5f}, {BOTTOM + s[2] / 2:.5f}]")
     print("object_half_widths: [" + ", ".join(f"{v / 2:.5f}" for v in s) + "]")
+    if shape != "box":
+        print(f"object_shape: {shape}")
 
 
 if __name__ == "__main__":

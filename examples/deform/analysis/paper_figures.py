@@ -30,6 +30,7 @@ import numpy as np  # noqa: E402
 from scipy.spatial import cKDTree  # noqa: E402
 
 sys.path.insert(0, op.dirname(op.abspath(__file__)))
+import run_dirs  # noqa: E402
 import shape_distance as sd  # noqa: E402
 import shape_metrics as sm  # noqa: E402
 from height_error import BIAS, HeightTarget  # noqa: E402
@@ -93,7 +94,7 @@ def curve(run):
 
 def collect(logs, exps, jobs):
     found = {}
-    for info in sorted(glob.glob(op.join(logs, "12_[23]*_26", "*", "run_info.txt"))):
+    for info in run_dirs.files("run_info.txt", logs):
         d = op.dirname(info)
         note = re.search(r"^note: ((E-\d+).*)$", open(info).read(), re.M)
         sim = op.join(d, "proc_simulator.txt")
@@ -284,7 +285,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("out")
     ap.add_argument("--set", default="starts", choices=[*SETS, *WALL])
-    ap.add_argument("--logs", default="/home/bibit/logs/2026")
+    ap.add_argument("--logs", default=run_dirs.LOGS)
     ap.add_argument("--jobs", type=int, default=2)
     a = ap.parse_args()
     if a.set in WALL:

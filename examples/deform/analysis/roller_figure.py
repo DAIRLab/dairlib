@@ -8,7 +8,6 @@ Usage (from ~/dairlib, after score_runs.py on the runs):
 """
 import argparse
 import concurrent.futures
-import glob
 import json
 import os.path as op
 import sys
@@ -20,6 +19,7 @@ import numpy as np  # noqa: E402
 
 HERE = op.dirname(op.abspath(__file__))
 sys.path.insert(0, HERE)
+import run_dirs  # noqa: E402
 from run_video import panel, view_of  # noqa: E402
 from teaser_figure import load_mesh, read  # noqa: E402
 
@@ -33,10 +33,10 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--exp", default="E-366: SC3")
     ap.add_argument("--time", type=float, default=4, help="[s] of the top row")
-    ap.add_argument("--logs", default="/home/bibit/logs/2026")
+    ap.add_argument("--logs", default=run_dirs.LOGS)
     ap.add_argument("--width", type=int, default=520, help="[px] per panel")
     a = ap.parse_args()
-    scores = [(f, json.load(open(f))) for f in glob.glob(a.logs + "/12_[23]*_26/*/score.json")]
+    scores = [(f, json.load(open(f))) for f in run_dirs.files("score.json", a.logs)]
     scores = [(op.dirname(f), s) for f, s in scores if s["note"].startswith(a.exp)]
     jobs, T = [], []
     for mesh, label in TARGETS:

@@ -23,6 +23,7 @@ import numpy as np  # noqa: E402
 from scipy.spatial import cKDTree  # noqa: E402
 
 sys.path.insert(0, op.dirname(op.abspath(__file__)))
+import run_dirs  # noqa: E402
 import shape_distance as sd  # noqa: E402
 import shape_metrics as sm  # noqa: E402
 from height_error import BIAS  # noqa: E402
@@ -46,11 +47,11 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--ours", default="E-361")
     ap.add_argument("--told", default="E-362")
-    ap.add_argument("--logs", default="/home/bibit/logs/2026")
+    ap.add_argument("--logs", default=run_dirs.LOGS)
     ap.add_argument("--any", action="store_true", help="development runs")
     a = ap.parse_args()
     runs = {}
-    for f in sorted(glob.glob(op.join(a.logs, "12_*/*/score.json"))):
+    for f in run_dirs.files("score.json", a.logs):
         s = json.load(open(f))
         m = re.search(r"(?:final start|dev) ((?:ball|roll)\d*)", s.get("note", ""))
         if not m or s["t_end"] < 59:

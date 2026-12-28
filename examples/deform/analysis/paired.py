@@ -6,17 +6,18 @@ Reads the score.json of runs that score_runs.py or paper_results.py has scored.
 Differences are A minus B with a 95% bootstrap interval of the mean (pairs are
 drawn again within each target).
 
-Usage: paired.py E-336 E-280,E-281,E-282,E-283 [--logs /home/bibit/logs/2026]
+Usage: paired.py E-336 E-280,E-281,E-282,E-283 [--logs /home/bibit/logs]
 An experiment that holds several methods is split by a text in the notes,
 e.g. paired.py "E-351:SC3" "E-351:S2,".
 """
 import argparse
-import glob
 import json
 import os.path as op
 import re
 
 import numpy as np
+
+import run_dirs
 
 
 def key(s):
@@ -37,10 +38,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("a")
     ap.add_argument("b")
-    ap.add_argument("--logs", default="/home/bibit/logs/2026")
+    ap.add_argument("--logs", default=run_dirs.LOGS)
     x = ap.parse_args()
     groups = [{}, {}]
-    for f in sorted(glob.glob(op.join(x.logs, "12_[23]*_26", "*", "score.json"))):
+    for f in run_dirs.files("score.json", x.logs):
         s = json.load(open(f))
         for g, exps in zip(groups, (x.a, x.b)):
             if member(s, exps) and s["t_end"] >= 59:

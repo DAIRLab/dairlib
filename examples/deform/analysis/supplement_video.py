@@ -20,6 +20,7 @@ import numpy as np
 
 HERE = op.dirname(op.abspath(__file__))
 sys.path.insert(0, HERE)
+import run_dirs  # noqa: E402
 from paper_figures import SETS, TARGETS, WALL, collect  # noqa: E402
 
 SIZE = (1440, 1312)  # w, h of the video
@@ -46,7 +47,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("out")
-    p.add_argument("--logs", default="/home/bibit/logs/2026")
+    p.add_argument("--logs", default=run_dirs.LOGS)
     p.add_argument("--jobs", type=int, default=14, help="processes, over all parts")
     p.add_argument("--still", type=float, help="only one image per part, at this time")
     a = p.parse_args()

@@ -7,10 +7,9 @@ Cells without runs say \\pending{}, cells with fewer runs than planned carry the
 number of runs.  Intervals are 95% bootstrap intervals of the mean; differences
 are paired by seed or by starting condition.
 
-Usage: paper_results.py <out dir> [--logs /home/bibit/logs/2026] [--jobs 2] [--version surf21 | surf22 | sc3]
+Usage: paper_results.py <out dir> [--logs /home/bibit/logs] [--jobs 2] [--version surf21 | surf22 | sc3]
 """
 import argparse
-import glob
 import multiprocessing as mp
 import os
 import os.path as op
@@ -20,6 +19,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, op.dirname(op.abspath(__file__)))
+import run_dirs  # noqa: E402
 from score_runs import score  # noqa: E402
 
 MOVED = ["box_flat75_x3", "groove_d20_x3", "cross_d20_y3", "bowl_d20_xy25"]
@@ -123,7 +123,7 @@ def ci(v, n=10000):
 def runs(logs, wanted):
     """One finished run per note, for the wanted experiments."""
     out = {}
-    for info in sorted(glob.glob(op.join(logs, "12_[23]*_26", "*", "run_info.txt"))):
+    for info in run_dirs.files("run_info.txt", logs):
         d = op.dirname(info)
         note = re.search(r"^note: ((E-\d+).*)$", open(info).read(), re.M)
         sim = op.join(d, "proc_simulator.txt")
@@ -150,7 +150,7 @@ def cell(rs, planned, key="Tf", digits=2):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("out")
-    ap.add_argument("--logs", default="/home/bibit/logs/2026")
+    ap.add_argument("--logs", default=run_dirs.LOGS)
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--version", default="surf21", choices=EXPERIMENTS)
     ap.add_argument("--sc3", default="s6u10", help="version of SC3 (make_sc3_configs.sh)")

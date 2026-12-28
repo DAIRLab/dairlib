@@ -5,7 +5,7 @@ Per group and target, means over the runs at a few times: T, T after the
 horizontal shift of the dough that lowers it most (what is left is shape), and
 the length of that shift [mm].  Reads runs that score_runs.py has scored.
 
-Usage (from /home/bibit/logs/2026):
+Usage:
   placement_error.py "E-341:friction x0.5," E-337 [--starts 0,2,4,6,8] [--times 0.5,30,59.9]
 A group is an experiment, or an experiment and a text in its notes.
 """
@@ -21,6 +21,7 @@ import numpy as np
 from scipy.optimize import minimize
 
 sys.path.insert(0, op.dirname(op.abspath(__file__)))
+import run_dirs  # noqa: E402
 import score_runs as sr  # noqa: E402
 import shape_distance as sd  # noqa: E402
 import shape_metrics as sm  # noqa: E402
@@ -51,7 +52,7 @@ def main():
     x = ap.parse_args()
     times = [float(t) for t in x.times.split(",")]
     starts = x.starts and x.starts.split(",")
-    scores = [(op.dirname(f), json.load(open(f))) for f in sorted(glob.glob("12_[23]*_26/*/score.json"))]
+    scores = [(op.dirname(f), json.load(open(f))) for f in run_dirs.files("score.json")]
     for g in x.groups:
         exp, _, text = g.partition(":")
         jobs = []

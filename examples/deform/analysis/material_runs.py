@@ -7,15 +7,15 @@ Writes material_runs.tex: per change, mean final T, runs that reach 6 mm, and
 the mean difference from the original material with a 95% bootstrap interval
 (pairs are drawn again within each target).  Reads runs scored by score_runs.py.
 
-Usage: material_runs.py [<paper>/results] [--logs /home/bibit/logs/2026]
+Usage: material_runs.py [<paper>/results] [--logs /home/bibit/logs]
 """
 import argparse
-import glob
 import json
 import os.path as op
 
 import numpy as np
 
+import run_dirs
 from paired import key
 
 CHANGES = [("friction x0.5,", r"Friction $\times 0.5$"), ("friction x2,", r"Friction $\times 2$"),
@@ -25,10 +25,10 @@ CHANGES = [("friction x0.5,", r"Friction $\times 0.5$"), ("friction x2,", r"Fric
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("out", nargs="?")
-    ap.add_argument("--logs", default="/home/bibit/logs/2026")
+    ap.add_argument("--logs", default=run_dirs.LOGS)
     x = ap.parse_args()
     runs = {e: {} for e in ("E-341", "E-354", "E-251", "E-337", "E-246")}
-    for f in sorted(glob.glob(op.join(x.logs, "12_[23]*_26", "*", "score.json"))):
+    for f in run_dirs.files("score.json", x.logs):
         s = json.load(open(f))
         if s["exp"] in runs and s["t_end"] >= 59:
             change = next((c for c, _ in CHANGES if c in s["note"]), None)

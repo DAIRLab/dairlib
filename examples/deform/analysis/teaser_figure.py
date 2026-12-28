@@ -73,9 +73,15 @@ def read(run, times):
     out = []
     for t in times:
         n = last(net, t) if net else None  # none in the scripted baselines
-        c = np.array(last(ee, t).tracking_data[0].y)
-        out.append((t, np.array(last(mpm, t).points, float),
-                    c if half is None else np.stack([c - half, c + half]),
+        d = last(ee, t)
+        c = np.array(d.tracking_data[0].y)
+        if half is not None:  # T-091: the roller may turn
+            q = d.tracking_data[d.tracking_data_names.index(
+                "end_effector_orientation_target")].y
+            v = 2 * np.cross(q[1:], half)
+            axis = half + q[0] * v + np.cross(q[1:], v)
+            c = np.stack([c - axis, c + axis])
+        out.append((t, np.array(last(mpm, t).points, float), c,
                     np.array(n.points, float) if n else None,
                     list(n.connections) if n else []))
     return out

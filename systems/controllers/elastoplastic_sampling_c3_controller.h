@@ -247,8 +247,8 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   // Axis-aligned box of the fixed hex node targets.  p's target is the point
   // of shape_target_'s surface (this box, or target_mesh_file) closest to the
   // sample's EE.
-  Eigen::Vector3d target_box_lo_;
-  Eigen::Vector3d target_box_hi_;
+  mutable Eigen::Vector3d target_box_lo_;
+  mutable Eigen::Vector3d target_box_hi_;
 
   // T-008: full-shape sample-ranking cost (shape_ranking_cost_scale > 0).
   double shape_ranking_cost_scale_{0};
@@ -268,8 +268,24 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   std::optional<FlowField> flow_field_;        // T-076
   std::vector<Eigen::AlignedBox3d> walls_;     // T-079
   double flow_field_bias_{0};                  // T-076
-  Eigen::Vector2d target_centroid_{0, 0};
-  std::optional<ShapeTarget> shape_target_;
+  mutable Eigen::Vector2d target_centroid_{0, 0};
+  mutable std::optional<ShapeTarget> shape_target_;
+  // Sets all of the above from the target's nodes and mesh (the box of the
+  // nodes without a mesh), and target_top_grid_ from shape_target_.
+  void LoadTarget(const std::vector<Eigen::Vector3d>& nodes,
+                  const std::optional<std::string>& mesh_file);
+  void FillTargetTopGrid();
+  // T-092: everything computed from the target, per phase of goal_sequence
+  // (empty without that option).  UsePhase makes one of them the target.
+  struct Target {
+    Eigen::Vector3d box_lo, box_hi;
+    ShapeTarget shape;
+    Eigen::Vector2d centroid, top_grid_lo;
+    Eigen::MatrixXd top_grid;
+  };
+  std::vector<Target> phases_;
+  mutable int phase_{0};
+  void UsePhase(int phase) const;
   // Sum over plan steps of scale * n_hex * Q_node(t) * E(S(x_t), target).
   double ShapeRankingCost(const std::vector<Eigen::VectorXd>& XX,
                           const std::vector<Eigen::MatrixXd>& Q_cost) const;
@@ -311,8 +327,8 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   // Target top heights on a kTopGrid grid from target_top_grid_lo_ (-inf: no
   // target there); filled when press_tool_floor_ is set.
   static constexpr double kTopGrid{0.001};
-  Eigen::Vector2d target_top_grid_lo_;
-  Eigen::MatrixXd target_top_grid_;
+  mutable Eigen::Vector2d target_top_grid_lo_{0, 0};
+  mutable Eigen::MatrixXd target_top_grid_;
   // T-073: radius of the EE sphere [m] (reduced_model_params.tip_radius()).
   const double ee_radius_;
   // T-090: the whole tip, a sphere or a roller of that radius (at the start, if

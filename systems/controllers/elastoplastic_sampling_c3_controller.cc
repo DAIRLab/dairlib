@@ -94,14 +94,6 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
     DRAKE_DEMAND(static_cast<int>(
                      goal_params_.fixed_node_targets_vector.size()) >=
                  n_hex_nodes_);
-    target_box_lo_ = goal_params_.fixed_node_targets_vector[0];
-    target_box_hi_ = goal_params_.fixed_node_targets_vector[0];
-    for (int i = 1; i < n_hex_nodes_; i++) {
-      target_box_lo_ =
-          target_box_lo_.cwiseMin(goal_params_.fixed_node_targets_vector[i]);
-      target_box_hi_ =
-          target_box_hi_.cwiseMax(goal_params_.fixed_node_targets_vector[i]);
-    }
     for (const vector<double>& wall : reduced_model_params_.walls.value_or(
              vector<vector<double>>{})) {
       DRAKE_THROW_UNLESS(wall.size() == 6);
@@ -109,32 +101,12 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
                           Vector3d(wall[3], wall[4], wall[5]));
       DRAKE_THROW_UNLESS((walls_.back().sizes().array() > 0).all());
     }
-    Eigen::Matrix3Xd node_targets(3, n_hex_nodes_);
-    for (int i = 0; i < n_hex_nodes_; i++) {
-      node_targets.col(i) = goal_params_.fixed_node_targets_vector[i];
-    }
-    if (elastoplastic_sc3_options_.target_mesh_file.has_value()) {
-      shape_target_.emplace(ShapeTarget::FromObjFile(
-          *elastoplastic_sc3_options_.target_mesh_file));
-      std::cout << "Target shape: mesh "
-                << *elastoplastic_sc3_options_.target_mesh_file << " ("
-                << shape_target_->triangles().size() << " triangles, box "
-                << shape_target_->lo().transpose() << " to "
-                << shape_target_->hi().transpose() << ")" << std::endl;
-      if (!shape_target_->lo().isApprox(target_box_lo_, 1e-3) ||
-          !shape_target_->hi().isApprox(target_box_hi_, 1e-3)) {
-        std::cout << "  warning: the hex node targets span "
-                  << target_box_lo_.transpose() << " to "
-                  << target_box_hi_.transpose() << std::endl;
-      }
-    } else {
-      shape_target_.emplace(node_targets);
-    }
+    LoadTarget(goal_params_.fixed_node_targets_vector,
+               elastoplastic_sc3_options_.target_mesh_file);
     full_shape_ranking_cost_ =
         elastoplastic_sc3_options_.full_shape_ranking_cost.value_or(false);
     if (full_shape_ranking_cost_) {
       DRAKE_THROW_UNLESS(shape_ranking_cost_scale_ > 0);
-      shape_target_->PrepareParticleDistance();
       full_shape_terminal_cost_ =
           elastoplastic_sc3_options_.full_shape_terminal_cost.value_or(false);
       full_shape_node_motion_ =
@@ -143,7 +115,6 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
           elastoplastic_sc3_options_.full_shape_centroid_weight.value_or(0);
       DRAKE_THROW_UNLESS(full_shape_centroid_weight_ >= 0);
       if (full_shape_centroid_weight_ > 0) {
-        target_centroid_ = shape_target_->VolumeCentroid().head(2);
         std::cout << "T-075: adding " << full_shape_centroid_weight_
                   << " x the squared distance of the dough's centroid from "
                   << target_centroid_.transpose() << std::endl;
@@ -293,21 +264,7 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
             ee_radius_ - 0.002);
     press_tool_floor_ =
         elastoplastic_sc3_options_.candidate_press_tool_floor.value_or(false);
-    if (press_tool_floor_) {
-      target_top_grid_lo_ =
-          shape_target_->lo().head(2) + Vector2d::Constant(1e-5);
-      const Vector2d span = shape_target_->hi().head(2) - target_top_grid_lo_;
-      target_top_grid_.resize(static_cast<int>(span(0) / kTopGrid) + 1,
-                              static_cast<int>(span(1) / kTopGrid) + 1);
-      for (int i = 0; i < target_top_grid_.rows(); i++) {
-        for (int j = 0; j < target_top_grid_.cols(); j++) {
-          target_top_grid_(i, j) =
-              TargetTopZ(target_top_grid_lo_(0) + i * kTopGrid,
-                         target_top_grid_lo_(1) + j * kTopGrid)
-                  .value_or(-std::numeric_limits<double>::infinity());
-        }
-      }
-    }
+    FillTargetTopGrid();
     press_commit_ =
         elastoplastic_sc3_options_.candidate_press_commit.value_or(false);
     const int n_push = press_candidates_.size() -
@@ -328,6 +285,24 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
     std::cout << "T-035: reposition when the current plan predicts less than "
               << 100 * plan_holds_margin_ << "% improvement over holding"
               << std::endl;
+  }
+
+  if (goal_params_.goal_sequence.has_value()) {  // T-092
+    DRAKE_THROW_UNLESS(elastoplastic_sc3_options_.target_mesh_file.has_value() &&
+                       shape_target_.has_value());
+    const auto store = [this]() {
+      phases_.push_back({target_box_lo_, target_box_hi_, *shape_target_,
+                         target_centroid_, target_top_grid_lo_,
+                         target_top_grid_});
+    };
+    store();
+    for (const GoalPhase& phase : *goal_params_.goal_sequence) {
+      std::cout << "T-092: from " << phase.start_time << " s on:" << std::endl;
+      LoadTarget(phase.node_targets, phase.target_mesh_file);
+      FillTargetTopGrid();
+      store();
+    }
+    UsePhase(0);
   }
 
   // Edit some of the work of the parent constructor.
@@ -424,6 +399,62 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
   std::cout << "Initialized ElastoPlasticSC3Controller" << std::endl;
 }
 
+void ElastoPlasticSC3Controller::LoadTarget(
+    const vector<Vector3d>& nodes, const std::optional<std::string>& mesh_file) {
+  Eigen::Matrix3Xd node_targets(3, n_hex_nodes_);
+  for (int i = 0; i < n_hex_nodes_; i++) node_targets.col(i) = nodes.at(i);
+  target_box_lo_ = node_targets.rowwise().minCoeff();
+  target_box_hi_ = node_targets.rowwise().maxCoeff();
+  if (mesh_file.has_value()) {
+    shape_target_.emplace(ShapeTarget::FromObjFile(*mesh_file));
+    std::cout << "Target shape: mesh " << *mesh_file << " ("
+              << shape_target_->triangles().size() << " triangles, box "
+              << shape_target_->lo().transpose() << " to "
+              << shape_target_->hi().transpose() << ")" << std::endl;
+    if (!shape_target_->lo().isApprox(target_box_lo_, 1e-3) ||
+        !shape_target_->hi().isApprox(target_box_hi_, 1e-3)) {
+      std::cout << "  warning: the hex node targets span "
+                << target_box_lo_.transpose() << " to "
+                << target_box_hi_.transpose() << std::endl;
+    }
+  } else {
+    shape_target_.emplace(node_targets);
+  }
+  if (elastoplastic_sc3_options_.full_shape_ranking_cost.value_or(false)) {
+    shape_target_->PrepareParticleDistance();
+    if (elastoplastic_sc3_options_.full_shape_centroid_weight.value_or(0) > 0) {
+      target_centroid_ = shape_target_->VolumeCentroid().head(2);
+    }
+  }
+}
+
+void ElastoPlasticSC3Controller::FillTargetTopGrid() {
+  if (!press_tool_floor_) return;
+  target_top_grid_lo_ = shape_target_->lo().head(2) + Vector2d::Constant(1e-5);
+  const Vector2d span = shape_target_->hi().head(2) - target_top_grid_lo_;
+  target_top_grid_.resize(static_cast<int>(span(0) / kTopGrid) + 1,
+                          static_cast<int>(span(1) / kTopGrid) + 1);
+  for (int i = 0; i < target_top_grid_.rows(); i++) {
+    for (int j = 0; j < target_top_grid_.cols(); j++) {
+      target_top_grid_(i, j) =
+          TargetTopZ(target_top_grid_lo_(0) + i * kTopGrid,
+                     target_top_grid_lo_(1) + j * kTopGrid)
+              .value_or(-std::numeric_limits<double>::infinity());
+    }
+  }
+}
+
+void ElastoPlasticSC3Controller::UsePhase(int phase) const {
+  const Target& target = phases_.at(phase);
+  phase_ = phase;
+  target_box_lo_ = target.box_lo;
+  target_box_hi_ = target.box_hi;
+  shape_target_.emplace(target.shape);
+  target_centroid_ = target.centroid;
+  target_top_grid_lo_ = target.top_grid_lo;
+  target_top_grid_ = target.top_grid;
+}
+
 drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
     const Context<double>& context,
     DiscreteValues<double>* discrete_state) const {
@@ -485,6 +516,26 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
       (x_lcs_curr.segment(3, 3 * n_hex_nodes_) -
        x_lcs_final_des.get_value().segment(3, 3 * n_hex_nodes_))
           .norm();
+
+  // T-092: the next target.  The current plan was made for the last one, so
+  // drop everything that would make the planner go on with it.
+  if (!phases_.empty()) {
+    const double t = lcs_x_curr->get_timestamp();
+    const int phase = goal_params_.PhaseAt(t);
+    if (phase != phase_) {
+      UsePhase(phase);
+      std::cout << "T-092: target " << phase << " from now on, t = " << t
+                << std::endl;
+      achieved_fixed_goal_ = false;
+      press_latch_ = -1;
+      press_latch_age_ = 0;
+      cem_latch_.reset();
+      ps_nominal_curr_.resize(0);
+      ps_nominal_target_.resize(0);
+      ResetProgressMetrics();
+      ResetSampleBuffers();
+    }
+  }
 
   // Detect if the final target has changed, in which case return to caring only
   // about position until the switching threshold has been crossed again.

@@ -28,6 +28,7 @@
 #include "multibody/multibody_utils.h"
 #include "systems/controllers/elastoplastic_sampling_c3_controller.h"
 #include "systems/framework/lcm_driven_loop.h"
+#include "systems/framework/timestamped_vector.h"
 #include "systems/franka_kinematics.h"
 #include "systems/robot_lcm_systems.h"
 #include "systems/senders/c3_state_sender.h"
@@ -66,6 +67,35 @@ using Eigen::VectorXd;
 using multibody::MakeNameToPositionsMap;
 using multibody::MakeNameToVelocitiesMap;
 using std::vector;
+
+namespace {
+// T-092: the controller's target state at the time of the robot state.  Uses the
+// same clock and rule as the controller, which switches its shape by itself.
+class GoalSequenceSource : public drake::systems::LeafSystem<double> {
+ public:
+  // One target state per phase of goal_params.goal_sequence, the first at 0.
+  GoalSequenceSource(const ElastoPlasticGoalParams& goal_params,
+                     std::vector<VectorXd> targets)
+      : goal_params_(goal_params), targets_(std::move(targets)) {
+    const int n = targets_.at(0).size();
+    DeclareVectorInputPort("lcs_state", systems::TimestampedVector<double>(n));
+    DeclareVectorOutputPort("target", n, &GoalSequenceSource::Output);
+  }
+
+ private:
+  void Output(const Context<double>& context,
+              drake::systems::BasicVector<double>* target) const {
+    const auto* state =
+        dynamic_cast<const systems::TimestampedVector<double>*>(
+            EvalVectorInput(context, 0));
+    DRAKE_DEMAND(state != nullptr);
+    target->SetFromVector(
+        targets_.at(goal_params_.PhaseAt(state->get_timestamp())));
+  }
+  const ElastoPlasticGoalParams goal_params_;
+  const std::vector<VectorXd> targets_;
+};
+}  // namespace
 
 DEFINE_bool(is_simulation, true, "True for simulation, false for hardware");
 DEFINE_string(controller_params,
@@ -380,32 +410,50 @@ int DoMain(int argc, char* argv[]) {
                   controller->get_input_port_radio());
   /////
 
-  // 6) Make a goal target for the controller.  For now, this is constant.
+  // 6) Make a goal target for the controller: constant, or one per phase of
+  // goal_sequence (T-092).
   DRAKE_DEMAND(elastoplastic_goal_params.goal_mode == GoalMode::kFixedGoal);
-  VectorXd goal_target = VectorXd::Zero(6 + 6 * n_internal_contact_geometries);
   // Targets for the support-point nodes only.  The 9th node p (T-006) gets the
   // centroid as a placeholder: the controller sets its target per sample.
   const int n_hex_nodes = reduced_model_params.support_directions.cols();
-  Vector3d avg_node_target = Vector3d::Zero();
-  for (int i = 0; i < n_hex_nodes; ++i) {
-    goal_target.segment<3>(3 + 3 * i) =
-        elastoplastic_goal_params.fixed_node_targets_vector[i];
-    avg_node_target += elastoplastic_goal_params.fixed_node_targets_vector[i];
+  const auto make_goal_target = [&](const vector<Vector3d>& node_targets) {
+    VectorXd goal_target =
+        VectorXd::Zero(6 + 6 * n_internal_contact_geometries);
+    Vector3d avg_node_target = Vector3d::Zero();
+    for (int i = 0; i < n_hex_nodes; ++i) {
+      goal_target.segment<3>(3 + 3 * i) = node_targets.at(i);
+      avg_node_target += node_targets.at(i);
+    }
+    avg_node_target /= n_hex_nodes;
+    for (int i = n_hex_nodes; i < n_internal_contact_geometries; ++i) {
+      goal_target.segment<3>(3 + 3 * i) = avg_node_target;
+    }
+    goal_target.segment<3>(0) = avg_node_target;
+    goal_target[2] += elastoplastic_goal_params.ee_target_z_offset_above_object;
+    return goal_target;
+  };
+  // The final target is the same as the target: there are no sub-goals.
+  const drake::systems::OutputPort<double>* target_port;
+  if (elastoplastic_goal_params.goal_sequence.has_value()) {
+    vector<VectorXd> targets;
+    for (int k = 0; k <= elastoplastic_goal_params.goal_sequence->size(); ++k) {
+      targets.push_back(
+          make_goal_target(elastoplastic_goal_params.NodeTargets(k)));
+    }
+    auto target_source = builder.AddSystem<GoalSequenceSource>(
+        elastoplastic_goal_params, targets);
+    builder.Connect(franka_kinematics->get_output_port_lcs_state(),
+                    target_source->get_input_port());
+    target_port = &target_source->get_output_port();
+  } else {
+    target_port =
+        &builder
+             .AddSystem<drake::systems::ConstantVectorSource>(make_goal_target(
+                 elastoplastic_goal_params.fixed_node_targets_vector))
+             ->get_output_port();
   }
-  avg_node_target /= n_hex_nodes;
-  for (int i = n_hex_nodes; i < n_internal_contact_geometries; ++i) {
-    goal_target.segment<3>(3 + 3 * i) = avg_node_target;
-  }
-  goal_target.segment<3>(0) = avg_node_target;
-  goal_target[2] += elastoplastic_goal_params.ee_target_z_offset_above_object;
-  auto desired_target_source =
-      builder.AddSystem<drake::systems::ConstantVectorSource>(goal_target);
-  auto desired_final_target_source =
-      builder.AddSystem<drake::systems::ConstantVectorSource>(goal_target);
-  builder.Connect(desired_target_source->get_output_port(),
-                  controller->get_input_port_target());
-  builder.Connect(desired_final_target_source->get_output_port(),
-                  controller->get_input_port_final_target());
+  builder.Connect(*target_port, controller->get_input_port_target());
+  builder.Connect(*target_port, controller->get_input_port_final_target());
 
   // 7) C3 state senders:  actual, target, and final target.
   std::vector<std::string> state_names = {"end_effector_x", "end_effector_y",
@@ -443,9 +491,8 @@ int DoMain(int argc, char* argv[]) {
           TriggerTypeSet({TriggerType::kForced})));
   builder.Connect(franka_kinematics->get_output_port_lcs_state(),
                   c3_state_sender->get_input_port_actual_state());
-  builder.Connect(desired_target_source->get_output_port(),
-                  c3_state_sender->get_input_port_target_state());
-  builder.Connect(desired_final_target_source->get_output_port(),
+  builder.Connect(*target_port, c3_state_sender->get_input_port_target_state());
+  builder.Connect(*target_port,
                   c3_state_sender->get_input_port_final_target_state());
   builder.Connect(c3_state_sender->get_output_port_target_c3_state(),
                   c3_target_state_publisher->get_input_port());

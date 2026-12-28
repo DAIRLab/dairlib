@@ -211,7 +211,8 @@ vector<ModelInstanceIndex> AddLCSModelsForDeformableToPlant(
     MultibodyPlant<double>* plant, SceneGraph<double>* scene_graph,
     const int& n_nodes, const bool& include_box,
     double node_collision_radius, double ee_effective_mass,
-    const systems::Tool& tool) {
+    const std::vector<systems::Tool>& tools) {
+  const systems::Tool& tool = tools.at(0);
   Parser parser_lcs(plant);
   parser_lcs.SetAutoRenaming(true);
   std::ifstream in(FindResourceOrThrow(kEndEffectorSimpleModel));
@@ -236,14 +237,19 @@ vector<ModelInstanceIndex> AddLCSModelsForDeformableToPlant(
                        urdf.find("<collision", collision + 1) ==
                            std::string::npos);
     const size_t end = urdf.find("</collision>", collision);
-    const std::string yaw = std::to_string(
-        std::atan2(tool.axis().y(), tool.axis().x()));
-    urdf.replace(
-        collision, end - collision,
-        "<collision><origin xyz=\"0 0 0\" rpy=\"0 1.5707963267948966 " + yaw +
-            "\"/><geometry><drake:capsule radius=\"" +
-            std::to_string(tool.radius()) + "\" length=\"" +
-            std::to_string(2 * tool.half_length()) + "\"/></geometry>");
+    // T-091: one capsule per direction that the roller can take.
+    std::string capsules;
+    for (const systems::Tool& t : tools) {
+      const std::string yaw =
+          std::to_string(std::atan2(t.axis().y(), t.axis().x()));
+      if (!capsules.empty()) capsules += "</collision>";
+      capsules +=
+          "<collision><origin xyz=\"0 0 0\" rpy=\"0 1.5707963267948966 " + yaw +
+          "\"/><geometry><drake:capsule radius=\"" + std::to_string(t.radius()) +
+          "\" length=\"" + std::to_string(2 * t.half_length()) +
+          "\"/></geometry>";
+    }
+    urdf.replace(collision, end - collision, capsules);
   }
   if (ee_effective_mass > 0) {
     // T-054: the EE as the operational space controller moves it.

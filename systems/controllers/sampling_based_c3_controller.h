@@ -302,6 +302,24 @@ class SamplingC3Controller : public drake::systems::LeafSystem<double> {
     return 0;
   }
 
+  /// Hooks for an end effector that turns while it repositions (T-091).  Called
+  /// before the repositioning move to `target` is planned; may lift the target
+  /// (and change this move's parameters) to wait above it.  Returns whether it
+  /// did, in which case reaching the target does not finish the move.
+  virtual bool WaitAboveSample(const Eigen::VectorXd& x_lcs,
+                               Eigen::Vector3d* target,
+                               SamplingC3RepositionParams* params) const {
+    return false;
+  }
+  /// Called with the planned move (states per knot) and its times.
+  virtual void PlanTurn(const Eigen::MatrixXd& knots,
+                        const Eigen::VectorXd& timestamps) const {}
+  /// Whether plans include an end effector orientation.
+  virtual bool SendsEEOrientation() const { return adaptive_ee_tilt_; }
+  virtual void IncludeEEOrientationTargetIfEnabled(
+      LcmTrajectory* lcm_trajectory, const Eigen::Vector3d& ee_position,
+      const Eigen::VectorXd& timestamps) const;
+
   /// Variables that are accessible to child classes.
   drake::systems::InputPortIndex radio_port_;
   drake::systems::InputPortIndex final_target_input_port_;
@@ -433,10 +451,6 @@ class SamplingC3Controller : public drake::systems::LeafSystem<double> {
       const bool& print_current_pos_and_rot_cost) const;
 
   void ResetProgressMetrics() const;
-
-  void IncludeEEOrientationTargetIfEnabled(
-      LcmTrajectory* lcm_trajectory, const Eigen::Vector3d& ee_position,
-      const Eigen::VectorXd& timestamps) const;
 
   /// Output port functions
   /// TODO:  many of these can stay the same as long as these variables are

@@ -1817,11 +1817,16 @@ void SamplingC3Controller::UpdateRepositioningExecutionTrajectory(
   prev_repositioning_target_ = best_sample_location;
 
   // Generate knot points according to the repositioning strategy.
+  const double min_height =
+      MinRepositioningHeight(x_lcs.head(3), best_sample_location);
+  SamplingC3RepositionParams reposition_params = reposition_params_;
+  const bool wait =
+      WaitAboveSample(x_lcs, &best_sample_location, &reposition_params);
   MatrixXd knots = Reposition(n_q_, n_x_, N_, x_lcs, best_sample_location, dt_,
                               is_doing_c3_, finished_reposition_flag_,
-                              reposition_params_, sampling_c3_options_,
-                              MinRepositioningHeight(x_lcs.head(3),
-                                                     best_sample_location));
+                              reposition_params, sampling_c3_options_,
+                              min_height);
+  if (wait) finished_reposition_flag_ = false;
 
   // Update predicted next state if in this mode.
   if (!is_doing_c3_) {
@@ -1851,6 +1856,8 @@ void SamplingC3Controller::UpdateRepositioningExecutionTrajectory(
   ee_traj.time_vector = timestamps.cast<double>();
   repos_execution_lcm_traj_.ClearTrajectories();
   repos_execution_lcm_traj_.AddTrajectory(ee_traj.traj_name, ee_traj);
+
+  PlanTurn(knots, timestamps);
 
   // Include end effector orientation targets, if enabled.
   IncludeEEOrientationTargetIfEnabled(&repos_execution_lcm_traj_,
@@ -2683,7 +2690,7 @@ void SamplingC3Controller::OutputC3TrajExecuteActor(
                          "end_effector_position_target",
                          "end_effector_position_target", false);
 
-  if (adaptive_ee_tilt_) {
+  if (SendsEEOrientation()) {
     LcmTrajectory::Trajectory ee_orientation_traj =
         c3_execution_lcm_traj_.GetTrajectory("end_effector_orientation_target");
     lcm_traj.AddTrajectory(ee_orientation_traj.traj_name, ee_orientation_traj);
@@ -2709,7 +2716,7 @@ void SamplingC3Controller::OutputReposTrajExecuteActor(
                          "end_effector_position_target",
                          "end_effector_position_target", false);
 
-  if (adaptive_ee_tilt_) {
+  if (SendsEEOrientation()) {
     LcmTrajectory::Trajectory ee_orientation_traj =
         repos_execution_lcm_traj_.GetTrajectory(
             "end_effector_orientation_target");
@@ -2764,7 +2771,7 @@ void SamplingC3Controller::OutputTrajExecuteActor(
                          "end_effector_position_target",
                          "end_effector_position_target", false);
 
-  if (adaptive_ee_tilt_) {
+  if (SendsEEOrientation()) {
     LcmTrajectory::Trajectory ee_orientation_traj =
         execution_lcm_traj.GetTrajectory("end_effector_orientation_target");
     lcm_traj.AddTrajectory(ee_orientation_traj.traj_name, ee_orientation_traj);

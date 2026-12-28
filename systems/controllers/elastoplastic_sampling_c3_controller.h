@@ -1,5 +1,8 @@
 #pragma once
 
+#include <array>
+#include <map>
+
 #include "c3/multibody/elastoplastic_lcs_factory_options.h"
 #include "dairlib/lcmt_elastoplastic_network.hpp"
 #include "dairlib/lcmt_material_points.hpp"
@@ -312,8 +315,69 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   Eigen::MatrixXd target_top_grid_;
   // T-073: radius of the EE sphere [m] (reduced_model_params.tip_radius()).
   const double ee_radius_;
-  // T-090: the whole tip, a sphere or a roller of that radius.
+  // T-090: the whole tip, a sphere or a roller of that radius (at the start, if
+  // it turns).
   const Tool tool_;
+  // T-091: a roller that turns.  The planner draws one of the directions
+  // tools_ (ee_roller_yaws) with each start location; a contact plan keeps it.
+  // Between two locations the arm turns the tool at travel height, and lowers it
+  // only once it has turned.
+  const std::vector<Tool> tools_;
+  const std::vector<double> yaws_;  // [rad], empty if the tool does not turn
+  static constexpr double kTurnSpeed{2.0};  // [rad/s]; joint 7 allows 2.6
+  bool turns() const { return !yaws_.empty(); }
+  // The tool that the geometry rules below use: that of the sample whose
+  // UseTool is in scope in this thread, tool_ otherwise.
+  const Tool& tool() const {
+    return active_tool_ != nullptr ? *active_tool_ : tool_;
+  }
+  static thread_local const Tool* active_tool_;
+  class UseTool {
+   public:
+    explicit UseTool(const Tool* tool) : previous_(active_tool_) {
+      if (tool != nullptr) active_tool_ = tool;
+    }
+    ~UseTool() { active_tool_ = previous_; }
+    UseTool(const UseTool&) = delete;
+    UseTool& operator=(const UseTool&) = delete;
+
+   private:
+    const Tool* previous_;
+  };
+  // The tool of sample i of this plan, for UseTool; null if the tool is fixed.
+  const Tool* SampleTool(int i) const {
+    return turns() ? &tools_.at(sample_yaws_.at(i)) : nullptr;
+  }
+  // Index into yaws_ per sample of this plan, and per EE location that this or
+  // an earlier plan considered (locations are copied unchanged into the sample
+  // buffers and the repositioning target).
+  mutable std::vector<int> sample_yaws_;
+  mutable std::map<std::array<double, 3>, int> yaw_of_location_;
+  int YawIndex(const Eigen::Vector3d& location) const;
+  void RememberYaws(const std::vector<Eigen::VectorXd>& states) const;
+  // The rows of the unsuccessful buffer that had the direction yaws_[yaw].
+  Eigen::MatrixXd UnsuccessfulSamples(int yaw) const;
+  // The tool's direction now [rad], as commanded, and the turn of the last
+  // repositioning move (direction per time).
+  mutable double yaw_curr_{0};
+  mutable Eigen::VectorXd turn_times_, turn_yaws_;
+  mutable double turn_height_{0};  // lowest EE height at which it may turn
+  mutable double turn_goal_{0};
+  bool IsTurning() const;  // between two of the directions
+  // contact_pairs_ with the EE geometry of each direction.
+  std::vector<
+      std::vector<std::vector<drake::SortedPair<drake::geometry::GeometryId>>>>
+      contact_pairs_per_yaw_;
+  bool WaitAboveSample(const Eigen::VectorXd& x_lcs, Eigen::Vector3d* target,
+                       SamplingC3RepositionParams* params) const override;
+  void PlanTurn(const Eigen::MatrixXd& knots,
+                const Eigen::VectorXd& timestamps) const override;
+  bool SendsEEOrientation() const override {
+    return turns() || SamplingC3Controller::SendsEEOrientation();
+  }
+  void IncludeEEOrientationTargetIfEnabled(
+      LcmTrajectory* lcm_trajectory, const Eigen::Vector3d& ee_position,
+      const Eigen::VectorXd& timestamps) const override;
   // Mean of the target triangles' vertices, xy (as PushPlan's goal).
   Eigen::Vector2d TargetCentroidXY() const;
   // T-044: a sample beside the dough's outline (see surface_side_fraction).

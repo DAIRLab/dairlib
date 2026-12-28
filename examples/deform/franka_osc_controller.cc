@@ -56,6 +56,9 @@ using systems::controllers::RotTaskSpaceTrackingData;
 using systems::controllers::TransTaskSpaceTrackingData;
 
 DEFINE_bool(is_simulation, true, "True for simulation, false for hardware");
+DEFINE_bool(track_orientation, false,
+            "Track the planner's end effector orientation (T-091), also if "
+            "track_end_effector_orientation is false");
 DEFINE_string(lcm_url, "udpm://239.255.76.67:7667?ttl=0",
               "LCM URL with IP, port, and TTL settings");
 
@@ -124,7 +127,7 @@ int DoMain(int argc, char* argv[]) {
   auto end_effector_orientation_trajectory =
       builder.AddSystem<EndEffectorOrientationTrajectoryGenerator>();
   end_effector_orientation_trajectory->SetTrackOrientation(
-      osc_params.track_end_effector_orientation);
+      osc_params.track_end_effector_orientation || FLAGS_track_orientation);
   auto end_effector_force_trajectory =
       builder.AddSystem<EndEffectorForceTrajectoryGenerator>();
   auto radio_sub =

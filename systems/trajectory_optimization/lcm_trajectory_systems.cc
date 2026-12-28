@@ -118,7 +118,6 @@ void LcmOrientationTrajectoryReceiver::OutputTrajectory(
     // std::cout << trajectory_block.time_vector << std::endl;
 
     std::vector<Eigen::Quaternion<double>> quaternion_datapoints;
-    std::cout << "traj data: " << trajectory_block.datapoints << std::endl;
     for (int i = 0; i < trajectory_block.datapoints.cols(); ++i) {
       Eigen::Vector4d quat_vec = trajectory_block.datapoints.col(i);
       quaternion_datapoints.push_back(Eigen::Quaterniond(

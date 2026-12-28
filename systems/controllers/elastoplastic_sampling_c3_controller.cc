@@ -74,7 +74,10 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
       use_ninth_vertex_(controller_params.reduced_model_params.use_ninth_vertex),
       n_hex_nodes_(n_nodes_ - (use_ninth_vertex_ ? 1 : 0)),
       ee_radius_(controller_params.reduced_model_params.tip_radius()),
-      tool_(controller_params.reduced_model_params.tool()) {
+      tool_(controller_params.reduced_model_params.tool()),
+      tools_(controller_params.reduced_model_params.tools()),
+      yaws_(controller_params.reduced_model_params.ee_roller_yaws.value_or(
+          vector<double>{})) {
   this->set_name("elastoplastic_sc3_controller");
 
   // T-006: the 9th node p, if used, is the last node.
@@ -172,7 +175,7 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
               "full_shape_terminal_cost");
         }
         // The network was trained with this tip.
-        DRAKE_THROW_UNLESS(ee_radius_ == 0.0195 && tool_.is_sphere());
+        DRAKE_THROW_UNLESS(ee_radius_ == 0.0195 && tool().is_sphere());
         particle_net_.emplace(*elastoplastic_sc3_options_.learned_model_file);
         std::cout << "T-071: strokes are scored by the learned model "
                   << *elastoplastic_sc3_options_.learned_model_file
@@ -185,6 +188,35 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
       std::cout << "Ranking samples by the full-shape distance, scale "
                 << shape_ranking_cost_scale_ << std::endl;
     }
+  }
+
+  if (turns()) {  // T-091
+    yaw_curr_ = reduced_model_params_.ee_roller->at(1);
+    if (IsTurning()) {
+      throw std::runtime_error(
+          "ee_roller_yaws must contain the direction in ee_roller");
+    }
+    // Not supported with a turning tool: walls, and executing plans one period
+    // late (the direction at the next plan would be that of the plan before).
+    DRAKE_THROW_UNLESS(walls_.empty());
+    DRAKE_THROW_UNLESS(reposition_params_.pwl_object_clearance.has_value());
+    DRAKE_THROW_UNLESS(
+        elastoplastic_sc3_options_.surface_sample_fraction.value_or(0) > 0);
+    const vector<GeometryId> geometries = plant_.GetCollisionGeometriesForBody(
+        plant_.GetBodyByName("end_effector_simple"));
+    DRAKE_THROW_UNLESS(geometries.size() == yaws_.size());
+    for (const GeometryId& g : geometries) {
+      auto pairs = contact_pairs_;
+      for (auto& group : pairs) {
+        for (auto& pair : group) {
+          if (pair.first() == geometries[0]) pair = {g, pair.second()};
+          else if (pair.second() == geometries[0]) pair = {pair.first(), g};
+        }
+      }
+      contact_pairs_per_yaw_.push_back(pairs);
+    }
+    std::cout << "T-091: the planner chooses among " << yaws_.size()
+              << " directions of the roller" << std::endl;
   }
 
   // T-087: SampleIsAcceptable drops samples outside the workspace without a
@@ -425,6 +457,23 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
   // Check for workspace limit violations; if any, the controller stops.
   CheckForWorkspaceLimitViolations(lcs_x_curr);
 
+  // T-091: the direction that the arm has turned the tool to since the last plan.
+  if (turns()) {
+    DRAKE_THROW_UNLESS(!hold_plans_for_one_loop_);
+    if (!is_doing_c3_ && turn_times_.size() > 0) {
+      const double t = lcs_x_curr->get_timestamp();
+      const int n = turn_times_.size();
+      int k = 0;
+      while (k < n - 1 && turn_times_(k + 1) <= t) k++;
+      yaw_curr_ = turn_yaws_(k);
+      if (k < n - 1 && t > turn_times_(k)) {
+        yaw_curr_ += (turn_yaws_(k + 1) - turn_yaws_(k)) * (t - turn_times_(k)) /
+                     (turn_times_(k + 1) - turn_times_(k));
+      }
+    }
+    turn_times_.resize(0);
+  }
+
   // Update the node masses in the plant to reflect the current state of the
   // deformable network.
   SetNodeMasses(*elastoplastic_network_lcmt);
@@ -520,6 +569,8 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
       candidate_states[i].segment(n_q_, 3).setZero();
     }
   }
+
+  if (turns()) RememberYaws(candidate_states);  // T-091
 
   // Update the set of sample locations under consideration.
   all_sample_locations_.clear();
@@ -701,6 +752,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
 #pragma omp parallel for num_threads(num_threads_to_use_)
   for (int i = 0; i < num_total_samples; i++) {
    try {
+    const UseTool use_tool(SampleTool(i));  // T-091
     auto lap = std::chrono::steady_clock::now();
     const auto add_time = [&](int part) {
       const auto now = std::chrono::steady_clock::now();
@@ -1243,6 +1295,10 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
   }
   const double current_plan_cost =
       all_sample_costs_[SampleIndex::kCurrentLocation];
+  if (turns() && IsTurning()) {  // T-091: no contact plan during a turn
+    all_sample_costs_[SampleIndex::kCurrentLocation] =
+        std::numeric_limits<double>::infinity();
+  }
   if (rank_by_improvement) {
     const double ref = hold_costs[SampleIndex::kCurrentLocation];
     for (int i = 0; i < num_total_samples; i++) {
@@ -1419,6 +1475,10 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
                   << all_sample_costs_[b] << " vs current " << curr_cost
                   << " (hold " << hold_costs[SampleIndex::kCurrentLocation]
                   << "); its own hold " << hold_costs[b] << std::endl;
+        if (turns()) {
+          std::cout << "T-091: direction " << yaws_[sample_yaws_[b]]
+                    << " rad, now " << yaw_curr_ << std::endl;
+        }
       }
       finished_reposition_flag_ = false;
       ResetProgressMetrics();
@@ -1721,9 +1781,9 @@ ElastoPlasticSC3Controller::PushPlan(const VectorXd& x0, double force,
     // (its bounding box).  Going on carves the target region itself.
     const auto entry = [&](double s) {
       double deepest = -std::numeric_limits<double>::infinity();
-      for (int c = 0; c < tool_.centers().cols(); c++) {
+      for (int c = 0; c < tool().centers().cols(); c++) {
         const Eigen::Vector2d q =
-            x0.head(2) + dir * s + tool_.centers().col(c).head(2);
+            x0.head(2) + dir * s + tool().centers().col(c).head(2);
         deepest = std::max(
             deepest, std::min((q - shape_target_->lo().head(2)).minCoeff(),
                               (shape_target_->hi().head(2) - q).minCoeff()));
@@ -1762,9 +1822,9 @@ ElastoPlasticSC3Controller::PushToTargetPlan(const VectorXd& x0,
   }
   const auto distance_to_target = [this](const Eigen::Vector3d& q) {
     double closest = std::numeric_limits<double>::infinity();
-    for (int c = 0; c < tool_.centers().cols(); c++) {
+    for (int c = 0; c < tool().centers().cols(); c++) {
       closest = std::min(closest, shape_target_->SurfaceDistance(
-                                      q + tool_.centers().col(c)));
+                                      q + tool().centers().col(c)));
     }
     return closest;
   };
@@ -1928,7 +1988,7 @@ ElastoPlasticSC3Controller::PredictiveSamples(const VectorXd& x0,
 vector<std::pair<VectorXd, ElastoPlasticSC3Controller::Stroke>>
 ElastoPlasticSC3Controller::CemSearch(const VectorXd& x0, bool fixed_location,
                                       int n, const StrokeScorer& score) const {
-  DRAKE_THROW_UNLESS(tool_.is_sphere());
+  DRAKE_THROW_UNLESS(tool().is_sphere());
   // One draw: the direction from the dough's center to the EE, the sideways
   // offset of that ray [m], the displacement [m] and the force [N].
   using Draw = Eigen::Matrix<double, 9, 1>;
@@ -2129,8 +2189,8 @@ std::optional<double> ElastoPlasticSC3Controller::PressFloorZ(double x,
         std::min(n - 1,
                  static_cast<int>(std::floor((c + ee_radius_ - lo) / kTopGrid))));
   };
-  for (int c = 0; c < tool_.centers().cols(); c++) {
-    const double xc = x + tool_.centers()(0, c), yc = y + tool_.centers()(1, c);
+  for (int c = 0; c < tool().centers().cols(); c++) {
+    const double xc = x + tool().centers()(0, c), yc = y + tool().centers()(1, c);
     const auto [i0, i1] = range(xc, target_top_grid_lo_(0), g.rows());
     const auto [j0, j1] = range(yc, target_top_grid_lo_(1), g.cols());
     for (int i = i0; i <= i1; i++) {
@@ -2153,9 +2213,9 @@ double ElastoPlasticSC3Controller::PredictedShapeError(
   Eigen::Matrix3Xd predicted =
       flow_field_.has_value()
           ? PredictParticles(particles_curr_, nodes_start, nodes_end, ee_path,
-                             tool_, table_z, *flow_field_, &depth)
+                             tool(), table_z, *flow_field_, &depth)
           : PredictParticles(particles_curr_, nodes_start, nodes_end, ee_path,
-                             tool_, table_z, PushSlide(ee_path.col(0)),
+                             tool(), table_z, PushSlide(ee_path.col(0)),
                              push_slide_adds_);
   StopAtWalls(walls_, particles_curr_, &predicted);
   if (centroid != nullptr) *centroid = predicted.topRows(2).rowwise().mean();
@@ -2236,10 +2296,10 @@ Vector3d ElastoPlasticSC3Controller::SideSurfaceSample(
   }
   // Slide the tool in along -d until it touches the particles.
   double reach = 0;
-  for (int c = 0; c < tool_.centers().cols(); c++) {
+  for (int c = 0; c < tool().centers().cols(); c++) {
     for (int j = 0; j < particles.cols(); j++) {
       const Vector2d r =
-          particles.col(j).head(2) - origin - tool_.centers().col(c).head(2);
+          particles.col(j).head(2) - origin - tool().centers().col(c).head(2);
       const double lateral = d.x() * r.y() - d.y() * r.x();
       const double dz = particles(2, j) - z;
       const double h2 = ee_radius_ * ee_radius_ - lateral * lateral - dz * dz;
@@ -2257,14 +2317,140 @@ bool ElastoPlasticSC3Controller::TouchesWall(const Vector3d& ee,
   for (const Eigen::AlignedBox3d& wall : walls_) {
     Vector3d q = ee;
     if (any_height) q(2) = wall.center()(2);
-    for (int c = 0; c < tool_.centers().cols(); c++) {
-      if (wall.exteriorDistance(Vector3d(q + tool_.centers().col(c))) <
+    for (int c = 0; c < tool().centers().cols(); c++) {
+      if (wall.exteriorDistance(Vector3d(q + tool().centers().col(c))) <
           ee_radius_) {
         return true;
       }
     }
   }
   return false;
+}
+
+thread_local const Tool* ElastoPlasticSC3Controller::active_tool_ = nullptr;
+
+int ElastoPlasticSC3Controller::YawIndex(const Vector3d& location) const {
+  const auto it =
+      yaw_of_location_.find({location(0), location(1), location(2)});
+  if (it != yaw_of_location_.end()) return it->second;
+  // Not a sample: the direction closest to the tool's.
+  int best = 0;
+  for (size_t y = 1; y < yaws_.size(); y++) {
+    if (std::abs(yaws_[y] - yaw_curr_) < std::abs(yaws_[best] - yaw_curr_)) {
+      best = y;
+    }
+  }
+  return best;
+}
+
+bool ElastoPlasticSC3Controller::IsTurning() const {
+  for (double yaw : yaws_) {
+    if (std::abs(yaw - yaw_curr_) < 1e-6) return false;
+  }
+  return true;
+}
+
+void ElastoPlasticSC3Controller::RememberYaws(
+    const vector<VectorXd>& states) const {
+  sample_yaws_.clear();
+  for (size_t i = 0; i < states.size(); i++) {
+    const Vector3d q = states[i].head(3);
+    if (i == SampleIndex::kCurrentLocation) {
+      // The tool's own direction, whatever was once planned for this location.
+      if (!IsTurning()) {
+        for (size_t y = 0; y < yaws_.size(); y++) {
+          if (std::abs(yaws_[y] - yaw_curr_) < 1e-6) {
+            yaw_of_location_[{q(0), q(1), q(2)}] = y;
+          }
+        }
+      }
+    }
+    sample_yaws_.push_back(YawIndex(q));
+    yaw_of_location_[{q(0), q(1), q(2)}] = sample_yaws_.back();
+  }
+  if (yaw_of_location_.size() < 5000) return;
+  // Forget locations that are in no buffer any more.
+  std::map<std::array<double, 3>, int> kept;
+  const auto keep = [&](const Vector3d& q) {
+    const auto it = yaw_of_location_.find({q(0), q(1), q(2)});
+    if (it != yaw_of_location_.end()) kept.insert(*it);
+  };
+  for (const VectorXd& x : states) keep(x.head(3));
+  keep(prev_repositioning_target_);
+  for (int i = 0; i < num_in_buffer_; i++) {
+    keep(sample_buffer_.row(i).head(3).transpose());
+  }
+  for (int i = 0; i < num_in_unsuccessful_buffer_; i++) {
+    keep(unsuccessful_sample_buffer_.row(i).head(3).transpose());
+  }
+  yaw_of_location_ = kept;
+}
+
+MatrixXd ElastoPlasticSC3Controller::UnsuccessfulSamples(int yaw) const {
+  // SampleIsAcceptable stops at the first row of zeros.
+  MatrixXd rows = MatrixXd::Zero(unsuccessful_sample_buffer_.rows(),
+                                 unsuccessful_sample_buffer_.cols());
+  int n = 0;
+  for (int i = 0; i < num_in_unsuccessful_buffer_; i++) {
+    const Vector3d q = unsuccessful_sample_buffer_.row(i).head(3).transpose();
+    if (YawIndex(q) == yaw) rows.row(n++) = unsuccessful_sample_buffer_.row(i);
+  }
+  return rows;
+}
+
+bool ElastoPlasticSC3Controller::WaitAboveSample(
+    const VectorXd& x_lcs, Vector3d* target,
+    SamplingC3RepositionParams* params) const {
+  if (!turns()) return false;
+  turn_goal_ = yaws_.at(YawIndex(*target));
+  turn_height_ = MinRepositioningHeight(x_lcs.head(3), *target);
+  if (std::abs(turn_goal_ - yaw_curr_) < 1e-6) return false;
+  (*target)(2) = std::max((*target)(2), turn_height_);
+  params->pwl_waypoint_clearance = 0;
+  return true;
+}
+
+void ElastoPlasticSC3Controller::PlanTurn(const MatrixXd& knots,
+                                          const VectorXd& timestamps) const {
+  if (!turns()) return;
+  turn_times_ = timestamps;
+  turn_yaws_ = VectorXd::Constant(timestamps.size(), yaw_curr_);
+  for (int k = 1; k < timestamps.size(); k++) {
+    const double left = turn_goal_ - turn_yaws_(k - 1);
+    const double step = kTurnSpeed * (timestamps(k) - timestamps(k - 1));
+    const bool high = knots(2, k - 1) >= turn_height_ - 0.002;
+    turn_yaws_(k) =
+        std::abs(left) <= step && high
+            ? turn_goal_
+            : turn_yaws_(k - 1) + (high ? std::copysign(step, left) : 0);
+  }
+}
+
+void ElastoPlasticSC3Controller::IncludeEEOrientationTargetIfEnabled(
+    LcmTrajectory* lcm_trajectory, const Vector3d& ee_position,
+    const VectorXd& timestamps) const {
+  if (!turns()) {
+    SamplingC3Controller::IncludeEEOrientationTargetIfEnabled(
+        lcm_trajectory, ee_position, timestamps);
+    return;
+  }
+  // PlanTurn has run if this is the repositioning move (ComputePlan clears
+  // turn_times_, and the contact plan's trajectory is written first).
+  const bool moves = turn_times_.size() == timestamps.size();
+  MatrixXd quaternions = MatrixXd::Zero(4, timestamps.size());
+  for (int k = 0; k < timestamps.size(); k++) {
+    // The arm holds the tool as it is at the start with the identity.
+    const double half = 0.5 * ((moves ? turn_yaws_(k) : yaw_curr_) -
+                               reduced_model_params_.ee_roller->at(1));
+    quaternions(0, k) = std::cos(half);
+    quaternions(3, k) = std::sin(half);
+  }
+  LcmTrajectory::Trajectory traj;
+  traj.traj_name = "end_effector_orientation_target";
+  traj.datatypes = vector<std::string>(4, "double");
+  traj.datapoints = quaternions;
+  traj.time_vector = timestamps;
+  lcm_trajectory->AddTrajectory(traj.traj_name, traj);
 }
 
 double ElastoPlasticSC3Controller::MinRepositioningHeight(
@@ -2274,10 +2460,23 @@ double ElastoPlasticSC3Controller::MinRepositioningHeight(
   const Vector2d ab = target.head(2) - a;
   const double length2 = std::max(ab.squaredNorm(), 1e-12);
   double height = 0;
-  for (int c = 0; c < tool_.centers().cols(); c++) {
+  Eigen::Matrix3Xd centers = tool().centers();
+  if (turns()) {  // T-091: every direction between now and at the target
+    const double turn = yaws_.at(YawIndex(target)) - yaw_curr_;
+    const int steps = static_cast<int>(std::ceil(std::abs(turn) / 0.2));
+    const int n = tool().centers().cols();
+    centers.resize(3, n * (steps + 1));
+    for (int i = 0; i <= steps; i++) {
+      centers.middleCols(n * i, n) =
+          Tool(ee_radius_, tool().half_length(),
+               yaw_curr_ + (steps > 0 ? turn * i / steps : 0))
+              .centers();
+    }
+  }
+  for (int c = 0; c < centers.cols(); c++) {
     for (int j = 0; j < particles_curr_.cols(); j++) {
       const Vector2d r =
-          particles_curr_.col(j).head(2) - a - tool_.centers().col(c).head(2);
+          particles_curr_.col(j).head(2) - a - centers.col(c).head(2);
       const double s = std::clamp(r.dot(ab) / length2, 0.0, 1.0);
       const double d2 = (r - s * ab).squaredNorm();
       if (d2 >= ee_radius_ * ee_radius_) continue;
@@ -2314,8 +2513,8 @@ void ElastoPlasticSC3Controller::ReplaceWithSurfaceSamples(
   // Height of the EE center when the tool touches the particles at (x, y).
   auto contact_height = [&](const Vector2d& xy) -> std::optional<double> {
     std::optional<double> z;
-    for (int c = 0; c < tool_.centers().cols(); c++) {
-      const Vector2d center = xy + tool_.centers().col(c).head(2);
+    for (int c = 0; c < tool().centers().cols(); c++) {
+      const Vector2d center = xy + tool().centers().col(c).head(2);
       for (int j = 0; j < particles.cols(); j++) {
         const double d2 = (particles.col(j).head(2) - center).squaredNorm();
         if (d2 >= ee_radius_ * ee_radius_) continue;
@@ -2326,6 +2525,13 @@ void ElastoPlasticSC3Controller::ReplaceWithSurfaceSamples(
     }
     return z;
   };
+  // The cells where the tool touches the dough, and the running sum of their
+  // weights, for the tool in use.
+  struct Cells {
+    vector<Vector2d> cells;
+    vector<double> cdf;
+  };
+  const auto make_cells = [&]() {
   vector<Vector2d> cells;
   vector<double> weights;
   const int nx = std::max(1, static_cast<int>(std::ceil((hi - lo)(0) / kCell)));
@@ -2344,14 +2550,33 @@ void ElastoPlasticSC3Controller::ReplaceWithSurfaceSamples(
       weights.push_back(w);
     }
   }
-  if (cells.empty()) return;
+  if (cells.empty()) return Cells{};
   double total = 0;
   for (double w : weights) total += w;
   if (!(total > 0)) weights.assign(weights.size(), 1.0);
   // Inverse-CDF draw with the shared generator, so that --seed applies.
   vector<double> cdf(weights.size());
   std::partial_sum(weights.begin(), weights.end(), cdf.begin());
-  auto draw_cell = [&]() {
+  return Cells{cells, cdf};
+  };
+  // T-091: a direction for each state, drawn first.
+  vector<int> state_yaws(states->size(), 0);
+  vector<Cells> cells_per_yaw;
+  vector<MatrixXd> unsuccessful_per_yaw;
+  if (turns()) {
+    for (int& yaw : state_yaws) {
+      yaw = std::min<int>(RandomUniform(0, yaws_.size()), yaws_.size() - 1);
+    }
+  }
+  for (size_t y = 0; y < tools_.size(); y++) {
+    const UseTool use_tool(turns() ? &tools_[y] : nullptr);
+    cells_per_yaw.push_back(make_cells());
+    if (cells_per_yaw.back().cells.empty()) return;
+    unsuccessful_per_yaw.push_back(turns() ? UnsuccessfulSamples(y)
+                                           : unsuccessful_sample_buffer_);
+  }
+  auto draw_cell = [&](int yaw) {
+    const auto& [cells, cdf] = cells_per_yaw[yaw];
     const double r = RandomUniform(0, cdf.back());
     const auto it = std::upper_bound(cdf.begin(), cdf.end(), r);
     return cells[std::min<size_t>(it - cdf.begin(), cells.size() - 1)];
@@ -2360,14 +2585,16 @@ void ElastoPlasticSC3Controller::ReplaceWithSurfaceSamples(
       elastoplastic_sc3_options_.surface_side_fraction.value_or(0);
   const bool stratify =
       elastoplastic_sc3_options_.surface_sample_stratified.value_or(false);
-  const auto acceptable = [&](const VectorXd& candidate) {
+  const auto acceptable = [&](const VectorXd& candidate, int yaw) {
     return !TouchesWall(candidate.head(3), true) &&
            SampleIsAcceptable(candidate, sampling_params_,
                               elastoplastic_sc3_options_,
-                              unsuccessful_sample_buffer_);
+                              unsuccessful_per_yaw[yaw]);
   };
   for (size_t s = 0; s < states->size(); s++) {
     VectorXd& state = states->at(s);
+    const int yaw = state_yaws[s];
+    const UseTool use_tool(turns() ? &tools_[yaw] : nullptr);
     const bool in_wall = TouchesWall(state.head(3), true);
     // T-047: the first sample is beside the dough, the second on top.
     const bool force_side = stratify && s == 0;
@@ -2379,7 +2606,7 @@ void ElastoPlasticSC3Controller::ReplaceWithSurfaceSamples(
       for (int k = 0; k < sampling_params_.max_attempts; k++) {
         VectorXd candidate = state;
         candidate.head(3) = SideSurfaceSample(particles);
-        if (acceptable(candidate)) {
+        if (acceptable(candidate, yaw)) {
           state = candidate;
           break;
         }
@@ -2388,16 +2615,22 @@ void ElastoPlasticSC3Controller::ReplaceWithSurfaceSamples(
     }
     for (int attempt = 0; attempt < sampling_params_.max_attempts; attempt++) {
       const Vector2d xy =
-          draw_cell() + kCell * Vector2d(RandomUniform(-0.5, 0.5),
+          draw_cell(yaw) + kCell * Vector2d(RandomUniform(-0.5, 0.5),
                                          RandomUniform(-0.5, 0.5));
       const std::optional<double> z = contact_height(xy);
       if (!z.has_value()) continue;
       VectorXd candidate = state;
       candidate.head(3) << xy, *z + sampling_params_.sample_projection_clearance;
-      if (acceptable(candidate)) {
+      if (acceptable(candidate, yaw)) {
         state = candidate;
         break;
       }
+    }
+  }
+  if (turns()) {
+    for (size_t s = 0; s < states->size(); s++) {
+      const Vector3d q = states->at(s).head(3);
+      yaw_of_location_[{q(0), q(1), q(2)}] = state_yaws[s];
     }
   }
 }
@@ -2464,7 +2697,7 @@ LCS ElastoPlasticSC3Controller::WithDentYield(
     force(t) = std::max(
         reduced_model_params_.ninth_vertex_min_yield.value_or(0.05),
         pressure *
-            ToolContactArea(particles_curr_, x_ref[t].head(3), dir, tool_));
+            ToolContactArea(particles_curr_, x_ref[t].head(3), dir, tool()));
   }
   // The internal rows are [slack (n), slide +/- (2 n)]; p's joints are the
   // last 4.  A slack row is scale (yield + flow slack - sum(slide forces)).
@@ -2712,9 +2945,11 @@ ElastoPlasticSC3Controller::CreateLCSObjectsForSamples(
     }
 
     // Resolve external contact pairs and create the LCS.
+    const auto& contact_pairs =
+        turns() ? contact_pairs_per_yaw_.at(sample_yaws_.at(i)) : contact_pairs_;
     vector<SortedPair<GeometryId>> resolved_external_contact_pairs =
         GetResolvedContactPairs(
-            plant_, *context, contact_pairs_,
+            plant_, *context, contact_pairs,
             elastoplastic_sc3_options_.resolve_contacts_to,
             elastoplastic_sc3_options_.num_friction_directions_per_contact
                 .value(),
@@ -2729,7 +2964,7 @@ ElastoPlasticSC3Controller::CreateLCSObjectsForSamples(
     // Create different LCS objects for cost calculation.
     vector<SortedPair<GeometryId>> resolved_external_contact_pairs_for_cost =
         GetResolvedContactPairs(
-            plant_, *context, contact_pairs_,
+            plant_, *context, contact_pairs,
             elastoplastic_sc3_options_.resolve_contacts_to_for_cost,
             elastoplastic_sc3_options_.num_friction_directions_per_contact
                 .value(),
@@ -3104,15 +3339,16 @@ void ElastoPlasticSC3Controller::AttachNinthVertexToSamples(
   ninth_vertex_masses->assign(num_samples, 0.0);
   ninth_vertex_targets->assign(num_samples, Vector3d::Zero());
   for (int s = 0; s < num_samples; s++) {
+    const UseTool use_tool(SampleTool(s));  // T-091
     VectorXd& state = candidate_states->at(s);
     const Vector3d ee = state.head(3);
     const NinthVertexAttachment attachment =
         AttachNinthVertex(
             *ninth_vertex_topology_, hex_nodes, particles, ee,
-            reduced_model_params_.ninth_vertex_softness.value_or(0), tool_);
+            reduced_model_params_.ninth_vertex_softness.value_or(0), tool());
     // T-090: from here on, the point of the tool's axis that p is closest to.
     const Vector3d tool_point =
-        tool_.is_sphere() ? ee : attachment.tool_point;
+        tool().is_sphere() ? ee : attachment.tool_point;
     NinthVertexConnections connections = NinthVertexDynamics(
         attachment, hex_nodes, reduced_model_params_.youngs_modulus,
         reduced_model_params_.yield_stress, reduced_model_params_.density,

@@ -127,7 +127,7 @@ AddLCSModelsForDeformableToPlant(
     drake::multibody::MultibodyPlant<double>* plant,
     drake::geometry::SceneGraph<double>* scene_graph, const int& n_nodes,
     const bool& include_box, double node_collision_radius = -1,
-    double ee_effective_mass = -1, const systems::Tool& tool = systems::Tool(0.0195));
+    double ee_effective_mass = -1, const std::vector<systems::Tool>& tools = {systems::Tool(0.0195)});
 
 /// Add the deformable LCS model to the plant for the deformable graph network
 /// demo.  This adds the deformable nodes, each left at the point-model URDF's

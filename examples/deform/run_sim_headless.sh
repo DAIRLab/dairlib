@@ -162,7 +162,12 @@ start() {  # start <name> <command...>: run in its own process group
 # 2. Controllers, then the simulator.
 [[ $VISUALIZER == 1 ]] && start visualizer \
   bazel-bin/examples/deform/franka_visualizer --is_simulation=true  # LCM_DEFAULT_URL
-start franka_osc bazel-bin/examples/deform/franka_osc_controller --is_simulation=true "$LCM_ARG"
+OSC_ARGS=""
+# T-091: a planner that turns the tool also sends the arm its orientation.
+if [[ -n $C3_PARAMS ]] && grep -q "^ee_roller_yaws:" "$(dirname "$C3_PARAMS")/reduced_model_params.yaml"; then
+  OSC_ARGS="--track_orientation"
+fi
+start franka_osc bazel-bin/examples/deform/franka_osc_controller --is_simulation=true "$LCM_ARG" $OSC_ARGS
 C3_CMD=(bazel-bin/examples/deform/franka_deform_controller --is_simulation=true "$LCM_ARG" $C3_ARGS)
 # --driver "<cmd>": run <cmd> (given --lcm_url=...) instead of the C3
 # controller, e.g. a scripted EE motion (analysis/press_test.py, T-029).

@@ -69,6 +69,12 @@ struct ReducedModelParams {
   // sphere: [length of its axis without the ends [m], direction of the axis from
   // world x [rad]], with radius ee_radius (run_sim_headless.sh --tool-roller).
   std::optional<std::vector<double>> ee_roller;
+  // T-091: if set, the arm can turn the roller about the vertical axis, and the
+  // planner chooses the direction of its axis (from world x [rad]) with each
+  // start location, among these.  Must contain ee_roller's direction, which the
+  // tool has at the start.  The arm's controller must track the orientation
+  // (franka_osc_controller --track_orientation; run_sim_headless.sh sets it).
+  std::optional<std::vector<double>> ee_roller_yaws;
   // T-054: mass of the LCS end effector [kg], without gravity.  The OSC
   // cancels gravity and tracks the EE's acceleration, so a force on the real EE
   // moves the Franka's operational-space mass (7-27 kg at the dough poses,
@@ -115,6 +121,17 @@ struct ReducedModelParams {
     DRAKE_THROW_UNLESS(ee_roller->size() == 2);
     return {tip_radius(), ee_roller->at(0) / 2, ee_roller->at(1)};
   }
+  /// The tool in each of its directions (one entry if it does not turn).
+  std::vector<dairlib::systems::Tool> tools() const {
+    if (!ee_roller_yaws.has_value()) return {tool()};
+    DRAKE_THROW_UNLESS(ee_roller.has_value() && ee_roller->size() == 2);
+    std::vector<dairlib::systems::Tool> tools;
+    for (double yaw : *ee_roller_yaws) {
+      tools.emplace_back(tip_radius(), ee_roller->at(0) / 2, yaw);
+    }
+    DRAKE_THROW_UNLESS(!tools.empty());
+    return tools;
+  }
 
   int num_nodes() const {
     return support_directions.cols() + (use_ninth_vertex ? 1 : 0);
@@ -143,6 +160,7 @@ struct ReducedModelParams {
     a->Visit(DRAKE_NVP(lcs_node_collision_radius));
     a->Visit(DRAKE_NVP(ee_radius));
     a->Visit(DRAKE_NVP(ee_roller));
+    a->Visit(DRAKE_NVP(ee_roller_yaws));
     a->Visit(DRAKE_NVP(ee_effective_mass));
     a->Visit(DRAKE_NVP(ee_contacts_ninth_vertex_only));
     a->Visit(DRAKE_NVP(walls));

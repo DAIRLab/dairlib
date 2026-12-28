@@ -93,7 +93,7 @@ def curve(run):
 
 def collect(logs, exps, jobs):
     found = {}
-    for info in sorted(glob.glob(op.join(logs, "12_2*_26", "*", "run_info.txt"))):
+    for info in sorted(glob.glob(op.join(logs, "12_[23]*_26", "*", "run_info.txt"))):
         d = op.dirname(info)
         note = re.search(r"^note: ((E-\d+).*)$", open(info).read(), re.M)
         sim = op.join(d, "proc_simulator.txt")

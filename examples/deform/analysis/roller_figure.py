@@ -36,7 +36,7 @@ def main():
     ap.add_argument("--logs", default="/home/bibit/logs/2026")
     ap.add_argument("--width", type=int, default=520, help="[px] per panel")
     a = ap.parse_args()
-    scores = [(f, json.load(open(f))) for f in glob.glob(a.logs + "/12_2*_26/*/score.json")]
+    scores = [(f, json.load(open(f))) for f in glob.glob(a.logs + "/12_[23]*_26/*/score.json")]
     scores = [(op.dirname(f), s) for f, s in scores if s["note"].startswith(a.exp)]
     jobs, T = [], []
     for mesh, label in TARGETS:

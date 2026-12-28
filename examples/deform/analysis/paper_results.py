@@ -123,7 +123,7 @@ def ci(v, n=10000):
 def runs(logs, wanted):
     """One finished run per note, for the wanted experiments."""
     out = {}
-    for info in sorted(glob.glob(op.join(logs, "12_2*_26", "*", "run_info.txt"))):
+    for info in sorted(glob.glob(op.join(logs, "12_[23]*_26", "*", "run_info.txt"))):
         d = op.dirname(info)
         note = re.search(r"^note: ((E-\d+).*)$", open(info).read(), re.M)
         sim = op.join(d, "proc_simulator.txt")

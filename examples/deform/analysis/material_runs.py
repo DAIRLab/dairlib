@@ -28,7 +28,7 @@ def main():
     ap.add_argument("--logs", default="/home/bibit/logs/2026")
     x = ap.parse_args()
     runs = {e: {} for e in ("E-341", "E-354", "E-251", "E-337", "E-246")}
-    for f in sorted(glob.glob(op.join(x.logs, "12_2*_26", "*", "score.json"))):
+    for f in sorted(glob.glob(op.join(x.logs, "12_[23]*_26", "*", "score.json"))):
         s = json.load(open(f))
         if s["exp"] in runs and s["t_end"] >= 59:
             change = next((c for c, _ in CHANGES if c in s["note"]), None)

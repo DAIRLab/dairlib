@@ -40,7 +40,7 @@ def main():
     ap.add_argument("--logs", default="/home/bibit/logs/2026")
     x = ap.parse_args()
     groups = [{}, {}]
-    for f in sorted(glob.glob(op.join(x.logs, "12_2*_26", "*", "score.json"))):
+    for f in sorted(glob.glob(op.join(x.logs, "12_[23]*_26", "*", "score.json"))):
         s = json.load(open(f))
         for g, exps in zip(groups, (x.a, x.b)):
             if member(s, exps) and s["t_end"] >= 59:

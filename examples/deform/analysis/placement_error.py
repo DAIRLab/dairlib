@@ -51,7 +51,7 @@ def main():
     x = ap.parse_args()
     times = [float(t) for t in x.times.split(",")]
     starts = x.starts and x.starts.split(",")
-    scores = [(op.dirname(f), json.load(open(f))) for f in sorted(glob.glob("12_2*_26/*/score.json"))]
+    scores = [(op.dirname(f), json.load(open(f))) for f in sorted(glob.glob("12_[23]*_26/*/score.json"))]
     for g in x.groups:
         exp, _, text = g.partition(":")
         jobs = []

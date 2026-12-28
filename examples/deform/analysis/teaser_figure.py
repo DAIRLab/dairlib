@@ -18,6 +18,7 @@ import argparse
 import concurrent.futures
 import glob
 import os.path as op
+import re
 import sys
 
 import matplotlib
@@ -40,8 +41,22 @@ DOUGH, STEEL, BOARD, WALL = [np.array(c) for c in (
 BLUE, ORANGE, INK = "#2a78d6", "#d1400f", "#1f1f1e"
 
 
+def roller_of(run):
+    """Half of the roller's axis as a vector (None for a spherical tool)."""
+    f = op.join(run, "run_info.txt")
+    m = op.exists(f) and re.search(r"^sim_param: tool_roller: (\S+) (\S+) (\S+)",
+                                   open(f).read(), re.M)
+    if not m:
+        return None
+    r, length, yaw = map(float, m.groups())
+    assert r == R_EE, "the renderer knows one tool radius"
+    return length / 2 * np.array([np.cos(yaw), np.sin(yaw), 0])
+
+
 def read(run, times):
-    """Per time: particles, end-effector position, latest reduced model."""
+    """Per time: particles, end-effector position (both ends of the axis if the
+    tool is a roller), latest reduced model."""
+    half = roller_of(run)
     log = lcm.EventLog(glob.glob(op.join(run, "simlog-*"))[0], "r")
     mpm, ee, net = [], [], []
     for e in log:
@@ -58,8 +73,9 @@ def read(run, times):
     out = []
     for t in times:
         n = last(net, t) if net else None  # none in the scripted baselines
+        c = np.array(last(ee, t).tracking_data[0].y)
         out.append((t, np.array(last(mpm, t).points, float),
-                    np.array(last(ee, t).tracking_data[0].y),
+                    c if half is None else np.stack([c - half, c + half]),
                     np.array(n.points, float) if n else None,
                     list(n.connections) if n else []))
     return out
@@ -107,8 +123,12 @@ class Dough:
 
 
 def tool(x, c):
-    d = x - c
-    ball = np.linalg.norm(d, axis=1) - R_EE
+    """Distance to the peg with a ball at c, or a roller between c[0] and c[1]."""
+    c = np.atleast_2d(c)
+    axis = c[-1] - c[0]
+    s = np.clip((x - c[0]) @ axis / max(axis @ axis, 1e-12), 0, 1)
+    ball = np.linalg.norm(x - c[0] - s[:, None] * axis, axis=1) - R_EE
+    d = x - c.mean(0)
     peg = np.maximum(np.linalg.norm(d[:, :2], axis=1) - R_PEG, -d[:, 2])
     return np.minimum(ball, peg)
 

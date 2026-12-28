@@ -6,7 +6,7 @@ target; the height map is then scaled to the volume of the target and filled
 with particles at the spacing of the simulation.  For the untouched target this
 gives the floor of the metric (4.3 to 4.5 mm).
 
-Usage: tool_reach.py <target mesh> [--roller 0.04]     (axis along y [m])
+Usage: tool_reach.py <target mesh> [--roller 0.04]     (axis along y [m]; also turned, T-091)
 """
 import argparse
 import os.path as op
@@ -45,11 +45,13 @@ def main():
                 P += [(u, v, z) for z in lo[2] + (np.arange(n) + 0.5) * (t - lo[2]) / n]
         return 1e3 * np.sqrt(target.particle_distance(np.array(P)))
 
-    def carved(length):
+    def carved(length, yaw=np.pi / 2):
         C, deepest = np.full_like(Z, hi[2]), 0
-        for u in np.arange(lo[0] - 0.02, hi[0] + 0.02, STEP):
+        cy, sy = np.cos(yaw), np.sin(yaw)
+        for u in np.arange(lo[0] - 0.04, hi[0] + 0.04, STEP):
             for v in np.arange(lo[1] - 0.04, hi[1] + 0.04, STEP):
-                d2 = (X - u) ** 2 + np.maximum(abs(Y - v) - length / 2, 0) ** 2
+                along, across = (X - u) * cy + (Y - v) * sy, (Y - v) * cy - (X - u) * sy
+                d2 = across ** 2 + np.maximum(abs(along) - length / 2, 0) ** 2
                 s = d2 < R_EE ** 2
                 if s.any():
                     cap = np.sqrt(R_EE ** 2 - d2[s])
@@ -63,6 +65,10 @@ def main():
     for name, length in (("sphere", 0), ("roller", a.roller)):
         C, deepest = carved(length)
         print(f"  {name}: enters {deepest:.1f} mm, best T {error(C):.2f} mm")
+    for n in (2, 4):  # T-091: a roller that turns, directions over 180 degrees
+        C, deepest = zip(*(carved(a.roller, np.pi / 2 + np.pi * i / n) for i in range(n)))
+        print(f"  roller with {n} directions: enters {max(deepest):.1f} mm, "
+              f"best T {error(np.min(C, 0)):.2f} mm")
 
 
 if __name__ == "__main__":

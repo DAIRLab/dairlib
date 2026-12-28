@@ -30,8 +30,8 @@ from paper_figures import TARGETS  # noqa: E402
 from score_runs import TARGET_DIR, T_START  # noqa: E402
 from shape_figure import INK, SEQ  # noqa: E402
 
-X = np.arange(0.325, 0.475, 0.0025)
-Y = np.arange(0.18, 0.33, 0.0025)
+X = np.arange(0.31, 0.48, 0.0025)
+Y = np.arange(0.16, 0.34, 0.0025)
 XY = np.stack(np.meshgrid(X, Y), -1)
 
 
@@ -60,7 +60,7 @@ def main():
             runs[(told, m.group(1)[:4], s["target"], m.group(1)[4:])] = (s["Tf"], op.dirname(f))
     plt.rcParams.update({"font.size": 7, "font.family": "serif", "text.color": INK,
                          "pdf.fonttype": 42})
-    fig, ax = plt.subplots(3, 8, figsize=(7.1, 3.0))
+    fig, ax = plt.subplots(3, 8, figsize=(7.1, 3.2))
     fig.subplots_adjust(left=0.035, right=0.995, top=0.86, bottom=0.01, wspace=0.05, hspace=0.05)
     for x in ax.flat:
         x.set_xticks([]), x.set_yticks([]), x.spines[:].set_visible(False)

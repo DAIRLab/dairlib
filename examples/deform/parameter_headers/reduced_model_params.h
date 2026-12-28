@@ -5,6 +5,7 @@
 #include <drake/common/yaml/yaml_io.h>
 
 #include "common/file_utils.h"
+#include "examples/deform/tool.h"
 
 #include "drake/common/yaml/yaml_read_archive.h"
 
@@ -64,6 +65,10 @@ struct ReducedModelParams {
   // end_effector_full.urdf.  The simulator needs the same tip
   // (run_sim_headless.sh --tool-radius).
   std::optional<double> ee_radius;
+  // T-090: if set, the tip is a horizontal roller with round ends instead of a
+  // sphere: [length of its axis without the ends [m], direction of the axis from
+  // world x [rad]], with radius ee_radius (run_sim_headless.sh --tool-roller).
+  std::optional<std::vector<double>> ee_roller;
   // T-054: mass of the LCS end effector [kg], without gravity.  The OSC
   // cancels gravity and tracks the EE's acceleration, so a force on the real EE
   // moves the Franka's operational-space mass (7-27 kg at the dough poses,
@@ -105,6 +110,11 @@ struct ReducedModelParams {
   double density;  // reduced-model density [kg/m^3]
 
   double tip_radius() const { return ee_radius.value_or(0.0195); }
+  dairlib::systems::Tool tool() const {
+    if (!ee_roller.has_value()) return {tip_radius()};
+    DRAKE_THROW_UNLESS(ee_roller->size() == 2);
+    return {tip_radius(), ee_roller->at(0) / 2, ee_roller->at(1)};
+  }
 
   int num_nodes() const {
     return support_directions.cols() + (use_ninth_vertex ? 1 : 0);
@@ -132,6 +142,7 @@ struct ReducedModelParams {
     a->Visit(DRAKE_NVP(ninth_vertex_softness));
     a->Visit(DRAKE_NVP(lcs_node_collision_radius));
     a->Visit(DRAKE_NVP(ee_radius));
+    a->Visit(DRAKE_NVP(ee_roller));
     a->Visit(DRAKE_NVP(ee_effective_mass));
     a->Visit(DRAKE_NVP(ee_contacts_ninth_vertex_only));
     a->Visit(DRAKE_NVP(walls));

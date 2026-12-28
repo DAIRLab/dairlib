@@ -143,7 +143,7 @@ TEST_F(NinthVertexTest, DentJointsResistTheFaceNormalWithTheGivenYield) {
 }
 
 // T-060
-TEST(SphereContactAreaTest, GrowsWithDepthUpToTheCrossSection) {
+TEST(ToolContactAreaTest, GrowsWithDepthUpToTheCrossSection) {
   // Dough filling x >= 0, 2.5 mm particle spacing; the sphere moves along +x.
   std::vector<Eigen::Vector3d> points;
   for (double x = 0; x < 0.06; x += 0.0025) {
@@ -158,7 +158,7 @@ TEST(SphereContactAreaTest, GrowsWithDepthUpToTheCrossSection) {
   const double r = 0.0195, cross_section = M_PI * r * r;
   const Eigen::Vector3d dir(1, 0, 0);
   const auto area = [&](double depth) {
-    return SphereContactArea(P, Eigen::Vector3d(depth - r, 0, 0), dir, r);
+    return ToolContactArea(P, Eigen::Vector3d(depth - r, 0, 0), dir, r);
   };
   EXPECT_EQ(area(-0.001), 0);
   // Sphere cap: pi (2 r d - d^2).
@@ -166,6 +166,62 @@ TEST(SphereContactAreaTest, GrowsWithDepthUpToTheCrossSection) {
     EXPECT_NEAR(area(d), M_PI * (2 * r * d - d * d), 0.12 * cross_section);
   }
   EXPECT_NEAR(area(0.022), cross_section, 0.1 * cross_section);
+}
+
+// T-090
+TEST(ToolContactAreaTest, RollerIsAStadiumAlongItsAxis) {
+  std::vector<Eigen::Vector3d> points;
+  for (int i = -24; i <= 24; i++) {
+    for (int j = -24; j <= 24; j++) {
+      for (int k = 0; k <= 20; k++) {
+        points.push_back(0.0025 * Eigen::Vector3d(i, j, -k));
+      }
+    }
+  }
+  const Eigen::Matrix3Xd P =
+      Eigen::Map<Eigen::Matrix3Xd>(points[0].data(), 3, points.size());
+  const double r = 0.0195, length = 0.04;
+  const Tool roller(r, length / 2, M_PI / 2);  // along y
+  const Eigen::Vector3d down(0, 0, -1);
+  // Pressed deeper than its radius: the full cross-section.
+  const double full = M_PI * r * r + 2 * r * length;
+  EXPECT_NEAR(ToolContactArea(P, Eigen::Vector3d(0, 0, -0.002), down, roller),
+              full, 0.1 * full);
+  // A shallow dent of depth d: 2 sqrt(2 r d) wide, and a sphere cap at the ends.
+  const double d = 0.006, half = std::sqrt(2 * r * d - d * d);
+  EXPECT_NEAR(ToolContactArea(P, Eigen::Vector3d(0, 0, r - d), down, roller),
+              2 * half * length + M_PI * half * half, 0.15 * full);
+  // Moved along its axis, it has the front of a sphere.
+  EXPECT_NEAR(
+      ToolContactArea(P, Eigen::Vector3d(0, -0.03, -0.025),
+                      Eigen::Vector3d(0, 1, 0), roller),
+      M_PI * r * r, 0.1 * M_PI * r * r);
+  EXPECT_EQ(ToolContactArea(P, Eigen::Vector3d(0, 0, r + 0.001), down, roller),
+            0);
+}
+
+TEST_F(NinthVertexTest, RollerAttachesAtTheMiddleOfTheContact) {
+  // Dough particles in a row along y under the roller; one is slightly higher.
+  Eigen::Matrix3Xd particles(3, 9);
+  for (int j = 0; j < 9; j++) {
+    particles.col(j) << 0, 0.005 * (j - 4), 0.02 + (j == 0 ? 1e-5 : 0);
+  }
+  const Eigen::Vector3d center(0, 0, 0.05);
+  const Tool roller(0.0195, 0.03, M_PI / 2);
+  const auto soft = AttachNinthVertex(topo_, nodes_, particles, center, 0.004,
+                                      roller);
+  EXPECT_NEAR(soft.tool_point(1), 0, 1e-4);
+  EXPECT_NEAR(soft.p(1), 0, 1e-4);
+  EXPECT_NEAR(soft.p(2), 0.02, 1e-3);
+  const auto hard = AttachNinthVertex(topo_, nodes_, particles, center, 0,
+                                      roller);
+  EXPECT_NEAR(hard.p(1), -0.02, 1e-12);
+  EXPECT_NEAR(hard.tool_point(1), -0.02, 1e-12);
+  // Beyond the end of the axis, distances are to its end.
+  const auto end = AttachNinthVertex(topo_, nodes_, particles.col(8),
+                                     Eigen::Vector3d(0, -0.05, 0.02), 0.004,
+                                     roller);
+  EXPECT_NEAR(end.tool_point(1), -0.02, 1e-12);
 }
 
 TEST_F(NinthVertexTest, SoftPKeepsTheDistanceAndAveragesTheDirection) {

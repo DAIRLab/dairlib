@@ -211,7 +211,7 @@ vector<ModelInstanceIndex> AddLCSModelsForDeformableToPlant(
     MultibodyPlant<double>* plant, SceneGraph<double>* scene_graph,
     const int& n_nodes, const bool& include_box,
     double node_collision_radius, double ee_effective_mass,
-    double ee_radius) {
+    const systems::Tool& tool) {
   Parser parser_lcs(plant);
   parser_lcs.SetAutoRenaming(true);
   std::ifstream in(FindResourceOrThrow(kEndEffectorSimpleModel));
@@ -228,7 +228,23 @@ vector<ModelInstanceIndex> AddLCSModelsForDeformableToPlant(
   };
   // T-073: the radius of the tip.
   replace_all("<sphere radius=\"0.0195\"/>",
-              "<sphere radius=\"" + std::to_string(ee_radius) + "\"/>");
+              "<sphere radius=\"" + std::to_string(tool.radius()) + "\"/>");
+  if (!tool.is_sphere()) {
+    // T-090: a horizontal roller (its axis is the capsule's z axis).
+    const size_t collision = urdf.find("<collision");
+    DRAKE_THROW_UNLESS(collision != std::string::npos &&
+                       urdf.find("<collision", collision + 1) ==
+                           std::string::npos);
+    const size_t end = urdf.find("</collision>", collision);
+    const std::string yaw = std::to_string(
+        std::atan2(tool.axis().y(), tool.axis().x()));
+    urdf.replace(
+        collision, end - collision,
+        "<collision><origin xyz=\"0 0 0\" rpy=\"0 1.5707963267948966 " + yaw +
+            "\"/><geometry><drake:capsule radius=\"" +
+            std::to_string(tool.radius()) + "\" length=\"" +
+            std::to_string(2 * tool.half_length()) + "\"/></geometry>");
+  }
   if (ee_effective_mass > 0) {
     // T-054: the EE as the operational space controller moves it.
     replace_all("<mass value=\"0.057\"/>",

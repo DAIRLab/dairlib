@@ -355,10 +355,11 @@ void ApplyNodeMotion(const Matrix3Xd& nodes_start, const Matrix3Xd& nodes_end,
   out->row(2) = out->row(2).cwiseMax(table_z);
 }
 
-/// Particles that the sphere sweeps over end up on its front.  Returns if any.
-bool Imprint(const Matrix3Xd& ee_path, double ee_radius, double table_z,
+/// Particles that the tool sweeps over end up on its front.  Returns if any.
+bool Imprint(const Matrix3Xd& ee_path, const Tool& tool, double table_z,
              Matrix3Xd* out) {
-  const double r2 = ee_radius * ee_radius;
+  const double r2 = tool.radius() * tool.radius();
+  const Matrix3Xd& centers = tool.centers();
   bool touched = false;
   for (int i = 1; i < ee_path.cols(); i++) {
     const Vector3d step = ee_path.col(i) - ee_path.col(i - 1);
@@ -367,13 +368,20 @@ bool Imprint(const Matrix3Xd& ee_path, double ee_radius, double table_z,
     const Vector3d d = step / length;
     for (int j = 0; j < out->cols(); j++) {
       const Vector3d q = out->col(j) - ee_path.col(i);
-      const double s = q.dot(d);
-      const double front2 = r2 - (q.squaredNorm() - s * s);
-      if (front2 <= 0) continue;
-      const double front = std::sqrt(front2);
-      // Only what was ahead of the sphere's center when the step began.
-      if (s >= front || s + length <= 0) continue;
-      out->col(j) += (front - s) * d;
+      // The farthest that one of the tool's spheres pushes this particle.
+      double push = 0;
+      for (int c = 0; c < centers.cols(); c++) {
+        const Vector3d r = q - centers.col(c);
+        const double s = r.dot(d);
+        const double front2 = r2 - (r.squaredNorm() - s * s);
+        if (front2 <= 0) continue;
+        const double front = std::sqrt(front2);
+        // Only what was ahead of the sphere's center when the step began.
+        if (s >= front || s + length <= 0) continue;
+        push = std::max(push, front - s);
+      }
+      if (push <= 0) continue;
+      out->col(j) += push * d;
       (*out)(2, j) = std::max((*out)(2, j), table_z);
       touched = true;
     }
@@ -405,13 +413,15 @@ void StopAtWalls(const vector<Eigen::AlignedBox3d>& walls,
 Matrix3Xd PredictParticles(const Matrix3Xd& particles,
                            const Matrix3Xd& nodes_start,
                            const Matrix3Xd& nodes_end, const Matrix3Xd& ee_path,
-                           double ee_radius, double table_z,
+                           const Tool& tool, double table_z,
                            const std::optional<Eigen::Vector2d>& push_slide,
                            bool slide_adds) {
   constexpr double kMinLayer = 0.01;    // [m]
   constexpr double kCell = 0.004;       // [m]
   constexpr double kColumn = 0.006;     // [m]
   constexpr double kMinStep = 1e-6;     // [m]
+  DRAKE_THROW_UNLESS(tool.is_sphere());
+  const double ee_radius = tool.radius();
   Matrix3Xd out = particles;
 
   const Vector3d total_travel =
@@ -445,7 +455,7 @@ Matrix3Xd PredictParticles(const Matrix3Xd& particles,
   // 2. Imprint.
   const double r2 = ee_radius * ee_radius;
   const Matrix3Xd skinned = out;
-  const bool touched = Imprint(ee_path, ee_radius, table_z, &out);
+  const bool touched = Imprint(ee_path, tool, table_z, &out);
 
   // 3. Flow, for (mostly) downward motion.
   const int last = ee_path.cols() - 1;
@@ -481,7 +491,7 @@ Matrix3Xd PredictParticles(const Matrix3Xd& particles,
 Matrix3Xd PredictParticles(const Matrix3Xd& particles,
                            const Matrix3Xd& nodes_start,
                            const Matrix3Xd& nodes_end, const Matrix3Xd& ee_path,
-                           double ee_radius, double table_z,
+                           const Tool& tool, double table_z,
                            const FlowField& field, double* depth) {
   Matrix3Xd out = particles;
   ApplyNodeMotion(nodes_start, nodes_end, table_z, &out);
@@ -491,12 +501,14 @@ Matrix3Xd PredictParticles(const Matrix3Xd& particles,
   if (travel.norm() < 1e-6) return out;
   const Vector3d e = travel.normalized();
   Matrix3Xd dented = out;
-  if (!Imprint(ee_path, ee_radius, table_z, &dented)) return out;
+  if (!Imprint(ee_path, tool, table_z, &dented)) return out;
   *depth = std::max(0.0, (e.transpose() * (dented - out)).maxCoeff());
 
+  const double ee_radius = tool.radius();
   const double soft2 = std::pow(field.softening * ee_radius, 2);
   for (int j = 0; j < out.cols(); j++) {
-    const Vector3d q = out.col(j) - end;
+    Vector3d q = out.col(j) - end;
+    q -= tool.AxisPoint(q);
     const double rho2 = q.squaredNorm() + soft2;
     const double decay =
         std::pow(ee_radius * ee_radius / rho2, 0.5 * field.power);
@@ -507,7 +519,7 @@ Matrix3Xd PredictParticles(const Matrix3Xd& particles,
     u(2) *= z / (z + field.table_normal * ee_radius + 1e-9);
     out.col(j) += u;
   }
-  Imprint(ee_path, ee_radius, table_z, &out);
+  Imprint(ee_path, tool, table_z, &out);
   return out;
 }
 

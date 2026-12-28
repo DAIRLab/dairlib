@@ -5,6 +5,7 @@
 
 #include <Eigen/Dense>
 
+#include "examples/deform/tool.h"
 #include "examples/deform/parameter_headers/reduced_model_params.h"
 
 namespace dairlib {
@@ -50,6 +51,8 @@ struct NinthVertexAttachment {
   std::array<int, 4> face_nodes{};
   /// Signed volumes of (p, T1) and (p, T2) [m^3]: + outside, - inside.
   std::array<double, 2> signed_volumes{};
+  /// T-090: the point of the tool's axis that p is closest to (world frame).
+  Eigen::Vector3d tool_point{Eigen::Vector3d::Zero()};
 };
 
 /// Picks p = the particle closest to `query` and attaches it to the face of
@@ -58,18 +61,23 @@ struct NinthVertexAttachment {
 /// softness > 0 [m] (T-060), p lies in the mean direction of the particles
 /// near `query`, weighted by exp(-(distance - closest) / softness), at the
 /// distance of the closest one.
+/// T-090: `query` is the tool's center; distances are to the tool's axis.  For a
+/// roller, the axis point they are measured from (`tool_point` of the result) is
+/// the center of the contact: the mean of the particles' closest axis points,
+/// with the same weights (without softness, that of the closest particle).
 NinthVertexAttachment AttachNinthVertex(const NinthVertexTopology& topology,
                                         const Eigen::Matrix3Xd& nodes,
                                         const Eigen::Matrix3Xd& particles,
                                         const Eigen::Vector3d& query,
-                                        double softness = 0);
+                                        double softness = 0,
+                                        const Tool& tool = Tool(1));
 
 /// T-060: area [m^2], projected along the unit vector `dir`, of the front of a
-/// sphere moving along `dir` that has reached the dough and still has dough
+/// tool moving along `dir` that has reached the dough and still has dough
 /// ahead.  Python twin: contact_area in analysis/node_motion_study.py.
-double SphereContactArea(const Eigen::Matrix3Xd& particles,
-                         const Eigen::Vector3d& center,
-                         const Eigen::Vector3d& dir, double radius);
+double ToolContactArea(const Eigen::Matrix3Xd& particles,
+                       const Eigen::Vector3d& center,
+                       const Eigen::Vector3d& dir, const Tool& tool);
 
 /// Signed volume of the shape: sum of |V| over the hex tetrahedra plus the
 /// two signed volumes of the attachment.

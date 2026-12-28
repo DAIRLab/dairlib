@@ -73,7 +73,8 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
       reduced_model_params_(controller_params.reduced_model_params),
       use_ninth_vertex_(controller_params.reduced_model_params.use_ninth_vertex),
       n_hex_nodes_(n_nodes_ - (use_ninth_vertex_ ? 1 : 0)),
-      ee_radius_(controller_params.reduced_model_params.tip_radius()) {
+      ee_radius_(controller_params.reduced_model_params.tip_radius()),
+      tool_(controller_params.reduced_model_params.tool()) {
   this->set_name("elastoplastic_sc3_controller");
 
   // T-006: the 9th node p, if used, is the last node.
@@ -171,7 +172,7 @@ ElastoPlasticSC3Controller::ElastoPlasticSC3Controller(
               "full_shape_terminal_cost");
         }
         // The network was trained with this tip.
-        DRAKE_THROW_UNLESS(ee_radius_ == 0.0195);
+        DRAKE_THROW_UNLESS(ee_radius_ == 0.0195 && tool_.is_sphere());
         particle_net_.emplace(*elastoplastic_sc3_options_.learned_model_file);
         std::cout << "T-071: strokes are scored by the learned model "
                   << *elastoplastic_sc3_options_.learned_model_file
@@ -1719,10 +1720,15 @@ ElastoPlasticSC3Controller::PushPlan(const VectorXd& x0, double force,
     // T-058: stop where the sphere is max_entry past the target's side faces
     // (its bounding box).  Going on carves the target region itself.
     const auto entry = [&](double s) {
-      const Eigen::Vector2d q = x0.head(2) + dir * s;
-      return ee_radius_ +
-             std::min((q - shape_target_->lo().head(2)).minCoeff(),
-                      (shape_target_->hi().head(2) - q).minCoeff());
+      double deepest = -std::numeric_limits<double>::infinity();
+      for (int c = 0; c < tool_.centers().cols(); c++) {
+        const Eigen::Vector2d q =
+            x0.head(2) + dir * s + tool_.centers().col(c).head(2);
+        deepest = std::max(
+            deepest, std::min((q - shape_target_->lo().head(2)).minCoeff(),
+                              (shape_target_->hi().head(2) - q).minCoeff()));
+      }
+      return ee_radius_ + deepest;
     };
     double s = 0;
     constexpr double ds = 1e-3;  // [m]
@@ -1754,14 +1760,22 @@ ElastoPlasticSC3Controller::PushToTargetPlan(const VectorXd& x0,
        (shape_target_->hi().head(2) - ee.head(2)).minCoeff() > 0)) {
     return {};
   }
-  const double gap = shape_target_->SurfaceDistance(ee) - ee_radius_;
+  const auto distance_to_target = [this](const Eigen::Vector3d& q) {
+    double closest = std::numeric_limits<double>::infinity();
+    for (int c = 0; c < tool_.centers().cols(); c++) {
+      closest = std::min(closest, shape_target_->SurfaceDistance(
+                                      q + tool_.centers().col(c)));
+    }
+    return closest;
+  };
+  const double gap = distance_to_target(ee) - ee_radius_;
   if (gap < kPressFloorTolerance) return {};  // already at the face
   constexpr double h = 1e-3;  // [m]
   Eigen::Vector2d away;
   for (int i = 0; i < 2; i++) {
     const Eigen::Vector3d e = h * Eigen::Vector3d::Unit(i);
-    away(i) = (shape_target_->SurfaceDistance(ee + e) -
-               shape_target_->SurfaceDistance(ee - e)) / (2 * h);
+    away(i) =
+        (distance_to_target(ee + e) - distance_to_target(ee - e)) / (2 * h);
   }
   const double slope = away.norm();
   if (slope < 0.9) return {};  // the nearest face is not a side face
@@ -1914,6 +1928,7 @@ ElastoPlasticSC3Controller::PredictiveSamples(const VectorXd& x0,
 vector<std::pair<VectorXd, ElastoPlasticSC3Controller::Stroke>>
 ElastoPlasticSC3Controller::CemSearch(const VectorXd& x0, bool fixed_location,
                                       int n, const StrokeScorer& score) const {
+  DRAKE_THROW_UNLESS(tool_.is_sphere());
   // One draw: the direction from the dough's center to the EE, the sideways
   // offset of that ray [m], the displacement [m] and the force [N].
   using Draw = Eigen::Matrix<double, 9, 1>;
@@ -2103,8 +2118,9 @@ std::optional<double> ElastoPlasticSC3Controller::PressFloorZ(double x,
   const std::optional<double> top = TargetTopZ(x, y);
   if (!top.has_value()) return top;
   if (!press_tool_floor_) return *top + press_floor_offset_;
-  // Rest the sphere on the target: over surface points d within its radius,
-  // the center must be at least sqrt(r^2 - |d|^2) above the surface.
+  // Rest the tool on the target: over surface points d within the radius of one
+  // of its spheres, the center must be at least sqrt(r^2 - |d|^2) above the
+  // surface.
   double z = *top + ee_radius_;
   const auto& g = target_top_grid_;
   const auto range = [this](double c, double lo, int n) {
@@ -2113,14 +2129,17 @@ std::optional<double> ElastoPlasticSC3Controller::PressFloorZ(double x,
         std::min(n - 1,
                  static_cast<int>(std::floor((c + ee_radius_ - lo) / kTopGrid))));
   };
-  const auto [i0, i1] = range(x, target_top_grid_lo_(0), g.rows());
-  const auto [j0, j1] = range(y, target_top_grid_lo_(1), g.cols());
-  for (int i = i0; i <= i1; i++) {
-    const double dx = target_top_grid_lo_(0) + i * kTopGrid - x;
-    for (int j = j0; j <= j1; j++) {
-      const double dy = target_top_grid_lo_(1) + j * kTopGrid - y;
-      const double h2 = ee_radius_ * ee_radius_ - dx * dx - dy * dy;
-      if (h2 > 0) z = std::max(z, g(i, j) + std::sqrt(h2));  // -inf: no target
+  for (int c = 0; c < tool_.centers().cols(); c++) {
+    const double xc = x + tool_.centers()(0, c), yc = y + tool_.centers()(1, c);
+    const auto [i0, i1] = range(xc, target_top_grid_lo_(0), g.rows());
+    const auto [j0, j1] = range(yc, target_top_grid_lo_(1), g.cols());
+    for (int i = i0; i <= i1; i++) {
+      const double dx = target_top_grid_lo_(0) + i * kTopGrid - xc;
+      for (int j = j0; j <= j1; j++) {
+        const double dy = target_top_grid_lo_(1) + j * kTopGrid - yc;
+        const double h2 = ee_radius_ * ee_radius_ - dx * dx - dy * dy;
+        if (h2 > 0) z = std::max(z, g(i, j) + std::sqrt(h2));  // -inf: none
+      }
     }
   }
   return z - (ee_radius_ - press_floor_offset_);
@@ -2134,9 +2153,9 @@ double ElastoPlasticSC3Controller::PredictedShapeError(
   Eigen::Matrix3Xd predicted =
       flow_field_.has_value()
           ? PredictParticles(particles_curr_, nodes_start, nodes_end, ee_path,
-                             ee_radius_, table_z, *flow_field_, &depth)
+                             tool_, table_z, *flow_field_, &depth)
           : PredictParticles(particles_curr_, nodes_start, nodes_end, ee_path,
-                             ee_radius_, table_z, PushSlide(ee_path.col(0)),
+                             tool_, table_z, PushSlide(ee_path.col(0)),
                              push_slide_adds_);
   StopAtWalls(walls_, particles_curr_, &predicted);
   if (centroid != nullptr) *centroid = predicted.topRows(2).rowwise().mean();
@@ -2215,14 +2234,17 @@ Vector3d ElastoPlasticSC3Controller::SideSurfaceSample(
     const double c = std::max(-d.dot(disp.normalized()), 0.0);
     if (RandomUniform(0, 1.1) < 0.1 + c * c) break;
   }
-  // Slide the sphere in along -d until it touches the particles.
+  // Slide the tool in along -d until it touches the particles.
   double reach = 0;
-  for (int j = 0; j < particles.cols(); j++) {
-    const Vector2d r = particles.col(j).head(2) - origin;
-    const double lateral = d.x() * r.y() - d.y() * r.x();
-    const double dz = particles(2, j) - z;
-    const double h2 = ee_radius_ * ee_radius_ - lateral * lateral - dz * dz;
-    if (h2 > 0) reach = std::max(reach, r.dot(d) + std::sqrt(h2));
+  for (int c = 0; c < tool_.centers().cols(); c++) {
+    for (int j = 0; j < particles.cols(); j++) {
+      const Vector2d r =
+          particles.col(j).head(2) - origin - tool_.centers().col(c).head(2);
+      const double lateral = d.x() * r.y() - d.y() * r.x();
+      const double dz = particles(2, j) - z;
+      const double h2 = ee_radius_ * ee_radius_ - lateral * lateral - dz * dz;
+      if (h2 > 0) reach = std::max(reach, r.dot(d) + std::sqrt(h2));
+    }
   }
   Vector3d ee;
   ee << origin + d * (reach + sampling_params_.sample_projection_clearance),
@@ -2235,7 +2257,12 @@ bool ElastoPlasticSC3Controller::TouchesWall(const Vector3d& ee,
   for (const Eigen::AlignedBox3d& wall : walls_) {
     Vector3d q = ee;
     if (any_height) q(2) = wall.center()(2);
-    if (wall.exteriorDistance(q) < ee_radius_) return true;
+    for (int c = 0; c < tool_.centers().cols(); c++) {
+      if (wall.exteriorDistance(Vector3d(q + tool_.centers().col(c))) <
+          ee_radius_) {
+        return true;
+      }
+    }
   }
   return false;
 }
@@ -2247,14 +2274,17 @@ double ElastoPlasticSC3Controller::MinRepositioningHeight(
   const Vector2d ab = target.head(2) - a;
   const double length2 = std::max(ab.squaredNorm(), 1e-12);
   double height = 0;
-  for (int j = 0; j < particles_curr_.cols(); j++) {
-    const Vector2d r = particles_curr_.col(j).head(2) - a;
-    const double s = std::clamp(r.dot(ab) / length2, 0.0, 1.0);
-    const double d2 = (r - s * ab).squaredNorm();
-    if (d2 >= ee_radius_ * ee_radius_) continue;
-    height = std::max(height, particles_curr_(2, j) +
-                                  std::sqrt(ee_radius_ * ee_radius_ - d2) +
-                                  *reposition_params_.pwl_object_clearance);
+  for (int c = 0; c < tool_.centers().cols(); c++) {
+    for (int j = 0; j < particles_curr_.cols(); j++) {
+      const Vector2d r =
+          particles_curr_.col(j).head(2) - a - tool_.centers().col(c).head(2);
+      const double s = std::clamp(r.dot(ab) / length2, 0.0, 1.0);
+      const double d2 = (r - s * ab).squaredNorm();
+      if (d2 >= ee_radius_ * ee_radius_) continue;
+      height = std::max(height, particles_curr_(2, j) +
+                                    std::sqrt(ee_radius_ * ee_radius_ - d2) +
+                                    *reposition_params_.pwl_object_clearance);
+    }
   }
   // T-079: travel over the walls in the way.
   constexpr int kSteps = 40;
@@ -2262,7 +2292,7 @@ double ElastoPlasticSC3Controller::MinRepositioningHeight(
     for (int i = 0; i <= kSteps; i++) {
       Vector3d q = wall.center();
       q.head(2) = a + ab * i / kSteps;
-      if (wall.exteriorDistance(q) < ee_radius_) {
+      if (TouchesWall(q, true)) {
         height = std::max(height, wall.max()(2) + ee_radius_ +
                                       *reposition_params_.pwl_object_clearance);
         break;
@@ -2281,14 +2311,18 @@ void ElastoPlasticSC3Controller::ReplaceWithSurfaceSamples(
   constexpr double kCell = 0.01;
   const Vector2d lo = particles.topRows(2).rowwise().minCoeff();
   const Vector2d hi = particles.topRows(2).rowwise().maxCoeff();
-  // Height of the EE center when the sphere touches the particles at (x, y).
+  // Height of the EE center when the tool touches the particles at (x, y).
   auto contact_height = [&](const Vector2d& xy) -> std::optional<double> {
     std::optional<double> z;
-    for (int j = 0; j < particles.cols(); j++) {
-      const double d2 = (particles.col(j).head(2) - xy).squaredNorm();
-      if (d2 >= ee_radius_ * ee_radius_) continue;
-      const double zj = particles(2, j) + std::sqrt(ee_radius_ * ee_radius_ - d2);
-      if (!z.has_value() || zj > *z) z = zj;
+    for (int c = 0; c < tool_.centers().cols(); c++) {
+      const Vector2d center = xy + tool_.centers().col(c).head(2);
+      for (int j = 0; j < particles.cols(); j++) {
+        const double d2 = (particles.col(j).head(2) - center).squaredNorm();
+        if (d2 >= ee_radius_ * ee_radius_) continue;
+        const double zj =
+            particles(2, j) + std::sqrt(ee_radius_ * ee_radius_ - d2);
+        if (!z.has_value() || zj > *z) z = zj;
+      }
     }
     return z;
   };
@@ -2429,8 +2463,8 @@ LCS ElastoPlasticSC3Controller::WithDentYield(
   for (size_t t = 0; t < x_ref.size(); t++) {
     force(t) = std::max(
         reduced_model_params_.ninth_vertex_min_yield.value_or(0.05),
-        pressure * SphereContactArea(particles_curr_, x_ref[t].head(3), dir,
-                                     ee_radius_));
+        pressure *
+            ToolContactArea(particles_curr_, x_ref[t].head(3), dir, tool_));
   }
   // The internal rows are [slack (n), slide +/- (2 n)]; p's joints are the
   // last 4.  A slack row is scale (yield + flow slack - sum(slide forces)).
@@ -3075,7 +3109,10 @@ void ElastoPlasticSC3Controller::AttachNinthVertexToSamples(
     const NinthVertexAttachment attachment =
         AttachNinthVertex(
             *ninth_vertex_topology_, hex_nodes, particles, ee,
-            reduced_model_params_.ninth_vertex_softness.value_or(0));
+            reduced_model_params_.ninth_vertex_softness.value_or(0), tool_);
+    // T-090: from here on, the point of the tool's axis that p is closest to.
+    const Vector3d tool_point =
+        tool_.is_sphere() ? ee : attachment.tool_point;
     NinthVertexConnections connections = NinthVertexDynamics(
         attachment, hex_nodes, reduced_model_params_.youngs_modulus,
         reduced_model_params_.yield_stress, reduced_model_params_.density,
@@ -3107,22 +3144,22 @@ void ElastoPlasticSC3Controller::AttachNinthVertexToSamples(
     }
     ninth_vertex_masses->at(s) = connections.mass;
     ninth_vertex_targets->at(s) =
-        shape_target_->ClosestSurfacePoint(ee);
+        shape_target_->ClosestSurfacePoint(tool_point);
     // T-078: p on top of the dough goes to where the EE would touch the target
     // straight below (the closest point is often the rim beside a groove).
     if (elastoplastic_sc3_options_.ninth_vertex_target_below_ee.value_or(
             false) &&
-        (ee - attachment.p).normalized()(2) > 0.5) {
+        (tool_point - attachment.p).normalized()(2) > 0.5) {
       const std::optional<double> floor = PressFloorZ(ee(0), ee(1));
       if (floor.has_value()) {
         ninth_vertex_targets->at(s) =
-            Vector3d(ee(0), ee(1), *floor - ee_radius_);
+            Vector3d(tool_point(0), tool_point(1), *floor - ee_radius_);
       }
     } else if (elastoplastic_sc3_options_.ninth_vertex_side_goal_depth
                    .has_value() &&
-               (ee - attachment.p).normalized()(2) <= 0.5) {
+               (tool_point - attachment.p).normalized()(2) <= 0.5) {
       Vector3d& goal = ninth_vertex_targets->at(s);
-      Vector3d inward = attachment.p - ee;
+      Vector3d inward = attachment.p - tool_point;
       inward(2) = 0;
       goal += *elastoplastic_sc3_options_.ninth_vertex_side_goal_depth *
               inward / std::max(inward.norm(), 1e-6);

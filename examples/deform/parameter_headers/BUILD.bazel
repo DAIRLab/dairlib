@@ -14,6 +14,7 @@ cc_library(
     ],
     deps = [
         "@c3//:libc3",
+        "//examples/deform:tool",
         "//examples/sampling_c3/parameter_headers:osc_params",
         "//examples/sampling_c3/parameter_headers:sampling_c3_options",
         "//examples/sampling_c3/parameter_headers:goal_params",

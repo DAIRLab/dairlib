@@ -31,6 +31,9 @@
 # run's copies are in <run dir>/sim_res/ (T-068, T-069).
 # --tool-radius <m>: radius of the simulated spherical tip (T-073).  Use a
 # parameter set whose reduced_model_params.yaml has the same ee_radius.
+# --tool-roller "<radius> <length> <yaw>": a horizontal roller with round ends
+# instead, its axis <length> m long and <yaw> rad from world x (T-090).  Needs
+# the same ee_radius and ee_roller: [<length>, <yaw>] in that file.
 # --start <k>: random starting condition k of analysis/start_conditions.py.
 #
 # --seed <n>: seed the controller's sampling random engine (default: random).
@@ -83,6 +86,7 @@ while [[ $# -gt 0 ]]; do
     --driver) DRIVER="$2"; shift ;;
     --sim-param) SIM_PARAMS+=("$2"); shift ;;
     --tool-radius) SIM_PARAMS+=("tool_radius: $2"); shift ;;
+    --tool-roller) SIM_PARAMS+=("tool_roller: $2"); shift ;;
     --start) mapfile -t -O ${#SIM_PARAMS[@]} SIM_PARAMS < <(python3 "$(dirname "${BASH_SOURCE[0]}")/analysis/start_conditions.py" "$2"); shift ;;
     *) echo "unknown argument $1"; exit 2 ;;
   esac
@@ -115,12 +119,13 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM HUP PIPE
 
-# 1. Logger: prints the run directory on its first line.
+# 1. Logger: prints the run directory on a line of its own.
 LOGGER_OUT=$(mktemp)
 setsid python3 examples/deform/start_logging.py sim "$LOGROOT" >"$LOGGER_OUT" 2>&1 &
 PIDS+=($!)
 for _ in $(seq 50); do
-  RUNDIR=$(head -n 1 "$LOGGER_OUT")
+  # Not simply line 1: Python warnings can come first (stderr is in there too).
+  RUNDIR=$(grep -m 1 "^/.*/[0-9_]*/[0-9]*$" "$LOGGER_OUT")
   [[ -d "$RUNDIR" ]] && break
   sleep 0.2
 done

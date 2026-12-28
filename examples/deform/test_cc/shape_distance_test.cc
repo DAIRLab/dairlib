@@ -334,6 +334,33 @@ TEST_F(PredictParticlesTest, FlowFieldMatchesPython) {
   EXPECT_EQ(depth, 0);
 }
 
+// T-090.
+TEST_F(PredictParticlesTest, RollerLeavesNoParticleInside) {
+  const FlowField field{2.28, 3.53, 2.97, 1.01, 1.54, 3.18};
+  const Tool roller(0.0195, 0.02, M_PI / 2);  // axis along y
+  double depth = -1, sphere_depth = -1;
+  Matrix3Xd down(3, 4);
+  for (int i = 0; i < 4; i++) down.col(i) << 0.41, 0.25, 0.175 - 0.008 * i;
+  const Matrix3Xd out = PredictParticles(particles_, start_, start_, down,
+                                         roller, 0.1, field, &depth);
+  const Matrix3Xd sphere = PredictParticles(particles_, start_, start_, down,
+                                            0.0195, 0.1, field, &sphere_depth);
+  EXPECT_NEAR(depth, sphere_depth, 1e-3);
+  int dented = 0, sphere_dented = 0;
+  for (int j = 0; j < out.cols(); j++) {
+    const Vector3d q = out.col(j) - down.col(3);
+    EXPECT_GT((q - roller.AxisPoint(q)).norm(), 0.0195 - 3e-4);
+    dented += out(2, j) < particles_(2, j) - 5e-3;
+    sphere_dented += sphere(2, j) < particles_(2, j) - 5e-3;
+  }
+  EXPECT_GT(dented, 1.5 * sphere_dented);
+  // A roller of no length is the sphere.
+  double same_depth;
+  EXPECT_EQ(PredictParticles(particles_, start_, start_, down,
+                             Tool(0.0195, 0, 1.0), 0.1, field, &same_depth),
+            sphere);
+}
+
 // T-079.
 TEST(StopAtWallsTest, ParticlesLeaveThroughTheFaceTheyCameFrom) {
   const std::vector<Eigen::AlignedBox3d> walls{

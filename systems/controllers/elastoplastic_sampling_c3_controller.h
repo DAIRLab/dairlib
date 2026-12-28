@@ -312,6 +312,8 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   Eigen::MatrixXd target_top_grid_;
   // T-073: radius of the EE sphere [m] (reduced_model_params.tip_radius()).
   const double ee_radius_;
+  // T-090: the whole tip, a sphere or a roller of that radius.
+  const Tool tool_;
   // Mean of the target triangles' vertices, xy (as PushPlan's goal).
   Eigen::Vector2d TargetCentroidXY() const;
   // T-044: a sample beside the dough's outline (see surface_side_fraction).

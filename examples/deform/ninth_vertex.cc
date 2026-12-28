@@ -114,12 +114,33 @@ NinthVertexTopology NinthVertexTopology::FromTetrahedra(
 NinthVertexAttachment AttachNinthVertex(const NinthVertexTopology& topology,
                                         const Matrix3Xd& nodes,
                                         const Matrix3Xd& particles,
-                                        const Vector3d& query,
-                                        double softness) {
+                                        const Vector3d& center,
+                                        double softness, const Tool& tool) {
   if (particles.cols() < 1) {
     throw std::runtime_error("AttachNinthVertex: no particles.");
   }
   NinthVertexAttachment att;
+  Vector3d query = center;
+  if (!tool.is_sphere()) {
+    const int m = particles.cols();
+    Matrix3Xd axis_points(3, m);
+    Eigen::VectorXd distance(m);
+    for (int j = 0; j < m; j++) {
+      const Vector3d q = particles.col(j) - center;
+      axis_points.col(j) = tool.AxisPoint(q);
+      distance(j) = (q - axis_points.col(j)).norm();
+    }
+    Eigen::Index closest;
+    distance.minCoeff(&closest);
+    if (softness > 0) {
+      const Eigen::VectorXd weights =
+          (-(distance.array() - distance(closest)) / softness).exp();
+      query += axis_points * weights / weights.sum();
+    } else {
+      query += axis_points.col(closest);
+    }
+  }
+  att.tool_point = query;
   Eigen::Index best;
   (particles.colwise() - query).colwise().squaredNorm().minCoeff(&best);
   att.particle_index = static_cast<int>(best);
@@ -182,43 +203,54 @@ NinthVertexAttachment AttachNinthVertex(const NinthVertexTopology& topology,
   return att;
 }
 
-double SphereContactArea(const Matrix3Xd& particles, const Vector3d& center,
-                         const Vector3d& dir, double radius) {
+double ToolContactArea(const Matrix3Xd& particles, const Vector3d& center,
+                       const Vector3d& dir, const Tool& tool) {
   constexpr double kCell = 0.004;    // [m]
   constexpr double kColumn = 0.005;  // [m]
   Vector3d a = dir.cross(std::abs(dir(2)) < 0.9 ? Vector3d(0, 0, 1)
                                                 : Vector3d(1, 0, 0));
   a.normalize();
   const Vector3d b = dir.cross(a);
-  const int n = static_cast<int>(radius / kCell);
-  const int width = 2 * n + 1;
+  const double radius = tool.radius();
+  // Cells across the tool: half-extents along a and b.
+  const double extent_a = radius + tool.half_length() * std::abs(tool.axis().dot(a));
+  const double extent_b = radius + tool.half_length() * std::abs(tool.axis().dot(b));
+  const int na = static_cast<int>(extent_a / kCell);
+  const int nb = static_cast<int>(extent_b / kCell);
+  const int width = 2 * nb + 1;
   constexpr double kInf = std::numeric_limits<double>::infinity();
   // Nearest and farthest particle ahead, per column along dir.
-  std::vector<double> lo(width * width, kInf), hi(width * width, -kInf);
+  std::vector<double> lo((2 * na + 1) * width, kInf);
+  std::vector<double> hi((2 * na + 1) * width, -kInf);
   for (int j = 0; j < particles.cols(); j++) {
     const Vector3d q = particles.col(j) - center;
     const double s = q.dot(dir), u = q.dot(a), w = q.dot(b);
-    if (std::abs(u) > radius + kColumn || std::abs(w) > radius + kColumn) {
+    if (std::abs(u) > extent_a + kColumn || std::abs(w) > extent_b + kColumn) {
       continue;
     }
-    for (int i = -n; i <= n; i++) {
-      for (int k = -n; k <= n; k++) {
+    for (int i = -na; i <= na; i++) {
+      for (int k = -nb; k <= nb; k++) {
         const double du = u - i * kCell, dw = w - k * kCell;
         if (du * du + dw * dw >= kColumn * kColumn) continue;
-        const int cell = (i + n) * width + k + n;
+        const int cell = (i + na) * width + k + nb;
         lo[cell] = std::min(lo[cell], s);
         hi[cell] = std::max(hi[cell], s);
       }
     }
   }
   int count = 0;
-  for (int i = -n; i <= n; i++) {
-    for (int k = -n; k <= n; k++) {
-      const double front2 =
-          radius * radius - (i * i + k * k) * kCell * kCell;
-      if (front2 <= 0) continue;
-      const double front = std::sqrt(front2);
-      const int cell = (i + n) * width + k + n;
+  for (int i = -na; i <= na; i++) {
+    for (int k = -nb; k <= nb; k++) {
+      // The farthest front of the tool's spheres in this column.
+      double front = -kInf;
+      for (int c = 0; c < tool.centers().cols(); c++) {
+        const Vector3d o = tool.centers().col(c);
+        const double du = i * kCell - o.dot(a), dw = k * kCell - o.dot(b);
+        const double front2 = radius * radius - (du * du + dw * dw);
+        if (front2 > 0) front = std::max(front, o.dot(dir) + std::sqrt(front2));
+      }
+      if (front == -kInf) continue;
+      const int cell = (i + na) * width + k + nb;
       if (lo[cell] < front && front < hi[cell] + kColumn) count++;
     }
   }

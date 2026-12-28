@@ -383,7 +383,8 @@ void NinthVertexAugmenter::OutputNetwork(
   }
   const NinthVertexAttachment attachment =
       AttachNinthVertex(topology_, nodes, particles, ee_position,
-                        params_.ninth_vertex_softness.value_or(0));
+                        params_.ninth_vertex_softness.value_or(0),
+                        params_.tool());
   NinthVertexConnections connections = NinthVertexDynamics(
       attachment, nodes, params_.youngs_modulus, params_.yield_stress,
       params_.density, params_.ninth_vertex_min_volume,
@@ -419,6 +420,7 @@ DepthCamera::DepthCamera(
       observation_([&params]() {
         DepthObservationParams p;
         p.noise = params.depth_camera_noise.value();
+        DRAKE_THROW_UNLESS(params.tool().is_sphere());
         p.tool_radius = params.tip_radius();
         return p;
       }()) {

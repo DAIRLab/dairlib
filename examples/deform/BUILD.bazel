@@ -45,10 +45,20 @@ cc_library(
 )
 
 cc_library(
+    name = "tool",
+    hdrs = ["tool.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "@drake//:drake_shared_library",
+    ],
+)
+
+cc_library(
     name = "ninth_vertex",
     srcs = ["ninth_vertex.cc"],
     hdrs = ["ninth_vertex.h"],
     deps = [
+        ":tool",
         "//examples/deform/parameter_headers:deform_params",
         "@drake//:drake_shared_library",
     ],
@@ -79,6 +89,7 @@ cc_library(
     hdrs = ["shape_distance.h"],
     deps = [
         ":ninth_vertex",
+        ":tool",
         "@drake//:drake_shared_library",
     ],
 )
@@ -219,6 +230,7 @@ cc_library(
     srcs = ["deform_utils.cc"],
     hdrs = ["deform_utils.h"],
     deps = [
+        ":tool",
         "//common",
         "//common:math_utils",
         "//examples/deform/parameter_headers:deform_params",

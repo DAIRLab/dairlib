@@ -8,6 +8,7 @@
 #include <Eigen/Geometry>
 
 #include "examples/deform/ninth_vertex.h"
+#include "examples/deform/tool.h"
 
 namespace dairlib {
 namespace systems {
@@ -111,6 +112,7 @@ void StopAtWalls(const std::vector<Eigen::AlignedBox3d>& walls,
 /// With push_slide = (a, d0), a mostly sideways motion replaces step 1 by a
 /// measured rule (T-057): the dough shifts rigidly by max(a D, D - d0), where
 /// D is how deep the sphere's final position lies inside the current dough.
+/// Only for spheres; the overload with a FlowField takes any Tool (T-090).
 /// It dents first, and slides once the push beats the table's friction.
 /// With slide_adds (T-060), that shift is applied after step 1 instead, with D
 /// measured on the moved particles.
@@ -121,15 +123,16 @@ Eigen::Matrix3Xd PredictParticles(const Eigen::Matrix3Xd& particles,
                                   const Eigen::Matrix3Xd& nodes_start,
                                   const Eigen::Matrix3Xd& nodes_end,
                                   const Eigen::Matrix3Xd& ee_path,
-                                  double ee_radius, double table_z,
+                                  const Tool& tool, double table_z,
                                   const std::optional<Eigen::Vector2d>&
                                       push_slide = std::nullopt,
                                   bool slide_adds = false);
 
 /// T-076: how the dough around a dent moves, for any stroke direction e:
 ///   u(q) = D (R/rho)^power [ along e + radial (q.e) q / rho^2 ],
-/// q from the sphere's last center, rho^2 = |q|^2 + (softening R)^2, D the
-/// largest distance the sphere pushes a particle ahead of it (the form of a
+/// q from the closest point of the tool's axis at its last position (a sphere's
+/// center), rho^2 = |q|^2 + (softening R)^2, D the
+/// largest distance the tool pushes a particle ahead of it (the form of a
 /// regularized point force in an incompressible medium).  Close to the table
 /// the horizontal part fades over table_slip R and the vertical one over
 /// table_normal R.  Fitted by analysis/flow_field_study.py.
@@ -144,7 +147,7 @@ Eigen::Matrix3Xd PredictParticles(const Eigen::Matrix3Xd& particles,
                                   const Eigen::Matrix3Xd& nodes_start,
                                   const Eigen::Matrix3Xd& nodes_end,
                                   const Eigen::Matrix3Xd& ee_path,
-                                  double ee_radius, double table_z,
+                                  const Tool& tool, double table_z,
                                   const FlowField& field, double* depth);
 
 /// The name used before mesh targets existed.

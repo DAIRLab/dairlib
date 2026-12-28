@@ -1027,7 +1027,13 @@ double GetEERadius(
   if (sphere) {
     return sphere->radius();
   }
-  throw std::runtime_error("End effector geometry is not a sphere!");
+  // T-090: a roller; the callers then see only its middle.
+  const auto* capsule = dynamic_cast<const drake::geometry::Capsule*>(&shape);
+  if (capsule) {
+    return capsule->radius();
+  }
+  throw std::runtime_error(
+      "End effector geometry is not a sphere or a capsule!");
 }
 
 double GetNodeRadius(const QueryObject<double>& query_object,

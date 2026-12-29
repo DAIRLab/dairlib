@@ -132,6 +132,16 @@ cc_test(
     ],
 )
 
+cc_test(
+    name = "support_gap_test",
+    size = "small",
+    srcs = ["test_cc/support_gap_test.cc"],
+    deps = [
+        ":mpm_model_reducer",
+        "@googletest//:gtest_main",
+    ],
+)
+
 cc_binary(
     name = "franka_deform_controller",
     srcs = ["franka_deform_controller.cc"],

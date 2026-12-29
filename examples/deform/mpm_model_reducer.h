@@ -38,11 +38,15 @@ class MpmPointsToTetrahedra : public drake::systems::LeafSystem<double> {
   std::pair<Eigen::Matrix3Xd, Eigen::Matrix4Xi>
   ComputeTetrahedraFromSupportFunction(
       const Eigen::Matrix3Xd& mpm_points) const;
+  /// The (soft) support point of the particles in this direction.
+  Eigen::Vector3d SupportPoint(const Eigen::Matrix3Xd& mpm_points,
+                               const Eigen::Vector3d& direction) const;
 
   const ReducedModelTypes reduction_type_;
   const int n_support_directions_;
   const Eigen::Matrix3Xd support_directions_;
   const double support_softness_;  // [m]; <= 0: plain argmax
+  const double support_min_gap_;   // [m]; <= 0: nodes may coincide (T-093)
   const int n_fixed_tetrahedra_;
   const Eigen::Matrix4Xi fixed_tetrahedra_;
 

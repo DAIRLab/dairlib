@@ -99,6 +99,12 @@ struct ReducedModelParams {
   // maximum to 0.  The argmax (unset or <= 0) flips between distant particles
   // when an edge or face of the dough is perpendicular to the direction.
   std::optional<double> support_softness;
+  // T-093: if > 0 [m], two nodes whose support directions differ only in the
+  // sign of z may not be closer than this.  On a thin tongue at a corner of the
+  // dough both directions find the same particle; the tetrahedra there then
+  // have no volume and C3's QPs fail.  Both nodes are found again with more
+  // weight on z until they are this far apart.  Other nodes do not change.
+  std::optional<double> support_min_gap;
   // T-086: if set, the controller does not see the simulator's particles but a
   // cloud filled in under a height image of the free surface, with this noise
   // per pixel [m] (depth_observation.h).
@@ -143,6 +149,7 @@ struct ReducedModelParams {
     ENUM_DESERIALIZE(a, spring_constant_method);
     a->Visit(DRAKE_NVP(support_directions_vec));
     a->Visit(DRAKE_NVP(support_softness));
+    a->Visit(DRAKE_NVP(support_min_gap));
     a->Visit(DRAKE_NVP(tetrahedra_vec));
     a->Visit(DRAKE_NVP(sim_youngs_modulus));
     a->Visit(DRAKE_NVP(sim_yield_stress));

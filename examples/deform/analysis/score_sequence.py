@@ -13,6 +13,7 @@ not finish is marked * and left out of the means.  Ended runs are cached in
 <run>/score_sequence.json.
 
 Usage: score_sequence.py <run_dir> [...] [--every 1] [--jobs 8] [--fresh]
+       [--last 180]   the last target lasts this long [s] (default: as the one before)
 """
 import argparse
 import glob
@@ -44,17 +45,17 @@ def phases(run):
 
 
 def score(job):
-    run, every, fresh = job
+    run, every, fresh, last = job
     note, exp, config, seed, ended = describe(run)
     cache = op.join(run, "score_sequence.json")
     if not fresh and op.exists(cache):
         out = json.load(open(cache))
-        if out["every"] == every:
+        if out["every"] == every and out.get("last") == last:
             return out
     todo = phases(run)
     # All phases last as long as the one before; the last one too.
     length = todo[-1][0] - todo[-2][0] if len(todo) > 1 else 60.0
-    ends = [t for t, _ in todo[1:]] + [todo[-1][0] + length]
+    ends = [t for t, _ in todo[1:]] + [todo[-1][0] + (last or length)]
     logs = glob.glob(op.join(run, "simlog-*"))
     times = sorted(set(np.arange(1, ends[-1] + 1e-6, every)) | {T_START, -1})
     frames = logs and sm.particle_frames(logs[0], times)
@@ -77,7 +78,7 @@ def score(job):
                          success=hit[0] if hit else None, H=float(H),
                          C=float(C), t=[t for t, _ in inside], T=T))
     out = dict(run=run, note=note, exp=exp, config=config, seed=seed,
-               every=every, phases=rows)
+               every=every, last=last, phases=rows)
     if ended:
         tmp = f"{cache}.{os.getpid()}"
         with open(tmp, "w") as f:
@@ -92,8 +93,9 @@ def main():
     ap.add_argument("--every", type=float, default=1.0)
     ap.add_argument("--jobs", type=int, default=8)
     ap.add_argument("--fresh", action="store_true")
+    ap.add_argument("--last", type=float)
     a = ap.parse_args()
-    jobs = [(r.rstrip("/"), a.every, a.fresh) for r in a.runs]
+    jobs = [(r.rstrip("/"), a.every, a.fresh, a.last) for r in a.runs]
     with mp.Pool(min(a.jobs, len(jobs))) as pool:
         res = pool.map(score, jobs, chunksize=1)
     print("run    exp    seed phase target             T0    Tf   Tmin  succ"

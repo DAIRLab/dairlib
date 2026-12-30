@@ -17,6 +17,14 @@ lower than that of "more" over the ten pairs, with a 95% interval of the paired
 difference that excludes 0.  Otherwise NO GO.  Also reported: the error after 3
 pushes, and the paper's T against the target mesh.
 
+RESULT (~/logs/lookahead_control/r1): NO GO.  Final error 6.52 mm with "two"
+against 6.04 with "more" (difference +0.48, 95% interval -1.02 to +2.17) and 7.16
+with "one".  "two" is much slower: 13.8 against 7.7 mm after 3 pushes.  Looked at
+only afterwards: "more" ends 1.12 mm lower than "one" (0.07 to 2.18), so more
+candidates help here, which leads to the test of 36 instead of 12 start locations
+on the arm (E-389).  From push 5 on, the bars lay in the middle of the grid,
+because the layout had no room before.
+
 Usage: lookahead_control.py run|table --out <dir> [--seeds 5] [--pushes 8]
 """
 import argparse
@@ -40,6 +48,8 @@ import shape_distance as sd  # noqa: E402
 CASES, ARMS = ("L", "U"), ("one", "more", "two")
 FIRST, MORE, SECOND, BEST, OTHERS = 64, 448, 24, 8, 8
 LONGEST = 0.11
+MIDDLE = np.array([0.512, 0.512])  # of the grid: room for long pushes on every side [m]
+pl.UP = np.array([[0, *MIDDLE, 0.25, *np.zeros(6)]])
 
 
 def after(C, P, ee):
@@ -68,9 +78,20 @@ def score(job):
     return min(bc.error(after(C, Q, w), tree, G) for w in ways)
 
 
+def simulate(jobs, out, name):
+    """push_lookahead.simulate; jobs that do not fit on one grid layout are split."""
+    try:
+        return pl.simulate(jobs, out, name)
+    except ValueError:
+        if len(jobs) == 1:
+            raise
+        k = len(jobs) // 2
+        return simulate(jobs[:k], out, name) + simulate(jobs[k:], out, name)
+
+
 def run(a):
     os.makedirs(a.out, exist_ok=True)
-    P = os_.simulate([(b.bar(b.BARS["bar20"]), 0.4, 10, 2000, 200, pl.UP)], a.out, "start")[0][0]
+    P = os_.simulate([(b.bar(b.BARS["bar20"]), 0.4, 10, 2000, 200, np.array([[0, *b.XY, 0.25, *np.zeros(6)]]))], a.out, "start")[0][0]
     runs, C = [], b.Chain(P, 3, 1000)
     for shape in CASES:
         G = bc.bend_map(P, [0] if shape == "L" else [-0.05, 0.05])
@@ -79,8 +100,15 @@ def run(a):
             for arm in ARMS:
                 runs.append(dict(key=f"{shape}_{seed}_{arm}", seed=seed, arm=arm, G=G, tree=tree, P=P,
                                  log=[bc.error(P, tree, G)], Ps=[P], ways=[], said=[]))
+    done = 0
+    if a.resume:  # the random numbers depend only on seed and step
+        z = np.load(op.join(a.out, "runs.npz"))
+        for r in runs:
+            r["log"], r["said"] = list(z[r["key"] + "/log"]), list(z[r["key"] + "/said"])
+            r["Ps"], r["ways"] = list(z[r["key"] + "/Ps"]), list(z[r["key"] + "/ways"])
+            r["P"], done = r["Ps"][-1], len(r["log"]) - 1
     with mp.Pool(a.jobs) as pool:
-        for step in range(a.pushes):
+        for step in range(done, a.pushes):
             t0, jobs, last = time.time(), [], step == a.pushes - 1
             for r in runs:
                 # the first 64 pushes are the same in every arm as long as the bars are
@@ -110,10 +138,10 @@ def run(a):
                     continue
                 r["ways"].append(r["c"][i])
                 lo, hi = r["P"].min(0), r["P"].max(0)
-                go = np.r_[np.round((b.XY - (lo + hi)[:2] / 2) / 0.016) * 0.016, 0]
+                go = np.r_[np.round((MIDDLE - (lo + hi)[:2] / 2) / 0.016) * 0.016, 0]
                 sims.append((r["P"] + go, r["c"][i] + go))
                 who.append((r, go))
-            for (r, go), Q in zip(who, pl.simulate(sims, a.out, "tmp")):
+            for (r, go), Q in zip(who, simulate(sims, a.out, "tmp")):
                 r["P"] = Q - go
             for r in runs:
                 r["Ps"].append(r["P"])
@@ -162,5 +190,6 @@ if __name__ == "__main__":
     ap.add_argument("--seeds", type=int, default=5)
     ap.add_argument("--pushes", type=int, default=8)
     ap.add_argument("--jobs", type=int, default=12)
+    ap.add_argument("--resume", action="store_true")
     a = ap.parse_args()
     dict(run=run, table=table)[a.stage](a)

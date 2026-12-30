@@ -12,6 +12,8 @@ EE location (C3_DEBUG_CURR, C3_FORCES_CURR):
   u      planned EE force input at knot 0 [N] (u_z ~ 0.6 N holds up the EE)
   stick  number of plastic joints whose slide variable is 0 at every knot
   dz     planned EE displacement over the horizon [mm]
+  wall   time from the state to the plan [s] (depends on the machine's load; the
+         first one includes the start-up)
 The states are the logged closed-loop ones, so the replay is open loop: it
 answers "what would C3 plan here with these settings", not how a run would
 go.  The controller's own mode logic still runs but does not matter here.
@@ -147,13 +149,14 @@ def main():
             lc.publish(POINTS_CH, first)
             time.sleep(0.25)
         print(f"{'t':>6} {'F_ee':>5} {'u_x':>6} {'u_y':>6} {'u_z':>6} "
-              f"{'stick':>5} {'dz_mm':>6} {'ee':>22}")
+              f"{'stick':>5} {'dz_mm':>6} {'ee':>22} {'wall':>6}")
         for ut in picks:
             if pts_before[ut] is not None:
                 lc.publish(POINTS_CH, pts_before[ut])
                 lc.handle_timeout(50)
             lc.publish(STATE_CH, states[ut])
-            deadline = time.time() + args.timeout
+            sent = time.time()
+            deadline = sent + args.timeout
             # Plans are stamped at the state time (fixed solve time 0).
             # (stamps can differ from the state's by float truncation: 1 us)
             def match():
@@ -172,6 +175,7 @@ def main():
                     lc.publish(STATE_CH, states[ut])
                     resend = time.time() + 5
             r = match() or {}
+            wall = time.time() - sent
             if args.controller_log:  # shares its file offset with the controller
                 out.write(f"REPLAY t {ut * 1e-6:.3f}\n")
                 out.flush()
@@ -197,7 +201,7 @@ def main():
             u = d["u"][:, 0]
             print(f"{ut * 1e-6:6.2f} {r.get('F_ee', float('nan')):5.2f} "
                   f"{u[0]:6.2f} {u[1]:6.2f} {u[2]:6.2f} {stick:5d} {dz:6.2f} "
-                  f"{np.array2string(ee, precision=3):>22}")
+                  f"{np.array2string(ee, precision=3):>22} {wall:6.3f}")
     finally:
         os.killpg(proc.pid, signal.SIGINT)
         try:

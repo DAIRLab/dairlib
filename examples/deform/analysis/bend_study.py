@@ -24,6 +24,9 @@ least 20 mm in the outer half of the roll
   (b) some network of blocks at 1 or 2 times the dough's strength has at least
       25% less RMS error of the particle motion than the rigid block, and the
       95% interval of the difference over the pushes excludes 0.
+A chain also has more points on the table than one block.  So chains that do
+not yield (c x 1000) are controls: if they are as good, the gain is not due to
+plastic joints, and it is no GO (added before any result, too).
 
 Usage: bend_study.py simulate|table --out <dir>
 """
@@ -232,7 +235,8 @@ def bend(P0, P1):
     return np.degrees(ang[1] - ang[0])
 
 
-MODELS = {"rigid": (1, 1000)} | {f"{c}x{m}": (c, m) for c in (1, 2, 3, 4) for m in (1, 2, 8)}
+MODELS = {"rigid": (1, 1000)} | {f"{c}x{m}": (c, m) for c in (1, 2, 3, 4)
+                                for m in (1, 2, 8, 1000) if c > 1 or m < 1000}
 
 
 def table(a):
@@ -251,7 +255,7 @@ def table(a):
         print(f"{name:5s} at {s:4.2f} L, {1e3 * d:2.0f} mm: moves {row['move']:5.1f} mm, bends "
               f"{row['bend']:5.1f} deg, not rigid {row['rest']:4.1f} mm | error (bend): "
               + "  ".join(f"{m} {row['err_' + m]:.1f} ({row['bend_' + m]:.0f})"
-                          for m in ("rigid", "1x1", "2x1", "3x1", "3x2", "3x8")), flush=True)
+                          for m in ("rigid", "1x1", "2x1", "3x1", "3x2", "3x8", "3x1000")), flush=True)
     rng = np.random.default_rng(0)
     for name in (*ROLLS, "both"):
         q = [r for r in rows if name in ("both", r["roll"]) and r["s"] >= 0.25 and r["d"] >= 0.02]

@@ -77,8 +77,8 @@ def score(job):
                          Tf=T[-1], Tmin=min(T),
                          success=hit[0] if hit else None, H=float(H),
                          C=float(C), t=[t for t, _ in inside], T=T))
-    out = dict(run=run, note=note, exp=exp, config=config, seed=seed,
-               every=every, last=last, phases=rows)
+    out = dict(run=op.abspath(run), note=note, exp=exp, config=config,
+               seed=seed, every=every, last=last, phases=rows)
     if ended:
         tmp = f"{cache}.{os.getpid()}"
         with open(tmp, "w") as f:

@@ -12,7 +12,10 @@
 #   _nocen       no centroid term
 #   _noflow      the old prediction (slide rule and radial press flow)
 #   _rigiddent   rigid ninth node: nothing in the model is plastic
-#   _k8          plastic network too (the setting of the strokes)
+#   _k8          network 8 times as strong as the dough (the setting of the
+#                strokes); it hardly yields
+#   _k1, _k2     network as strong as the dough and twice as strong: it yields
+#                (T-099)
 #   _8node       no ninth node, plastic network
 #   _fine        targets for the fine MPM grid (T-018), all four moved targets
 #   _exact       C3 QPs solved exactly (T-085), all four moved targets
@@ -46,6 +49,9 @@ for t in flat75x3 groove_x3; do
   mk $b ${b}_rigiddent --model-opt "ninth_vertex_contact_pressure: 100000   # ablation"
   K8="sim_to_control_stiffness_multiplier: 8.0   # ablation"
   mk $b ${b}_k8 --model-opt "$K8"
+  for k in 1 2; do  # T-099: joints that really yield
+    mk $b ${b}_k$k --model-opt "sim_to_control_stiffness_multiplier: $k.0   # ablation"
+  done
   mk $b ${b}_8node --model-opt "$K8" --model-opt "use_ninth_vertex: false   # ablation" \
     --model-opt "ee_contacts_ninth_vertex_only: false   # ablation" \
     --model-opt "ninth_vertex_contact_pressure: 0   # ablation: no p"

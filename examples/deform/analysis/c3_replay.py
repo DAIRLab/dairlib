@@ -36,7 +36,8 @@ import numpy as np
 sys.path.insert(0, op.dirname(op.abspath(__file__)))
 import analyze_run  # noqa: E402  (sets the lcmtypes path)
 import lcm  # noqa: E402
-from dairlib import lcmt_c3_forces, lcmt_robot_output  # noqa: E402
+from dairlib import (lcmt_c3_forces, lcmt_robot_output,  # noqa: E402
+                     lcmt_timestamped_saved_traj)
 
 DAIR = analyze_run.DAIR_PATH
 STATE_CH = "FRANKA_STATE_SIMULATION_LOCKSTEP"
@@ -86,7 +87,8 @@ def main():
     p.add_argument("--timeout", type=float, default=60)
     p.add_argument("--controller-log", help="file for the controller output")
     p.add_argument("--dump", help="directory for one .npz of the C3 solution "
-                   "(x, lam, lam_int, u over the horizon) per time")
+                   "(x, lam, lam_int, u over the horizon) and of the costs "
+                   "and locations of all samples, per time")
     args = p.parse_args()
 
     log_path = analyze_run.find_log(args.run)
@@ -123,6 +125,15 @@ def main():
         f = np.array([x.contact_force for x in m.forces[:4]])
         got.setdefault(m.utime, {})["F_ee"] = float(np.linalg.norm(f.sum(0)))
 
+    def on_samples(key):
+        def f(ch, data):
+            m = lcmt_timestamped_saved_traj.decode(data)
+            got.setdefault(m.utime, {})[key] = np.array(
+                [t.datapoints for t in m.saved_traj.trajectories], dtype=object)
+        return f
+
+    lc.subscribe("SAMPLE_COSTS", on_samples("costs"))
+    lc.subscribe("SAMPLE_LOCATIONS", on_samples("samples"))
     lc.subscribe("C3_DEBUG_CURR", on_debug)
     lc.subscribe("C3_FORCES_CURR", on_forces)
     out = open(args.controller_log, "w") if args.controller_log else \
@@ -169,10 +180,16 @@ def main():
                       f"plans seen at {sorted(got)[-3:]})")
                 continue
             d = r["debug"]
+            for _ in range(20):  # the sample messages may arrive just after
+                if "costs" in r and "samples" in r:
+                    break
+                lc.handle_timeout(50)
             if args.dump:
                 os.makedirs(args.dump, exist_ok=True)
                 np.savez(op.join(args.dump, f"t{ut * 1e-6:07.2f}.npz"),
-                         x=d["x"], lam=d["lam"], lam_int=d["lam_int"], u=d["u"])
+                         x=d["x"], lam=d["lam"], lam_int=d["lam_int"], u=d["u"],
+                         **{k: r[k].astype(float) for k in ("costs", "samples")
+                            if k in r})
             n = d["lam_int"].shape[0] // 3
             stick = int(np.sum(np.all(np.abs(d["lam_int"][:n]) < 1e-6, axis=1)))
             ee = d["x"][:3, 0]

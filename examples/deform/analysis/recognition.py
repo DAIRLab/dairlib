@@ -271,6 +271,30 @@ def ideal(a):
     return dict(own=own, fill=fill, **measure(P, SHAPES[own], ball_radius(P, mesh_volume(SHAPES[fill]))))
 
 
+# rows of the paper's table: name, experiments
+PAPER = [("Ours, nominal start", ["E-336"]),
+         ("Fixed strokes, nominal start", ["E-280", "E-281", "E-282", "E-283"]),
+         ("Ours, random starts", ["E-337"]),
+         ("Fixed strokes, random starts", ["E-285", "E-286", "E-287", "E-288"]),
+         ("Told push, random starts", ["E-246"]),
+         ("Ours, centred targets", ["E-338"]),
+         ("Ours, finer simulation", ["E-342"])]
+
+
+def write_tex(path, rows):
+    lines = ["% written by dairlib examples/deform/analysis/recognition.py"]
+    for name, exps in PAPER:
+        rs = [r for r in rows if r["exp"] in exps]
+        cells = [f"${np.mean([r['IoU'] for r in rs]):.2f}$"]
+        for own in ("slab", *CARVED):
+            q = [r for r in rs if r["own"] == own]
+            cells.append(f"${sum(r['T_says'] == own for r in q)}$, ${sum(r['H_says'] == own for r in q)}$, "
+                         f"${sum(clean(r) for r in q)}$ / ${len(q)}$")
+        lines.append(f"{name} & " + " & ".join(cells) + " \\\\")
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+
 def settled(run, cache):
     """The untouched dough of a run against its own box: the best that real
     particles of the simulator can score."""
@@ -292,6 +316,7 @@ def main():
     ap.add_argument("exps", nargs="*")
     ap.add_argument("--jobs", type=int, default=6)
     ap.add_argument("--csv")
+    ap.add_argument("--tex", help="write the paper's table; needs all experiments of PAPER")
     ap.add_argument("--cache", default="/home/bibit/logs/recognition_cache")
     ap.add_argument("--max-seed", type=int, default=10 ** 9)
     a = ap.parse_args()
@@ -319,6 +344,8 @@ def main():
         settled(next(iter(runs.values()))["run"], a.cache)
     for e in a.exps:
         table([r for r in rows if r["exp"] == e], e)
+    if a.tex:
+        write_tex(a.tex, rows)
     if a.csv:
         with open(a.csv, "w") as f:
             w = csv.DictWriter(f, rows[0].keys())

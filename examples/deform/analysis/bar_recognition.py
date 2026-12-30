@@ -20,6 +20,7 @@ import argparse
 import glob
 import multiprocessing as mp
 import os.path as op
+import re
 import sys
 
 import numpy as np
@@ -80,7 +81,9 @@ def length(P):
 
 def one(job):
     run, time = job
-    _, exp, config, seed, _ = sr.describe(run)
+    note, exp, config, seed, _ = sr.describe(run)
+    if not config:  # scripts: the target is only named in the note
+        config, seed = re.search(r"\bbar\d+_[A-Z]\b", note).group(0), "-"
     A, P = (f[1] for f in sm.particle_frames(glob.glob(op.join(run, "simlog-*"))[0], [0.5, time]))
     A = A[:, :2] - A[:, :2].mean(0)
     L = np.ptp(A[:, 0])
@@ -100,7 +103,7 @@ def main():
     with mp.Pool(6) as pool:
         for run, exp, config, seed, e, l0, l1 in pool.imap(one, [(r, a.time) for r in a.runs if sr.describe(r)[4]]):
             name = min(e, key=e.get)
-            own = config.split("_")[0][-1]
+            own = config.split("_surf")[0][-1:]  # the letter of bar20L_surf22_... or bar20_L
             n = count.setdefault((exp, config), [0, 0, 0.0])
             n[0] += name == own
             n[1] += 1

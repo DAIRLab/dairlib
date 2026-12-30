@@ -33,9 +33,13 @@ to 90 degrees, and hardly bends; no model here can roll.
 SECOND TEST, --bars (written down before its result, same rule, same models): flat
 bars of 16 x 4.5 x 3 cm and 20 x 3.6 x 3 cm, which cannot roll.  There is no third
 test of side pushes on a free body.
-RESULT for flat bars (Dec 29, first data, copies too close together, see apart()):  3 x 1 has 30% less error than the rigid block
-(5.1 against 7.3 mm, 95% interval of the difference -3.4 to -1.0) and 24% less than
-the same chain without yielding.  It bends by 12.3 degrees, the simulator by 13.5.
+RESULT for flat bars (Dec 29): GO.  3 x 1 has 31% less error than the rigid block
+(5.0 against 7.3 mm, 95% interval of the difference -3.6 to -1.1) and 25% less than
+the same chain without yielding.  It bends by 12.3 degrees, the simulator by 14.0.
+The data are from the third simulation.  In the first, bars stood too close
+together (-30%), in the second, one bar stood at the edge of the grid (-24%, below
+the rule); see apart().  The third agrees with bars simulated alone to 0.16 mm for
+all pushes that the rule uses.  Rule, models and pushes never changed.
 
 Usage: bend_study.py simulate|table --out <dir> [--bars]
 """

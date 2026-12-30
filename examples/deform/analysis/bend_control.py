@@ -139,12 +139,15 @@ def run(a):
                     continue
                 A, B = r["c"][i]
                 D = np.linalg.norm(B - A) / b.SPEED
+                # to the middle, by whole grid cells, so that the layout has room
+                go = np.r_[np.round((b.XY - (r["P"].min(0) + r["P"].max(0))[:2] / 2) / 0.016) * 0.016, 0]
+                A, B = A + go, B + go
                 v = (B - A) / D
                 # the velocity of a knot is that of the segment that ends there
                 rows = np.array([[0, *A, *v], [D, *B, *v], [D + HOLD, *B, *(0 * v)],
                                  [D + HOLD + D * b.SPEED / BACK, *A, *(-v * BACK / b.SPEED)]])
-                sims.append((r["P"], T, 10, 2e4, 900, np.column_stack([rows, np.zeros((4, 3))])))
-                sims.append((r["P"], T, 10, 2000, 200, up))
+                sims.append((r["P"] + go, T, 10, 2e4, 900, np.column_stack([rows, np.zeros((4, 3))])))
+                sims.append((sims[-1][0], T, 10, 2000, 200, up))
                 who.append((r, r["c"][i], j[i]))
             # one process per bar: a scene holds jobs of equal particle count
             res = [None] * len(sims)

@@ -9,7 +9,9 @@ then shifted in x and y (no turn, no scaling) to its lowest error.  A run is
 RECOGNIZED by an error if its own target has the lowest one.  Chance: one in
 five.  Two errors:
   T   two-sided surface error of shape_distance.py [RMS mm]
-  H   height error of height_error.py over the target's footprint [RMS mm]
+  H   height error as in height_error.py, but over the same 95 x 95 mm window
+      for every shape, with the table outside its footprint [RMS mm]; over its
+      own footprint only, the smallest shape would win too often
 At the target's true place (no shift):
   IoU  volume overlap; the dough is the union of balls around the particles,
        with the radius that gives the settled dough its true volume
@@ -53,6 +55,7 @@ SHAPES = {"slab": "box_flat75_x3", "groove": "groove_d20_x3",
 CARVED = ("groove", "cross", "bowl")
 SHIFT = 0.012  # largest shift from centred footprints [m]
 VOXEL = 0.002
+WINDOW = 0.0475  # half the side of the window for H [m]
 TABLE = 0.1  # height of the table [m]; the lowest particles lie on it
 GRIDS = "/home/bibit/logs/recognition_cache/grids"
 
@@ -66,10 +69,11 @@ def shape_of(target):
 
 def load(name):
     """Triangles of a target mesh, or of the flat block."""
-    if name != "block":
+    if not name.startswith("block"):
         return sd.load_obj(op.join(TARGETS, name + ".obj"))
-    volume = np.mean([mesh_volume(SHAPES[s]) for s in CARVED])
-    g = load(SHAPES["groove"]).reshape(-1, 3)
+    fine = name[len("block"):]
+    volume = np.mean([mesh_volume(SHAPES[s] + fine) for s in CARVED])
+    g = load(SHAPES["groove"] + fine).reshape(-1, 3)
     side = (g.max(0) - g.min(0))[:2]
     return sd.box_triangles(np.r_[0, 0, TABLE], np.r_[side, TABLE + volume / np.prod(side)])
 
@@ -83,6 +87,9 @@ class Placed:
         self.origin = np.r_[(lo[:2] + hi[:2]) / 2, lo[2]]
         self.mesh = sd.MeshTarget(tris - self.origin)
         self.height = HeightTarget(self.mesh, bias=BIAS)
+        ax = np.arange(-WINDOW + 0.00125, WINDOW, 0.0025)
+        self.window = np.stack(np.meshgrid(ax, ax, indexing="ij"), -1).reshape(-1, 2)
+        self.wanted = self.probed(np.c_[self.height.xy, self.height.h_raw])
         lo, hi = self.mesh.lo - 0.03, self.mesh.hi + 0.03
         self.axes = [np.arange(a, b, VOXEL) for a, b in zip(lo, hi)]
         g = np.stack(np.meshgrid(*self.axes, indexing="ij"), -1)
@@ -111,8 +118,16 @@ class Placed:
         return 1e3 * np.sqrt(np.average(d ** 2, weights=self.mesh.weights)
                              + np.mean(self.depth(P) ** 2))
 
+    def probed(self, P):
+        """Highest point within the probe of each place in the window."""
+        near = cKDTree(P[:, :2]).query_ball_point(self.window, self.height.probe)
+        return np.array([P[i, 2].max() if i else 0.0 for i in near])
+
     def H(self, P):
-        return self.height.score(P)[0]
+        h = self.probed(P)
+        # particles sit under the surface, less so if they are smaller
+        h[h > 0] += BIAS * (495 / len(P)) ** (1 / 3)
+        return 1e3 * np.sqrt(np.mean((h - self.wanted) ** 2))
 
     def best(self, P, err):
         """Lowest error over the shifts: 4 mm steps, then 2, then 1."""
@@ -153,9 +168,11 @@ def measure(P, own, radius):
     pts = sm.target_points(t.mesh, len(Q), seed=1)
     cd = 0.5e3 * (cKDTree(pts).query(Q)[0].mean() + cKDTree(Q).query(pts)[0].mean())
     out = dict(T=t.T(Q), IoU=(occ & tin).sum() / (occ | tin).sum(), CD=cd)
-    out["H"], out["C"], out["spill"] = t.height.score(Q)
+    out["H"] = t.H(Q)
+    _, out["C"], out["spill"] = t.height.score(Q)
+    fine = "_fine" if own.endswith("_fine") else ""  # the fine dough has another volume
     for s, name in SHAPES.items():
-        q = placed(name)
+        q = placed(name + fine)
         out["T_" + s] = q.best(P - [0, 0, t.origin[2]], q.T)
         out["H_" + s] = q.best(P - [0, 0, t.origin[2]], q.H)
     for e in "TH":
@@ -286,7 +303,9 @@ def main():
         if s.get("exp") in a.exps and s["t_end"] >= 59 and shape_of(s["target"]) \
                 and op.exists(op.join(TARGETS, s["target"] + ".obj")):
             runs[s["note"]] = s  # a repeated run counts once, the last
-    names = sorted({*SHAPES.values(), "box_settled", *(s["target"] for s in runs.values())})
+    names = sorted({*SHAPES.values(), "box_settled", *(s["target"] for s in runs.values()),
+                    *(n + "_fine" for n in SHAPES.values()
+                      if any(s["target"].endswith("_fine") for s in runs.values()))})
     with mp.Pool(a.jobs) as pool:
         pool.map(Placed, names, chunksize=1)  # makes the missing grids
     for n in names:  # before the fork

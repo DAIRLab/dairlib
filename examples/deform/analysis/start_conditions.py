@@ -12,6 +12,11 @@ before any run with them) have the same volume but a round shape: a ball of 7.4 
 diameter, and a roll of 10 cm length and 5.2 cm diameter.  Same range of centers;
 the roll points in any direction.
 
+T-108: bar0..bar9 (drawn Dec 30 from another fixed seed, before any run with them)
+are flat bars of the same volume, 3 cm high and 17 to 21 cm long, to be bent.  Their
+center is up to 1.5 cm off (0.40, 0.25) m in x and in y and they are turned by up to
+25 degrees from the x axis.
+
 Usage: start_conditions.py <k>   prints, one per line, the simulator parameters of
                                  start k (0 to 9, ball0, roll0, ...) for
                                  run_sim_headless.sh --sim-param
@@ -23,6 +28,7 @@ import numpy as np
 
 N, SEED = 10, 68
 CENTER, SIDE, BOTTOM = np.array([0.38, 0.25]), 0.06, 0.12
+BAR_BOTTOM = 0.102
 
 
 def starts():
@@ -53,8 +59,21 @@ def round_starts():
     return out
 
 
+def bar_starts():
+    rng = np.random.default_rng(108)
+    height, out = 0.03, {}
+    for k in range(10):
+        xy = np.array([0.40, 0.25]) + rng.uniform(-0.015, 0.015, 2)
+        yaw = np.radians(rng.uniform(-25, 25))
+        length = rng.uniform(0.17, 0.21)
+        out[f"bar{k}"] = (xy, yaw, np.array([length, SIDE ** 3 / (length * height),
+                                             height]), "box")
+    return out
+
+
 def main():
     S = {str(k): (*v, "box") for k, v in enumerate(starts())} | round_starts()
+    S |= bar_starts()
     if len(sys.argv) < 2:
         for k, (xy, yaw, s, shape) in S.items():
             print(f"{k}: center ({100 * xy[0]:.1f}, {100 * xy[1]:.1f}) cm, yaw "
@@ -62,8 +81,10 @@ def main():
                   + " x ".join(f"{100 * v:.1f}" for v in s) + f" cm, {shape}")
         return
     xy, yaw, s, shape = S[sys.argv[1]]
+    # The bars of T-107 start 1.5 cm lower than the block.
+    bottom = BAR_BOTTOM if sys.argv[1].startswith("bar") else BOTTOM
     print(f"q_init_object: [{np.cos(yaw / 2):.6f}, 0, 0, {np.sin(yaw / 2):.6f}, "
-          f"{xy[0]:.5f}, {xy[1]:.5f}, {BOTTOM + s[2] / 2:.5f}]")
+          f"{xy[0]:.5f}, {xy[1]:.5f}, {bottom + s[2] / 2:.5f}]")
     print("object_half_widths: [" + ", ".join(f"{v / 2:.5f}" for v in s) + "]")
     if shape != "box":
         print(f"object_shape: {shape}")

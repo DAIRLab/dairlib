@@ -21,7 +21,7 @@ import run_dirs
 
 
 def key(s):
-    m = re.search(r"\bstart ((?:ball|roll)?\d+),", s["note"])
+    m = re.search(r"\bstart ((?:ball|roll|bar)?\d+),", s["note"])
     return s["target"], f"start {m.group(1)}" if m else s["seed"]
 
 

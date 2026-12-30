@@ -22,6 +22,13 @@ L and U on bar20, 15 pushes): GO for the C++ planner (T-106) if the final shape
 error of 3x1 is at least 15% lower than that of 3x1000 and also than that of
 rigid, each with a 95% interval of the paired difference that excludes 0.
 
+RESULT (~/logs/bend_control/r1): NO GO.  Final error 5.39 mm with 3x1, 5.16 with
+3x1000 (difference +0.23, 95% interval -0.20 to +0.67) and 5.41 with rigid (-0.01,
+-0.55 to +0.53).  All three bend the bars into an L or a U from about 15 to 34 mm
+of error.  Looked at only afterwards, so exploratory: 3x1 is faster than 3x1000
+(30% of the start error after 7.6 against 9.7 pushes, 95% interval of the
+difference -3.9 to -0.6), but not clearly faster than rigid (8.7 pushes).
+
 Usage: bend_control.py run|table --out <dir> [--seeds 5] [--pushes 15]
 """
 import argparse

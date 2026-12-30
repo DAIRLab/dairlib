@@ -76,6 +76,15 @@ def fill(length):
     return P + [*XY, TABLE + r], r
 
 
+def apart(jobs):
+    """Flag of stroke_oracle that keeps the copies in a scene apart: everything
+    that a job can touch, plus four grid cells.  The default (17.6 cm) is meant
+    for compact dough; bars of 20 cm would overlap."""
+    lo = np.min([np.minimum(P[:, :2].min(0), r[:, 1:3].min(0) - R) for P, *_, r in jobs], axis=0)
+    hi = np.max([np.maximum(P[:, :2].max(0), r[:, 1:3].max(0) + R) for P, *_, r in jobs], axis=0)
+    return f"--spacing={max(11, int(np.ceil((hi - lo).max() / 0.016)) + 4)}"
+
+
 def lengths(a):
     return {k: b[0] for k, b in BARS.items()} if a.bars else ROLLS
 
@@ -111,7 +120,8 @@ def simulate(a):
             info.append((s, d, A, B, round(T + 0.05, 3), len(jobs[round(T + 0.05, 3)])))
         res = {}
         for T, js in jobs.items():
-            res[T] = os_.simulate([(P0, T, 10, 2000, 200, up)] + js, a.out, "tmp")
+            js = [(P0, T, 10, 2000, 200, up)] + js
+            res[T] = os_.simulate(js, a.out, "tmp", apart(js))
         for s, d, A, B, T, i in info:
             Ps, path = res[T][i]
             data[f"{name}_{s}_{d}"] = np.stack([P0, P0 + Ps - res[T][0][0]])

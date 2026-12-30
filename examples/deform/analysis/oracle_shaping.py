@@ -12,7 +12,8 @@ its final shape is the result that counts.
 
 Variants (--variant):
   short   presses straight down, and pushes from the side of up to 40 mm:
-          the strokes of S2, but with many locations and a perfect model
+          the strokes of S2, but with many locations and a perfect model.
+          While the dough is off its place, up to 3 of 4 pushes aim at the target
   long    the same number of candidates, half of them strokes that travel up
           to 85 mm along the target's surface, e.g. through a whole groove
   beam    like short, but the 4 best sequences are kept (looks further ahead)
@@ -45,6 +46,7 @@ KP, KD, MASS = 2000, 200, 10  # the robot model of the planner's rollouts
 SPEED = 0.10                  # speed of a stroke [m/s]
 GAP = 0.0022                  # a tool this far from a particle touches the dough
 START = "/home/bibit/logs/2026/12_24_26/000018"  # any nominal run: same start
+ENTRY = 0.015                 # push_max_target_entry of the planner [m]
 TRAVEL = 0.8                  # time from one stroke to the next in a replay [s]
 
 
@@ -99,6 +101,9 @@ class Shaper:
 
     def push(self, Q, rng, over):
         a = rng.uniform(0, 2 * np.pi)
+        off = -Q[:, :2].mean(0)  # the target's footprint is centred on 0
+        if rng.random() < min(0.75, np.linalg.norm(off) / 0.01):
+            a = np.arctan2(off[1], off[0]) + rng.normal(0, 0.3)
         u = np.array([np.cos(a), np.sin(a)])
         side = np.array([-u[1], u[0]])
         w = (Q[:, :2] - Q[:, :2].mean(0)) @ side
@@ -114,7 +119,8 @@ class Shaper:
         L = np.arange(0.002, 0.0401, 0.002)
         path = c + (s0 + L)[:, None] * u
         ok = z > self.floor(path) - over
-        reach = L[-1] if ok.all() else (L[np.argmin(ok) - 1] if ok[0] else 0)
+        # as in the planner, a push may enter the target by ENTRY
+        reach = L[-1] if ok.all() else min(L[-1], (L[np.argmin(ok) - 1] if ok[0] else 0) + ENTRY)
         if reach < 0.004:
             return None
         far = rng.uniform(0.004, reach)
@@ -135,7 +141,7 @@ class Shaper:
         while len(out) < n:
             r = rng.random()
             f = self.long if variant == "long" and r < 0.5 else \
-                self.press if rng.random() < 0.6 else self.push
+                self.press if rng.random() < 0.5 else self.push
             c = f(Q, rng, over)
             if c is not None:
                 out.append(c)

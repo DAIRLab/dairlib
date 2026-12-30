@@ -33,7 +33,7 @@ to 90 degrees, and hardly bends; no model here can roll.
 SECOND TEST, --bars (written down before its result, same rule, same models): flat
 bars of 16 x 4.5 x 3 cm and 20 x 3.6 x 3 cm, which cannot roll.  There is no third
 test of side pushes on a free body.
-RESULT for flat bars (Dec 29): GO.  3 x 1 has 30% less error than the rigid block
+RESULT for flat bars (Dec 29, first data, copies too close together, see apart()):  3 x 1 has 30% less error than the rigid block
 (5.1 against 7.3 mm, 95% interval of the difference -3.4 to -1.0) and 24% less than
 the same chain without yielding.  It bends by 12.3 degrees, the simulator by 13.5.
 
@@ -76,13 +76,28 @@ def fill(length):
     return P + [*XY, TABLE + r], r
 
 
-def apart(jobs):
-    """Flag of stroke_oracle that keeps the copies in a scene apart: everything
-    that a job can touch, plus four grid cells.  The default (17.6 cm) is meant
-    for compact dough; bars of 20 cm would overlap."""
-    lo = np.min([np.minimum(P[:, :2].min(0), r[:, 1:3].min(0) - R) for P, *_, r in jobs], axis=0)
-    hi = np.max([np.maximum(P[:, :2].max(0), r[:, 1:3].max(0) + R) for P, *_, r in jobs], axis=0)
-    return f"--spacing={max(11, int(np.ceil((hi - lo).max() / 0.016)) + 4)}"
+def apart(jobs, cell=0.016, cells=64):
+    """Flag of stroke_oracle for a layout in which the copies of a scene touch
+    neither each other nor the edge of the grid.  The default (17.6 cm apart) is
+    meant for compact dough: long bars overlap, and with a wider spacing a copy
+    can stand so close to the edge, which stops all motion outward within 3
+    cells, that its bar cannot move freely.  Both happened (Dec 29)."""
+    clouds = np.array([[P[:, :2].min(0), P[:, :2].max(0)] for P, *_ in jobs])
+    lo, hi = clouds[:, 0].min(0), clouds[:, 1].max(0)
+    far = np.max([np.abs(r[:, 1:3] - r[0, 1:3]).max() for *_, r in jobs])
+    reach_lo = np.min([lo - far, *(r[:, 1:3].min(0) - R for *_, r in jobs)], axis=0)
+    reach_hi = np.max([hi + far, *(r[:, 1:3].max(0) + R for *_, r in jobs)], axis=0)
+    need = max(11, int(np.ceil((reach_hi - reach_lo).max() / cell)) + 2)
+    for n in range(need, cells):
+        # the offsets that stroke_oracle uses (function Offsets)
+        o = np.arange(-cells, cells + 1, n) + cells % n
+        ok = []
+        for l, h in zip(lo, hi):  # each axis on its own, as in Offsets
+            k = np.array([k for k in o * cell if l + k > 0.07 and h + k < cells * cell - 0.07])
+            ok.append(len(k) and (l + k).min() - far > 5 * cell and (h + k).max() + far < (cells - 5) * cell)
+        if all(ok):
+            return f"--spacing={n}"
+    raise ValueError("no layout keeps the copies away from the edge")
 
 
 def lengths(a):

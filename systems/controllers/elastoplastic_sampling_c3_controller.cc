@@ -22,6 +22,7 @@
 #include "c3/core/traj_eval.h"
 #include "common/math_utils.h"
 #include "dairlib/lcmt_radio_out.hpp"
+#include "examples/deform/elastic_joints.h"
 #include "examples/deform/mpm_model_reducer.h"
 #include "examples/sampling_c3/generate_samples.h"
 
@@ -2736,8 +2737,40 @@ void ElastoPlasticSC3Controller::RestGroundContacts(const VectorXd& x0,
   lcs->set_c(c);
 }
 
+LCS ElastoPlasticSC3Controller::WithSprings(
+    const LCS& lcs, const VectorXd& x0, const vector<double>& yield_forces,
+    const Context<double>& context) const {
+  const std::string& which = *reduced_model_params_.elastic_joints;
+  DRAKE_THROW_UNLESS(which == "ninth" || which == "all");
+  DRAKE_THROW_UNLESS(use_ninth_vertex_ && n_q_ == n_v_);
+  const int n = yield_forces.size();
+  const int slides = lcs.num_lambdas() - 2 * n;
+  const double min_length =
+      std::cbrt(reduced_model_params_.ninth_vertex_min_volume);
+  vector<double> stiffness(n, 0);
+  for (int j = (which == "all" ? 0 : n - 4); j < n; j++) {
+    // The two nodes are those that the joint's direction acts on.
+    const VectorXd J = lcs.E()[0].row(slides + 2 * j).tail(n_v_);
+    vector<Vector3d> ends;
+    for (int i = 0; i < n_nodes_; i++) {
+      if (J.segment(3 + 3 * i, 3).norm() > 1e-6) {
+        ends.push_back(x0.segment(3 + 3 * i, 3));
+      }
+    }
+    DRAKE_THROW_UNLESS(ends.size() == 2);
+    stiffness[j] =
+        yield_forces[j] * reduced_model_params_.youngs_modulus /
+        (reduced_model_params_.yield_stress *
+         std::max((ends[0] - ends[1]).norm(), min_length));
+  }
+  MatrixXd M(n_v_, n_v_);
+  plant_.CalcMassMatrix(context, &M);
+  return WithElasticJoints(lcs, M, x0.head(n_q_), stiffness);
+}
+
 LCS ElastoPlasticSC3Controller::WithDentYield(
     const LCS& lcs, const vector<VectorXd>& x_ref) const {
+  if (reduced_model_params_.elastic_joints.has_value()) return lcs;
   const Vector3d start = x_ref.front().head(3);
   const Vector3d travel = x_ref.back().head(3) - start;
   if (travel.norm() < 1e-3) return lcs;
@@ -3048,6 +3081,12 @@ ElastoPlasticSC3Controller::CreateLCSObjectsForSamples(
       const int n_internal = internal_contact_pairs.at(i).size();
       RestGroundContacts(candidate_states[i], n_internal, &*built[i]);
       RestGroundContacts(candidate_states[i], n_internal, &*built_for_cost[i]);
+    }
+    if (reduced_model_params_.elastic_joints.has_value()) {
+      for (auto* system : {&built[i], &built_for_cost[i]}) {
+        *system = WithSprings(**system, candidate_states[i], yield_forces.at(i),
+                              *context);
+      }
     }
   };
 

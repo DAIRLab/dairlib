@@ -90,6 +90,10 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   // observed (rest_ground_contacts).
   void RestGroundContacts(const Eigen::VectorXd& x0, int n_internal,
                           c3::LCS* lcs) const;
+  // T-100: lcs with springs in place of the joints that elastic_joints names.
+  c3::LCS WithSprings(const c3::LCS& lcs, const Eigen::VectorXd& x0,
+                      const std::vector<double>& yield_forces,
+                      const drake::systems::Context<double>& context) const;
   // T-060: lcs with the yield force of p's joints set, per knot, to
   // ninth_vertex_contact_pressure times the EE's contact area along x_ref.
   c3::LCS WithDentYield(const c3::LCS& lcs,

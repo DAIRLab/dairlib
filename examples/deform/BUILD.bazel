@@ -65,6 +65,27 @@ cc_library(
 )
 
 cc_library(
+    name = "elastic_joints",
+    srcs = ["elastic_joints.cc"],
+    hdrs = ["elastic_joints.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "@c3//:libc3",
+        "@drake//:drake_shared_library",
+    ],
+)
+
+cc_test(
+    name = "elastic_joints_test",
+    size = "small",
+    srcs = ["test_cc/elastic_joints_test.cc"],
+    deps = [
+        ":elastic_joints",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_library(
     name = "depth_observation",
     srcs = ["depth_observation.cc"],
     hdrs = ["depth_observation.h"],

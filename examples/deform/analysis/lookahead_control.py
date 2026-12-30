@@ -23,9 +23,9 @@ with "one".  "two" is much slower: 13.8 against 7.7 mm after 3 pushes.  Looked a
 only afterwards: "more" ends 1.12 mm lower than "one" (0.07 to 2.18), so more
 candidates help here, which leads to the test of 36 instead of 12 start locations
 on the arm (E-389).  From push 5 on, the bars lay in the middle of the grid,
-because the layout had no room before.
-
-Usage: lookahead_control.py run|table --out <dir> [--seeds 5] [--pushes 8]
+because the layout had no room before.  The same six pushes at both places end with
+errors within 0.18 mm of each other (mean 0.03); a shift by one grid cell does as
+much, so this is rounding, not the place.
 """
 import argparse
 import multiprocessing as mp

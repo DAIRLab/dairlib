@@ -52,6 +52,11 @@ for t in flat75x3 groove_x3; do
   for k in 1 2; do  # T-099: joints that really yield
     mk $b ${b}_k$k --model-opt "sim_to_control_stiffness_multiplier: $k.0   # ablation"
   done
+  # T-100: springs instead of plastic joints, at p only or everywhere (then with
+  # the dough's own stiffness; 1000 times that would be rigid)
+  mk $b ${b}_elastic9 --model-opt "elastic_joints: ninth   # ablation"
+  mk $b ${b}_elastic --model-opt "elastic_joints: all   # ablation" \
+    --model-opt "sim_to_control_stiffness_multiplier: 1.0   # ablation"
   mk $b ${b}_8node --model-opt "$K8" --model-opt "use_ninth_vertex: false   # ablation" \
     --model-opt "ee_contacts_ninth_vertex_only: false   # ablation" \
     --model-opt "ninth_vertex_contact_pressure: 0   # ablation: no p"

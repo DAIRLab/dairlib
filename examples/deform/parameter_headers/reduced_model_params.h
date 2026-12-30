@@ -55,6 +55,11 @@ struct ReducedModelParams {
   // p's weight (0.1 N at 0.01 kg): when a plan slides the EE along the dough
   // without entering it, p otherwise falls and drags the nodes along.
   std::optional<double> ninth_vertex_min_yield;
+  // T-100, ablation: joints that are springs instead of plastic, with the
+  // stiffness the network has (yield force * youngs_modulus / (yield_stress *
+  // length)) and at rest where the dough is observed.  "ninth": the joints of
+  // the 9th node; "all": every joint.  Unset: every joint is plastic.
+  std::optional<std::string> elastic_joints;
   // T-060: if > 0 [m], p lies in the mean direction of the particles near the
   // EE (weights exp(-(distance - closest) / this)), at the closest distance,
   // instead of at the closest particle.  Particles are 7 mm apart.
@@ -163,6 +168,7 @@ struct ReducedModelParams {
     a->Visit(DRAKE_NVP(ninth_vertex_dent_yield));
     a->Visit(DRAKE_NVP(ninth_vertex_contact_pressure));
     a->Visit(DRAKE_NVP(ninth_vertex_min_yield));
+    a->Visit(DRAKE_NVP(elastic_joints));
     a->Visit(DRAKE_NVP(ninth_vertex_softness));
     a->Visit(DRAKE_NVP(lcs_node_collision_radius));
     a->Visit(DRAKE_NVP(ee_radius));

@@ -124,7 +124,7 @@ class Model:
                 R[r, a:a + 3] -= n + mu * t
         return R, np.full(4, phi / DT)
 
-    def rollout(s, ee_path, P0, ground="dump", mu=None, dent="const", pressure=None, joints=1.0, gravity=9.81, flow=None, soft=None, mu_ee=0.4, frozen=False, static=False, p_ground=True):
+    def rollout(s, ee_path, P0, ground="dump", mu=None, dent="const", pressure=None, joints=1.0, gravity=9.81, flow=None, soft=None, mu_ee=0.4, frozen=False, static=False, p_ground=True, wall=None):
         nq, mu = s.nq, mu or s.mu
         q, v = s.x0[:nq].copy(), np.zeros(nq)
         J = s.J
@@ -169,6 +169,13 @@ class Model:
                     rows.append(R), off.append(o)
                 if p_ground:
                     R, o = s.contact(27, up, mu, q[29] - z_rest)
+                    rows.append(R), off.append(o)
+            if wall is not None:
+                # T-101: the 4 nodes closest to a wall whose face at y = wall looks
+                # to -y; as in the controller, a node that starts in it stays there
+                for i in np.argsort(-s.x0[4:27:3])[:4]:
+                    R, o = s.contact(3 + 3 * i, np.array([0, -1.0, 0]), mu,
+                                     max(wall - 0.002, s.x0[4 + 3 * i]) - q[4 + 3 * i])
                     rows.append(R), off.append(o)
             C, o = np.vstack(rows), np.concatenate(off)
             Y = s.Y * joints

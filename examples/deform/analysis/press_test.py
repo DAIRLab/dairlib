@@ -161,6 +161,9 @@ def main():
                         "against a wall)")
     p.add_argument("--squeeze-sides", type=int, nargs="+", default=[270],
                    help="[deg] outward normals of the target's faces to push on")
+    p.add_argument("--knots", default=None,
+                   help="T-107: text file with rows t, x, y, z of the EE center, "
+                        "followed as they are (told_bend.py)")
     a, _ = p.parse_known_args()
     R_EE = a.radius
     lc = lcm.LCM(a.lcm_url) if a.lcm_url else lcm.LCM()
@@ -189,6 +192,8 @@ def main():
     def waypoints():
         """(time, EE center) knots of the whole motion, built once the dough
         top is known; linear interpolation in between."""
+        if a.knots:
+            return [(k[0], k[1:]) for k in np.loadtxt(a.knots)]
         # With both --side-push and --greedy-mesh, the side push runs first
         # and the greedy presses follow its last knot (push-then-press
         # baseline for translate+flatten, T-040).

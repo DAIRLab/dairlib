@@ -28,7 +28,13 @@ A chain also has more points on the table than one block.  So chains that do
 not yield (c x 1000) are controls: if they are as good, the gain is not due to
 plastic joints, and it is no GO (added before any result, too).
 
-Usage: bend_study.py simulate|table --out <dir>
+RESULT for round rolls (Dec 29): NO GO.  A roll that is pushed sideways rolls, by 40
+to 90 degrees, and hardly bends; no model here can roll.
+SECOND TEST, --bars (written down before its result, same rule, same models): flat
+bars of 16 x 4.5 x 3 cm and 20 x 3.6 x 3 cm, which cannot roll.  There is no third
+test of side pushes on a free body.
+
+Usage: bend_study.py simulate|table --out <dir> [--bars]
 """
 import argparse
 import itertools
@@ -51,6 +57,7 @@ PLACES = (0.0, 0.15, 0.3, 0.42)        # from the middle, in lengths
 TRAVEL = (0.01, 0.02, 0.03, 0.04)      # after first contact [m]
 DT, EPS = 0.02, 2e-4
 XY = np.array([0.40, 0.25])
+BARS = {"bar16": (0.16, 0.045, 0.03), "bar20": (0.20, 0.036, 0.03)}
 
 
 def fill(length):
@@ -66,12 +73,24 @@ def fill(length):
     return P + [*XY, TABLE + r], r
 
 
+def lengths(a):
+    return {k: b[0] for k, b in BARS.items()} if a.bars else ROLLS
+
+
+def bar(size):
+    """About 495 particles in a flat bar on the table."""
+    h = (VOLUME / 495) ** (1 / 3)
+    n = [round(s / h) for s in size]
+    ax = [(np.arange(k) + 0.5) * s / k - s / 2 for k, s in zip(n, size)]
+    return np.stack(np.meshgrid(*ax, indexing="ij"), -1).reshape(-1, 3) + [*XY, TABLE + size[2] / 2]
+
+
 def simulate(a):
     os.makedirs(a.out, exist_ok=True)
     up = np.array([[0, *XY, 0.25, *np.zeros(6)]])
-    rolls = [fill(L)[0] for L in ROLLS.values()]
+    rolls = [bar(b) for b in BARS.values()] if a.bars else [fill(L)[0] for L in ROLLS.values()]
     data = {}
-    for (name, L), P in zip(ROLLS.items(), rolls):  # the counts differ
+    for (name, L), P in zip(lengths(a).items(), rolls):  # the counts differ
         P0 = os_.simulate([(P, 0.4, 10, 2000, 200, up)], a.out, "tmp")[0][0]
         jobs, info = {}, []
         z = max(TABLE + R + 0.001, TABLE + 0.45 * (P0[:, 2].max() - TABLE))
@@ -93,7 +112,7 @@ def simulate(a):
         for s, d, A, B, T, i in info:
             Ps, path = res[T][i]
             data[f"{name}_{s}_{d}"] = np.stack([P0, P0 + Ps - res[T][0][0]])
-            data[f"{name}_{s}_{d}_ee"] = path[::20]
+            data[f"{name}_{s}_{d}_ee"] = np.stack([path[0], path[-1]])
         print(name, len(P0), "particles, settled height",
               round(1e3 * (P0[:, 2].max() - TABLE), 1), "mm", flush=True)
     np.savez(op.join(a.out, "truth.npz"), **data)
@@ -242,9 +261,11 @@ MODELS = {"rigid": (1, 1000)} | {f"{c}x{m}": (c, m) for c in (1, 2, 3, 4)
 def table(a):
     z = np.load(op.join(a.out, "truth.npz"))
     rows = []
-    for name, s, d in itertools.product(ROLLS, PLACES, TRAVEL):
+    for name, s, d in itertools.product(lengths(a), PLACES, TRAVEL):
         P0, P1 = z[f"{name}_{s}_{d}"]
-        ee = z[f"{name}_{s}_{d}_ee"]
+        # The first file of Dec 29 holds only every 20th tool position, without the
+        # end.  The tool is stiff and follows its reference: d + 1 mm along y.
+        ee = z[f"{name}_{s}_{d}_ee"][:1] + [[0, 0, 0], [0, d + 0.001, 0]]
         row = dict(roll=name, s=s, d=d, rest=rigid_rest(P0, P1), bend=bend(P0, P1),
                    move=1e3 * np.sqrt(((P1 - P0) ** 2).sum(1).mean()))
         for m, (c, k) in MODELS.items():
@@ -257,7 +278,7 @@ def table(a):
               + "  ".join(f"{m} {row['err_' + m]:.1f} ({row['bend_' + m]:.0f})"
                           for m in ("rigid", "1x1", "2x1", "3x1", "3x2", "3x8", "3x1000")), flush=True)
     rng = np.random.default_rng(0)
-    for name in (*ROLLS, "both"):
+    for name in (*lengths(a), "both"):
         q = [r for r in rows if name in ("both", r["roll"]) and r["s"] >= 0.25 and r["d"] >= 0.02]
         base = np.array([r["err_rigid"] for r in q])
         print(f"\n{name}: outer half, 20 mm or more, n = {len(q)}; not rigid "
@@ -275,5 +296,6 @@ if __name__ == "__main__":
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("stage", choices=["simulate", "table"])
     ap.add_argument("--out", required=True)
+    ap.add_argument("--bars", action="store_true")
     a = ap.parse_args()
     dict(simulate=simulate, table=table)[a.stage](a)

@@ -114,7 +114,7 @@ def main():
     ap.add_argument("--jobs", type=int, default=8)
     ap.add_argument("--fresh", action="store_true")
     a = ap.parse_args()
-    jobs = [(r.rstrip("/"), a.target, a.every, a.fresh) for r in a.runs]
+    jobs = [(op.abspath(r), a.target, a.every, a.fresh) for r in a.runs]
     with mp.Pool(min(a.jobs, len(jobs))) as pool:
         res = pool.map(score, jobs, chunksize=1)
     print("run    exp    config                 seed  t_end   T0    Tf   Tmin"

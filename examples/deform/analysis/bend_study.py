@@ -33,6 +33,9 @@ to 90 degrees, and hardly bends; no model here can roll.
 SECOND TEST, --bars (written down before its result, same rule, same models): flat
 bars of 16 x 4.5 x 3 cm and 20 x 3.6 x 3 cm, which cannot roll.  There is no third
 test of side pushes on a free body.
+RESULT for flat bars (Dec 29): GO.  3 x 1 has 30% less error than the rigid block
+(5.1 against 7.3 mm, 95% interval of the difference -3.4 to -1.0) and 24% less than
+the same chain without yielding.  It bends by 12.3 degrees, the simulator by 13.5.
 
 Usage: bend_study.py simulate|table --out <dir> [--bars]
 """

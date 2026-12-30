@@ -57,6 +57,8 @@ def main():
         for k in keys:
             if np.isfinite(f(A[k]) - f(B[k])):  # no C on the slab
                 d.setdefault(k[0], []).append(f(A[k]) - f(B[k]))
+        if not d:  # neither C nor H on the bars
+            continue
         draws = [rng.choice(v, (10000, len(v))) for v in map(np.array, d.values())]
         rows = [(t, v, w.mean(1)) for (t, v), w in zip(d.items(), draws)]
         rows.append(("all", sum(d.values(), []), np.hstack(draws).mean(1)))

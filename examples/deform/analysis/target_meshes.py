@@ -18,6 +18,8 @@ Shapes (all on the table, centered at --center-xy):
             center [m]; "|" starts a new stroke), so the sphere can reach the
             whole surface: a groove, bowl, cross or letter (T-043).  Strokes
             may run past the block's edge (open grooves)
+  bent      a flat bar (--bar) with left turns of 90 degrees at --places: an L
+            or a U (T-107)
 
 Usage:
   python3 examples/deform/analysis/target_meshes.py dimple --out \
@@ -206,6 +208,51 @@ def make(shape, size, volume, depth, dent_xy, center_xy, z0, radius, n,
     return build((a + b) / 2)
 
 
+def bent_bar(length, width, height, places, arc, center_xy, z0, cell=0.004):
+    """A flat bar along x with a left turn of 90 degrees, over the arc length
+    `arc`, around each place [m from the middle] (T-107): one place gives an L
+    whose left arm stays, two give a U whose middle stays.  The turns keep the
+    volume, since the middle line keeps its length.  Same map as bend_map in
+    bend_control.py.  Faces outward."""
+    fine = np.linspace(-length / 2, length / 2, 4001)
+    th = sum(np.clip((fine - p) / arc + 0.5, 0, 1) for p in places) * np.pi / 2
+    if len(places) == 2:
+        th = th - np.pi / 2
+    step = np.diff(fine)
+    mid = 0.5 * (th[1:] + th[:-1])
+    x = np.r_[0, np.cumsum(np.cos(mid) * step)]
+    y = np.r_[0, np.cumsum(np.sin(mid) * step)]
+    k = 2000 if len(places) == 2 else 0
+    x, y = x - x[k] + fine[k], y - y[k]
+    n, m, h = (max(1, int(round(q / cell))) for q in (length, width, height))
+    s = np.linspace(-length / 2, length / 2, n + 1)
+    X, Y, T = (np.interp(s, fine, q) for q in (x, y, th))
+
+    def point(i, w, z):
+        return [X[i] - w * np.sin(T[i]) + center_xy[0],
+                Y[i] + w * np.cos(T[i]) + center_xy[1], z0 + z]
+    # the outline of the section, counterclockwise seen from the start (-x)
+    W, H = np.linspace(-width / 2, width / 2, m + 1), np.linspace(0, height, h + 1)
+    ring = ([(w, height) for w in W[:-1]] + [(width / 2, z) for z in H[::-1][:-1]]
+            + [(w, 0) for w in W[::-1][:-1]] + [(-width / 2, z) for z in H[:-1]])
+    v = [point(i, w, z) for i in range(n + 1) for w, z in ring]
+    q, f = len(ring), []
+    for i in range(n):
+        for j in range(q):
+            a, b = i * q + j, i * q + (j + 1) % q
+            f += [[a, a + q, b], [b, a + q, b + q]]
+    for i, flip in ((0, False), (n, True)):  # the two ends
+        base = len(v)
+        v += [point(i, w, z) for w in W for z in H]
+        for a in range(m):
+            for b in range(h):
+                p = base + a * (h + 1) + b
+                for t in ([p, p + 1, p + h + 2], [p, p + h + 2, p + h + 1]):
+                    f.append(t[::-1] if flip else t)
+    v, f = np.array(v), np.array(f)
+    return v.min(0), v.max(0), (v, f)
+
+
 def write_obj(path, vertices, faces, comment):
     with open(path, "w") as out:
         for line in comment.splitlines():
@@ -219,7 +266,12 @@ def write_obj(path, vertices, faces, comment):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("shape", choices=["box", "pyramid", "dimple",
-                                          "carve"])
+                                          "carve", "bent"])
+    parser.add_argument("--bar", type=float, nargs=3, default=[0.20, 0.036, 0.03],
+                        help="bent: length, width and height [m]")
+    parser.add_argument("--places", type=float, nargs="+", default=[0],
+                        help="bent: where the bar turns [m from its middle]")
+    parser.add_argument("--arc", type=float, default=0.05)
     parser.add_argument("--out", required=True)
     parser.add_argument("--size", type=float, nargs=2, default=[0.06, 0.06])
     parser.add_argument("--volume", type=float, default=200.0,
@@ -236,14 +288,18 @@ def main():
                              "block for carve (use 24)")
     parser.add_argument("--path", help="carve: strokes, see above")
     args = parser.parse_args()
-    lo, hi, (v, f) = make(args.shape, np.array(args.size), args.volume,
-                          args.depth, args.dent_xy, args.center_xy, args.z0,
-                          args.radius, args.grid, args.path)
+    if args.shape == "bent":
+        lo, hi, (v, f) = bent_bar(*args.bar, args.places, args.arc, args.center_xy, args.z0)
+    else:
+        lo, hi, (v, f) = make(args.shape, np.array(args.size), args.volume,
+                              args.depth, args.dent_xy, args.center_xy, args.z0,
+                              args.radius, args.grid, args.path)
     vol = mesh_volume(v, f) * 1e6
     nodes = (lo + hi) / 2 + DIRECTIONS * (hi - lo) / 2
-    comment = (f"target_meshes.py {args.shape}: {len(f)} triangles, "
-               f"{vol:.1f} cm^3, depth {args.depth} m, dent at "
-               f"{args.dent_xy}\nbox {lo.round(4).tolist()} to "
+    comment = (f"target_meshes.py {args.shape}: {len(f)} triangles, {vol:.1f} cm^3, "
+               + (f"bar {args.bar} m, turns at {args.places} m over {args.arc} m"
+                  if args.shape == "bent" else f"depth {args.depth} m, dent at {args.dent_xy}")
+               + f"\nbox {lo.round(4).tolist()} to "
                f"{hi.round(4).tolist()}")
     write_obj(args.out, v, f, comment)
     print(comment)

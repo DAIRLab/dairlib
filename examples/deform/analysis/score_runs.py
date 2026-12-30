@@ -36,7 +36,8 @@ TARGETS = {"groove": "groove_d20", "groove_x3": "groove_d20_x3",
            "cross_y3": "cross_d20_y3", "bowl_xy25": "bowl_d20_xy25",
            "cross": "cross_d20", "bowl": "bowl_d20", "flat75": "box_flat75",
            "flat75x3": "box_flat75_x3",
-           "bar_x10_wall": "bar_x10_wall"}
+           "bar_x10_wall": "bar_x10_wall",
+           "bar20L": "bar20_L", "bar20U": "bar20_U", "bar16L": "bar16_L"}  # T-107
 FLOOR, SUCCESS = 4.5, 6.0
 # T-018, targets named *_fine (215 cm^3): MPM grid of 0.9 cm, 3765 particles,
 # so half the particle spacing and with it half the bias, and a floor of 2.6 mm

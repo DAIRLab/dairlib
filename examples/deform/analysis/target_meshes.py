@@ -19,7 +19,7 @@ Shapes (all on the table, centered at --center-xy):
             whole surface: a groove, bowl, cross or letter (T-043).  Strokes
             may run past the block's edge (open grooves)
   bent      a flat bar (--bar) with left turns of 90 degrees at --places: an L
-            or a U (T-107)
+            or a U; with --angles any other turns, e.g. a Z, a C or a V (T-107)
 
 Usage:
   python3 examples/deform/analysis/target_meshes.py dimple --out \
@@ -208,21 +208,25 @@ def make(shape, size, volume, depth, dent_xy, center_xy, z0, radius, n,
     return build((a + b) / 2)
 
 
-def bent_bar(length, width, height, places, arc, center_xy, z0, cell=0.004):
-    """A flat bar along x with a left turn of 90 degrees, over the arc length
-    `arc`, around each place [m from the middle] (T-107): one place gives an L
-    whose left arm stays, two give a U whose middle stays.  The turns keep the
+def bent_bar(length, width, height, places, arc, center_xy, z0, cell=0.004,
+             angles=None):
+    """A flat bar along x with a left turn of 90 degrees (or --angles), over the
+    arc length `arc`, around each place [m from the middle] (T-107): one place
+    gives an L whose left arm stays, two give a U whose middle stays; with
+    --angles, the middle always stays.  The turns keep the
     volume, since the middle line keeps its length.  Same map as bend_map in
     bend_control.py.  Faces outward."""
     fine = np.linspace(-length / 2, length / 2, 4001)
-    th = sum(np.clip((fine - p) / arc + 0.5, 0, 1) for p in places) * np.pi / 2
-    if len(places) == 2:
-        th = th - np.pi / 2
+    turns = np.radians(angles if angles else [90] * len(places))
+    middle = bool(angles) or len(places) == 2
+    th = sum(np.clip((fine - p) / arc + 0.5, 0, 1) * a for p, a in zip(places, turns))
+    if middle:
+        th = th - th[2000]
     step = np.diff(fine)
     mid = 0.5 * (th[1:] + th[:-1])
     x = np.r_[0, np.cumsum(np.cos(mid) * step)]
     y = np.r_[0, np.cumsum(np.sin(mid) * step)]
-    k = 2000 if len(places) == 2 else 0
+    k = 2000 if middle else 0
     x, y = x - x[k] + fine[k], y - y[k]
     n, m, h = (max(1, int(round(q / cell))) for q in (length, width, height))
     s = np.linspace(-length / 2, length / 2, n + 1)
@@ -271,6 +275,8 @@ def main():
                         help="bent: length, width and height [m]")
     parser.add_argument("--places", type=float, nargs="+", default=[0],
                         help="bent: where the bar turns [m from its middle]")
+    parser.add_argument("--angles", type=float, nargs="+",
+                        help="bent: left turn at each place [degrees], default 90")
     parser.add_argument("--arc", type=float, default=0.05)
     parser.add_argument("--out", required=True)
     parser.add_argument("--size", type=float, nargs=2, default=[0.06, 0.06])
@@ -289,7 +295,8 @@ def main():
     parser.add_argument("--path", help="carve: strokes, see above")
     args = parser.parse_args()
     if args.shape == "bent":
-        lo, hi, (v, f) = bent_bar(*args.bar, args.places, args.arc, args.center_xy, args.z0)
+        lo, hi, (v, f) = bent_bar(*args.bar, args.places, args.arc, args.center_xy, args.z0,
+                                 angles=args.angles)
     else:
         lo, hi, (v, f) = make(args.shape, np.array(args.size), args.volume,
                               args.depth, args.dent_xy, args.center_xy, args.z0,
@@ -297,7 +304,8 @@ def main():
     vol = mesh_volume(v, f) * 1e6
     nodes = (lo + hi) / 2 + DIRECTIONS * (hi - lo) / 2
     comment = (f"target_meshes.py {args.shape}: {len(f)} triangles, {vol:.1f} cm^3, "
-               + (f"bar {args.bar} m, turns at {args.places} m over {args.arc} m"
+               + (f"bar {args.bar} m, turns at {args.places} m"
+                  + (f" by {args.angles} degrees" if args.angles else "") + f" over {args.arc} m"
                   if args.shape == "bent" else f"depth {args.depth} m, dent at {args.dent_xy}")
                + f"\nbox {lo.round(4).tolist()} to "
                f"{hi.round(4).tolist()}")

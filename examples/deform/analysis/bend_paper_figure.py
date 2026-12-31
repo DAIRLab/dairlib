@@ -4,7 +4,7 @@ is told how to bend, one row per target.  Shown is the run with the median
 final T of each method, so nobody picks the runs by eye.
 
 Usage: bend_paper_figure.py <out.pdf> [--rows bar20_L bar20_U bar16_L]
-       [--ours E-381] [--strokes E-382] [--told E-387]
+       [--ours "E-393:SC3 final"] [--strokes "E-393:S2 final"] [--told E-387]
 """
 import argparse
 import glob
@@ -15,6 +15,7 @@ import numpy as np
 
 import paper_figures as pf
 import run_dirs
+from run_dirs import of
 import shape_distance as sd
 import shape_metrics as sm
 from bars_figure import DOUGH, TARGET, outline
@@ -25,7 +26,7 @@ NAMES = {"bar20_L": "L, 20 cm", "bar20_U": "U, 20 cm", "bar16_L": "L, 16 cm",
 
 
 def median(scores, exp, target):
-    s = sorted((s for s in scores if s["exp"] == exp and s["target"] == target), key=lambda s: s["Tf"])
+    s = sorted((s for s in scores if of(s, [exp]) and s["target"] == target), key=lambda s: s["Tf"])
     return s[(len(s) - 1) // 2] if s else None  # of an even number, the better of the middle two
 
 
@@ -33,8 +34,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("out")
     ap.add_argument("--rows", nargs="+", default=["bar20_L", "bar20_U", "bar16_L"])
-    ap.add_argument("--ours", default="E-381")
-    ap.add_argument("--strokes", default="E-382")
+    ap.add_argument("--ours", default="E-393:SC3 final")
+    ap.add_argument("--strokes", default="E-393:S2 final")
     ap.add_argument("--told", default="E-387")
     a = ap.parse_args()
     scores = [json.load(open(f)) for f in run_dirs.files("score.json")]

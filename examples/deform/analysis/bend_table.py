@@ -2,7 +2,7 @@
 """T-107: the paper's table of bent bars, plus the paired differences and
 success counts that the text quotes (printed only).
 
-Usage: bend_table.py <out.tex>   (runs that score_runs.py has scored)
+Usage: bend_table.py <out.tex> [--twelve]   (runs that score_runs.py has scored; --twelve: with 12 start locations)
 """
 import json
 import sys
@@ -14,22 +14,26 @@ from paper_results import cell, ci
 
 BARS = ("bar20_L", "bar20_U", "bar16_L")
 FULL = "Full method"
-ROWS = [(FULL, "E-381", "", 10), ("Fixed strokes", "E-382", "", 10),
-        ("Rigid ninth node", "E-383", "rigiddent", 5), (r"Network at $1\times$ material strength", "E-383", "_k1", 5),
+ROWS = [(FULL, "E-393", "SC3 final", 10), ("Fixed strokes", "E-393", "S2 final", 10),
+        ("Rigid ninth node", "E-398", "rigiddent", 5), (r"Network at $1\times$ material strength", "E-398", "_k1", 5),
         ("Told to bend", "E-387", "", 1)]
+ROWS_12 = [(FULL, "E-381", "", 10), ("Fixed strokes", "E-382", "", 10),
+           ("Rigid ninth node", "E-383", "rigiddent", 5), (r"Network at $1\times$ material strength", "E-383", "_k1", 5),
+           ("Told to bend", "E-387", "", 1)]
 
 
 def main():
     scores = [json.load(open(f)) for f in run_dirs.files("score.json")]
     scores = [s for s in scores if s["target"] in BARS and s["t_end"] >= 59]
     got, tex = {}, ["% written by dairlib examples/deform/analysis/bend_table.py"]
-    for name, exp, text, n in ROWS:
+    rows = ROWS_12 if "--twelve" in sys.argv else ROWS
+    for name, exp, text, n in rows:
         for b in BARS:
             got[name, b] = [s for s in scores if s["exp"] == exp and text in s["note"] and s["target"] == b]
         tex.append(name + "".join(" & " + cell(got[name, b], n) for b in BARS) + r" \\")
     open(sys.argv[1], "w").write("\n".join(tex) + "\n")
     print("\n".join(tex))
-    for name, *_ in ROWS:
+    for name, *_ in rows:
         print(f"\n{name}")
         every = []
         for b in BARS:

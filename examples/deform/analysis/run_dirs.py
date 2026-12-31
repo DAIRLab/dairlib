@@ -6,6 +6,12 @@ import os.path as op
 LOGS = "/home/bibit/logs"
 
 
+def of(run, exps):
+    """Does the scored run belong to one of the experiments?  "E-392:SC3 final" means the runs of
+    E-392 whose note contains "SC3 final"."""
+    return any(run["exp"] == e.split(":")[0] and e.partition(":")[2] in run["note"] for e in exps)
+
+
 def files(name, logs=LOGS):
     """All <run>/<name>.  `logs`: the root, or the folder of one year."""
     found = glob.glob(op.join(logs, "20[2-9][0-9]", "*_*_*", "*", name))

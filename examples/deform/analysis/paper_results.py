@@ -7,7 +7,7 @@ Cells without runs say \\pending{}, cells with fewer runs than planned carry the
 number of runs.  Intervals are 95% bootstrap intervals of the mean; differences
 are paired by seed or by starting condition.
 
-Usage: paper_results.py <out dir> [--logs /home/bibit/logs] [--jobs 2] [--version surf21 | surf22 | sc3]
+Usage: paper_results.py <out dir> [--logs /home/bibit/logs] [--jobs 2] [--version surf21 | surf22 | sc3 | sc3_36]
 """
 import argparse
 import multiprocessing as mp
@@ -20,6 +20,7 @@ import numpy as np
 
 sys.path.insert(0, op.dirname(op.abspath(__file__)))
 import run_dirs  # noqa: E402
+from run_dirs import of  # noqa: E402
 from score_runs import score  # noqa: E402
 
 MOVED = ["box_flat75_x3", "groove_d20_x3", "cross_d20_y3", "bowl_d20_xy25"]
@@ -42,6 +43,12 @@ EXPERIMENTS = {
                 s2=dict(starts=["E-285", "E-286", "E-287", "E-288"],
                         nominal=["E-280", "E-281", "E-282", "E-283"]),
                 seeds=range(50, 55)),
+    # T-097: 36 instead of 12 new start locations, for both planners.  "id:text": runs whose note has the text
+    "sc3_36": dict(starts=["E-392:SC3 final"], nominal=["E-396:SC3 final"], centred=["E-397"],
+                   cem=["E-292", "E-293", "E-294", "E-295"], ablations=["E-396:SC3 final", "E-400"],
+                   realtime=["E-401"], s2_realtime=["E-402"],
+                   s2=dict(starts=["E-392:S2 final"], nominal=["E-396:S2 final"]),
+                   seeds=range(50, 55)),
 }
 
 
@@ -118,6 +125,10 @@ WALL_SC3 = [(n, w.replace("E-309: final", "E-340: SC3 final"), p) for n, w, p in
     ("Fixed strokes", WALL[0][1], 5)] + WALL[3:]
 
 
+WALL_36 = [(n, w.replace("E-309: final", "E-399: SC3 final"), p) for n, w, p in WALL[:3]] + [
+    ("Fixed strokes", "E-399: S2 final", 5)] + WALL[3:]
+
+
 def ci(v, n=10000):
     v = np.asarray(v, float)
     draws = np.random.default_rng(0).choice(v, (n, len(v))).mean(1)
@@ -162,9 +173,11 @@ def main():
     x = EXPERIMENTS[a.version]
     seeds, table = x["seeds"], main_table(x)
     wanted = set(x["ablations"]) | {e for b in table for es in b[3].values() for e in es}
-    wall_rows = WALL_SC3 if a.version == "sc3" else WALL
-    if a.version == "sc3":
-        wanted |= {"E-305", "E-309", "E-310", "E-340"}
+    wanted = {e.split(":")[0] for e in wanted}
+    sc3 = a.version.startswith("sc3")
+    wall_rows = {"sc3": WALL_SC3, "sc3_36": WALL_36}.get(a.version, WALL)
+    if sc3:
+        wanted |= {"E-305", "E-309", "E-310", "E-340", "E-399"}
     if a.version == "surf22":
         wanted |= {"E-305", "E-307", "E-308", "E-309", "E-310"}
     os.makedirs(a.out, exist_ok=True)
@@ -181,7 +194,7 @@ def main():
         for method, exps in methods.items():
             cells, ok, n = [], 0, 0
             for t in targets:
-                rs = [r for r in res if r["exp"] in exps and r["target"] == t]
+                rs = [r for r in res if of(r, exps) and r["target"] == t]
                 want = PLANNED.get(exps[0], planned)
                 cells.append(cell(rs, want))
                 if "flat75" not in t:
@@ -201,16 +214,17 @@ def main():
         + "\n".join(lines[:-1]) + "\n")
 
     base = f"{a.version}_noc3_12"
-    if a.version == "sc3":
+    if sc3:
         base = f"surf22_noc3_12_c3only3c_{a.sc3}"
+    more = "_n36" if a.version == "sc3_36" else ""
     lines, by = [], {}
     for r in res:
-        if r["exp"] in x["ablations"] and r["seed"] in seeds:
+        if of(r, x["ablations"]) and r["seed"] in seeds:
             m = re.fullmatch(
-                rf"(flat75x3|groove_x3)_{base}(_\w+)?", r["config"])
+                rf"(flat75x3|groove_x3)_{base}(_\w+?)?{more}", r["config"])
             if m:
                 by.setdefault((m[1], m[2] or ""), {})[r["seed"]] = r
-    for suffix, name in ABLATIONS_SC3 if a.version == "sc3" else ABLATIONS:
+    for suffix, name in ABLATIONS_SC3 if sc3 else ABLATIONS:
         if a.version == "surf21" and suffix in ("_noflow", "_nocen"):
             continue
         cells = []

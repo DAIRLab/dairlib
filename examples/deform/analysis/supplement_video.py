@@ -53,20 +53,20 @@ def main():
     a = p.parse_args()
     os.makedirs(a.out, exist_ok=True)
 
-    sets = SETS["starts_sc3"]
-    found = collect(a.logs, {e for v in sets.values() for e in v} | {"E-340", "E-305"}, a.jobs)
+    sets = SETS["starts_sc3_36"]
+    found = collect(a.logs, {e for v in sets.values() for e in v} | {"E-399", "E-305"}, a.jobs)
     rows = []
     for method, exps in sets.items():
         row = []
         for mesh, label in TARGETS:
             rs = [r for r in found if r[0]["target"] == mesh and
-                  r[0]["note"].split(":")[0] in exps]
+                  run_dirs.of(r[0], exps)]
             assert len(rs) == 10, (method, mesh, len(rs))
             row.append(f"{median(rs)[0]['run']}:{mesh}:{label}")
         rows.append((method, row))
     walls = [f"{median([r for r in found if r[0]['note'].startswith(note)])[0]['run']}"
              f":bar_x10_wall:{name}" for name, note in
-             [(m.replace("\n", " "), n) for m, n in WALL["wall_sc3"] if m != "Wall not\nin model"]]
+             [(m.replace("\n", " "), n) for m, n in WALL["wall_sc3_36"] if m != "Wall not\nin model"]]
 
     parts = [
         (["Shaping from random starts",

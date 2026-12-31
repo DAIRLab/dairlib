@@ -45,6 +45,7 @@ from scipy.spatial import cKDTree  # noqa: E402
 sys.path.insert(0, op.dirname(op.abspath(__file__)))
 import analyze_run  # noqa: E402
 import run_dirs  # noqa: E402
+from run_dirs import of  # noqa: E402
 import shape_distance as sd  # noqa: E402
 import shape_metrics as sm  # noqa: E402
 from height_error import BIAS, HeightTarget  # noqa: E402
@@ -227,7 +228,7 @@ def job(a):
     P0, P = last_frame(s["run"], cache)
     volume = VOLUME
     r = measure(P, s["target"], ball_radius(P0, volume))
-    return dict(run=s["run"], exp=s["exp"], config=s["config"], seed=s["seed"],
+    return dict(run=s["run"], exp=s["exp"], note=s["note"], config=s["config"], seed=s["seed"],
                 own=shape_of(s["target"]), Tf=s["Tf"], **r, clean=clean(dict(r, own=shape_of(s["target"]))))
 
 
@@ -272,19 +273,19 @@ def ideal(a):
 
 
 # rows of the paper's table: name, experiments
-PAPER = [("Ours, nominal start", ["E-336"]),
-         ("Fixed strokes, nominal start", ["E-280", "E-281", "E-282", "E-283"]),
-         ("Ours, random starts", ["E-337"]),
-         ("Fixed strokes, random starts", ["E-285", "E-286", "E-287", "E-288"]),
+PAPER = [("Ours, nominal start", ["E-396:SC3 final"]),
+         ("Fixed strokes, nominal start", ["E-396:S2 final"]),
+         ("Ours, random starts", ["E-392:SC3 final"]),
+         ("Fixed strokes, random starts", ["E-392:S2 final"]),
          ("Told push, random starts", ["E-246"]),
-         ("Ours, centred targets", ["E-338"]),
-         ("Ours, finer simulation", ["E-342"])]
+         ("Ours, centred targets", ["E-397"]),
+         ("Ours, finer simulation", ["E-342"])]  # still with 12 start locations
 
 
 def write_tex(path, rows):
     lines = ["% written by dairlib examples/deform/analysis/recognition.py"]
     for name, exps in PAPER:
-        rs = [r for r in rows if r["exp"] in exps]
+        rs = [r for r in rows if of(r, exps)]
         cells = [f"${np.mean([r['IoU'] for r in rs]):.2f}$"]
         for own in ("slab", *CARVED):
             q = [r for r in rs if r["own"] == own]
@@ -325,7 +326,7 @@ def main():
     for f in run_dirs.files("score.json"):
         s = json.load(open(f))
         s["run"] = op.dirname(f)
-        if s.get("exp") in a.exps and s["t_end"] >= 59 and shape_of(s["target"]) \
+        if s.get("exp") and of(s, a.exps) and s["t_end"] >= 59 and shape_of(s["target"]) \
                 and op.exists(op.join(TARGETS, s["target"] + ".obj")):
             runs[s["note"]] = s  # a repeated run counts once, the last
     names = sorted({*SHAPES.values(), "box_settled", *(s["target"] for s in runs.values()),
@@ -343,7 +344,7 @@ def main():
     if runs:
         settled(next(iter(runs.values()))["run"], a.cache)
     for e in a.exps:
-        table([r for r in rows if r["exp"] == e], e)
+        table([r for r in rows if of(r, [e])], e)
     if a.tex:
         write_tex(a.tex, rows)
     if a.csv:

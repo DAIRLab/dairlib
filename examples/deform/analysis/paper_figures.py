@@ -51,6 +51,9 @@ SETS = {
     "starts_sc3": {"Ours": ["E-337"], "Told push, then press": ["E-246"], "Greedy press": ["E-245"]},
     "nominal_sc3": {"Ours": ["E-336"], "Fixed strokes": ["E-280", "E-281", "E-282", "E-283"],
                     "Told push, then press": ["E-236"], "Greedy press": ["E-235"]},
+    "starts_sc3_36": {"Ours": ["E-392:SC3 final"], "Told push, then press": ["E-246"], "Greedy press": ["E-245"]},
+    "nominal_sc3_36": {"Ours": ["E-396:SC3 final"], "Fixed strokes": ["E-396:S2 final"],
+                       "Told push, then press": ["E-236"], "Greedy press": ["E-235"]},
     "dev": {"Ours": ["E-220", "E-221", "E-222", "E-223"],
             "Told push, then press": ["E-118"],
             "Greedy press": ["E-102", "E-109"]},
@@ -65,6 +68,10 @@ WALL = {
                  ("Wall not\nin model", "E-340: SC3 final, wall, planner does not know it"),
                  ("No wall", "E-340: SC3 final, no wall"),
                  ("Scripted\nsqueeze", "E-305: T-079 scripted squeeze, wall")],
+    "wall_sc3_36": [("Ours", "E-399: SC3 final, wall, planner knows it"),
+                    ("Wall not\nin model", "E-399: SC3 final, wall, planner does not know it"),
+                    ("No wall", "E-399: SC3 final, no wall"),
+                    ("Scripted\nsqueeze", "E-305: T-079 scripted squeeze, wall")],
     "wall_dev": [("Ours", "E-306: T-079 wall, planner knows it"),
                  ("Wall not\nin model", "E-306: T-079 wall, planner does not know it"),
                  ("No wall", "E-306: T-079 no wall"),
@@ -93,12 +100,12 @@ def curve(run):
 
 
 def collect(logs, exps, jobs):
-    found = {}
+    found, ids = {}, {e.split(":")[0] for e in exps}
     for info in run_dirs.files("run_info.txt", logs):
         d = op.dirname(info)
         note = re.search(r"^note: ((E-\d+).*)$", open(info).read(), re.M)
         sim = op.join(d, "proc_simulator.txt")
-        if (note and note.group(2) in exps and op.exists(sim) and
+        if (note and note.group(2) in ids and op.exists(sim) and
                 "reached end time 60" in open(sim, errors="replace").read()):
             found[note.group(1)] = d
     with mp.Pool(jobs) as pool:
@@ -295,7 +302,9 @@ def main():
     methods = SETS[a.set]
     groups = {}
     for s, c in collect(a.logs, {e for v in methods.values() for e in v}, a.jobs):
-        m = next(k for k, v in methods.items() if s["exp"] in v)
+        m = next((k for k, v in methods.items() if run_dirs.of(s, v)), None)
+        if m is None:
+            continue
         groups.setdefault((m, s["target"]), []).append((s, c))
     for (m, t), rs in sorted(groups.items()):
         print(f"{m:22} {t:14} n={len(rs)}  T {np.mean([s['Tf'] for s, _ in rs]):.2f}")

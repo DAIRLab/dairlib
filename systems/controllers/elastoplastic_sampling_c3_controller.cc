@@ -801,7 +801,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
   bool latch_done = false;
   // T-082: thread time per part of the loop, printed with DEFORM_T039_DIAG.
   std::array<std::atomic<long>, 3> part_us{};
-#pragma omp parallel for num_threads(num_threads_to_use_)
+#pragma omp parallel for num_threads(num_threads_to_use_) schedule(dynamic)
   for (int i = 0; i < num_total_samples; i++) {
    try {
     const UseTool use_tool(SampleTool(i));  // T-091

@@ -36,7 +36,7 @@ EXPERIMENTS = {
                    ablations=["E-280", "E-281", "E-289", "E-290"], seeds=range(50, 55)),
     # T-082: C3 at sampled locations; s2: the fixed strokes on the same seeds and starts
     "sc3": dict(starts=["E-337"], nominal=["E-336"], centred=["E-338"],
-                cem=["E-292", "E-293", "E-294", "E-295"], ablations=["E-336", "E-339", "E-378"],
+                cem=["E-292", "E-293", "E-294", "E-295"], ablations=["E-336", "E-339", "E-378", "E-390"],
                 realtime=["E-348"],  # T-085: exact QPs, every plan one period late
                 s2_realtime=["E-349"],  # T-085: the fixed strokes, every plan one period late
                 s2=dict(starts=["E-285", "E-286", "E-287", "E-288"],
@@ -89,6 +89,8 @@ ABLATIONS_SC3 = [
     ("", "Full method"),
     ("_8node", "No ninth node"),
     ("_rigiddent", "Rigid ninth node"),
+    ("_elastic9", "Springs at the ninth node"),  # T-100
+    ("_elastic", "Springs in all joints"),
     ("_k8", "Network at $8\\times$ material strength"),
     ("_k2", "Network at $2\\times$ material strength"),
     ("_k1", "Network at $1\\times$ material strength"),

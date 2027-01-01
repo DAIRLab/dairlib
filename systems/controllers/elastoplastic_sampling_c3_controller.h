@@ -94,6 +94,10 @@ class ElastoPlasticSC3Controller : public SamplingC3Controller {
   c3::LCS WithSprings(const c3::LCS& lcs, const Eigen::VectorXd& x0,
                       const std::vector<double>& yield_forces,
                       const drake::systems::Context<double>& context) const;
+  // T-109: the support nodes as one rigid body (rigid_support).
+  bool rigid_support() const {
+    return reduced_model_params_.rigid_support.value_or(false);
+  }
   // T-060: lcs with the yield force of p's joints set, per knot, to
   // ninth_vertex_contact_pressure times the EE's contact area along x_ref.
   c3::LCS WithDentYield(const c3::LCS& lcs,

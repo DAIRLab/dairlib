@@ -86,6 +86,27 @@ cc_test(
 )
 
 cc_library(
+    name = "rigid_support",
+    srcs = ["rigid_support.cc"],
+    hdrs = ["rigid_support.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "@c3//:libc3",
+        "@drake//:drake_shared_library",
+    ],
+)
+
+cc_test(
+    name = "rigid_support_test",
+    size = "small",
+    srcs = ["test_cc/rigid_support_test.cc"],
+    deps = [
+        ":rigid_support",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_library(
     name = "depth_observation",
     srcs = ["depth_observation.cc"],
     hdrs = ["depth_observation.h"],

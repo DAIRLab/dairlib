@@ -60,6 +60,15 @@ struct ReducedModelParams {
   // length)) and at rest where the dough is observed.  "ninth": the joints of
   // the 9th node; "all": every joint.  Unset: every joint is plastic.
   std::optional<std::string> elastic_joints;
+  // T-109: the 8 support nodes are one rigid body, and only the 9th node is
+  // joined to it, by its 4 plastic joints.  The joints between the support nodes
+  // and their complementarity variables are gone, and C3 plans in the body's
+  // rigid motion instead of the node positions.  The weights of the internal
+  // contacts (g_internal_slack, ...) then have 4 (sigma: 8) entries.
+  std::optional<bool> rigid_support;
+  // T-109: C3 scales forces by |A| / |D|, which depends on the joints that are
+  // gone; this factor on the scale makes up for that (default 1).
+  std::optional<double> rigid_support_force_scale;
   // T-060: if > 0 [m], p lies in the mean direction of the particles near the
   // EE (weights exp(-(distance - closest) / this)), at the closest distance,
   // instead of at the closest particle.  Particles are 7 mm apart.
@@ -169,6 +178,8 @@ struct ReducedModelParams {
     a->Visit(DRAKE_NVP(ninth_vertex_contact_pressure));
     a->Visit(DRAKE_NVP(ninth_vertex_min_yield));
     a->Visit(DRAKE_NVP(elastic_joints));
+    a->Visit(DRAKE_NVP(rigid_support));
+    a->Visit(DRAKE_NVP(rigid_support_force_scale));
     a->Visit(DRAKE_NVP(ninth_vertex_softness));
     a->Visit(DRAKE_NVP(lcs_node_collision_radius));
     a->Visit(DRAKE_NVP(ee_radius));

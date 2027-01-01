@@ -23,6 +23,7 @@
 #include "common/math_utils.h"
 #include "dairlib/lcmt_radio_out.hpp"
 #include "examples/deform/elastic_joints.h"
+#include "examples/deform/rigid_support.h"
 #include "examples/deform/mpm_model_reducer.h"
 #include "examples/sampling_c3/generate_samples.h"
 
@@ -645,7 +646,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
     DRAKE_DEMAND(material_points->num_points > 0);
     particles_curr_ = MaterialPointsToMatrix(*material_points);
   }
-  n_internal_pairs_ = internal_contact_pairs.size();
+  n_internal_pairs_ = rigid_support() ? 4 : internal_contact_pairs.size();
   if (particle_net_.has_value()) {
     particle_neighbors_ = particle_net_->Neighbors(particles_curr_);
   }
@@ -759,6 +760,12 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
         &candidate_states, &internal_contact_pairs_per_sample,
         &yield_forces_per_sample, &ninth_vertex_masses, &ninth_vertex_targets);
   }
+  // T-109: the mass matrix, with the mass of p left open (it differs per sample).
+  MatrixXd M_nodes;
+  if (rigid_support()) {
+    M_nodes.resize(n_v_, n_v_);
+    plant_.CalcMassMatrix(*context_, &M_nodes);
+  }
   const auto lcs_start = std::chrono::high_resolution_clock::now();
   auto lcs_pair = ElastoPlasticSC3Controller::CreateLCSObjectsForSamples(
       candidate_states, x_lcs_curr, internal_contact_pairs_per_sample,
@@ -869,6 +876,112 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
       test_c3_object = c3_plus;
     }  // Unknown projection types are rejected in the initialization.
 
+    // T-109: C3 in the states of the rigid body.  The full-size object keeps the
+    // constraints' and plans' usual form; the reduced one solves.
+    std::optional<ReducedStateLCS> reduced;
+    std::unique_ptr<C3Plus> reduced_c3;
+    if (rigid_support()) {
+      DRAKE_THROW_UNLESS(elastoplastic_sc3_options_.projection_type == "C3+");
+      MatrixXd M = M_nodes;
+      M.bottomRightCorner(3, 3) =
+          ninth_vertex_masses.at(i) * Eigen::Matrix3d::Identity();
+      reduced.emplace(
+          test_system, M,
+          RigidSupportBasis(test_state.head(n_q_), 1, n_hex_nodes_),
+          test_state.head(n_q_));
+      const double scale =
+          test_system.A()[0].norm() / test_system.D()[0].norm() *
+          reduced_model_params_.rigid_support_force_scale.value_or(1);
+      const LCS& r = reduced->lcs;
+      vector<MatrixXd> D = r.D(), E = r.E(), H = r.H();
+      vector<VectorXd> c = r.c();
+      for (int k = 0; k < N_; k++) {
+        D[k] *= scale;
+        E[k] /= scale;
+        H[k] /= scale;
+        c[k] /= scale;
+      }
+      const int n_y = r.num_states();
+      const auto without_states = [&](const vector<MatrixXd>& weights) {
+        vector<MatrixXd> out;
+        for (const MatrixXd& W : weights) {
+          const int n = W.rows() - n_x_;
+          out.push_back(MatrixXd::Zero(n_y + n, n_y + n));
+          out.back().bottomRightCorner(n, n) = W.bottomRightCorner(n, n);
+        }
+        return out;
+      };
+      vector<MatrixXd> Q_y;
+      for (const MatrixXd& Q : c3_costmat.Q) {
+        Q_y.push_back(reduced->ReduceCost(Q));
+      }
+      C3Options reduced_options = c3_options;
+      reduced_options.scale_lcs = false;  // done above
+      reduced_c3 = std::make_unique<C3Plus>(
+          LCS(r.A(), r.B(), D, r.d(), E, r.F(), H, c, r.dt()),
+          C3::CostMatrices(Q_y, c3_costmat.R, without_states(c3_costmat.G),
+                           without_states(c3_costmat.U)),
+          vector<VectorXd>(N_ + 1, VectorXd::Zero(n_y)), reduced_options);
+      reduced_c3->set_use_riccati_qp(
+          elastoplastic_sc3_options_.c3_riccati_qp.value_or(false));
+    }
+    const auto add_constraint = [&](const RowVectorXd& A, double lower,
+                                    double upper,
+                                    c3::ConstraintVariable variable) {
+      if (!reduced.has_value()) {
+        test_c3_object->AddLinearConstraint(A, lower, upper, variable);
+      } else if (variable == c3::ConstraintVariable::STATE) {
+        const double offset = A.dot(reduced->x_bar);
+        reduced_c3->AddLinearConstraint(RowVectorXd(A * reduced->T),
+                                        lower - offset, upper - offset,
+                                        variable);
+      } else {
+        reduced_c3->AddLinearConstraint(A, lower, upper, variable);
+      }
+    };
+    // The last state of the plan, which the full-size object does not hold.
+    VectorXd x_last;
+    const auto solve_c3 = [&]() {
+      if (!reduced.has_value()) {
+        test_c3_object->Solve(test_state);
+        return;
+      }
+      const vector<VectorXd> x_des = test_c3_object->GetDesiredState();
+      vector<VectorXd> y_des;
+      for (int k = 0; k <= N_; k++) {
+        y_des.push_back(k > 0 && x_des[k] == x_des[k - 1] &&
+                                c3_costmat.Q[k] == c3_costmat.Q[k - 1]
+                            ? y_des.back()
+                            : reduced->ReduceTarget(c3_costmat.Q[k], x_des[k]));
+      }
+      reduced_c3->UpdateTarget(y_des);
+      reduced_c3->Solve(reduced->Reduce(test_state));
+      vector<VectorXd> x, u = reduced_c3->GetInputSolution();
+      for (const VectorXd& y : reduced_c3->GetStateSolution()) {
+        x.push_back(reduced->Lift(y));
+      }
+      const LCS& s = reduced_c3->GetLCS();
+      x_last = reduced->Lift(s.A().back() * reduced_c3->GetStateSolution().back() +
+                             s.B().back() * u.back() +
+                             s.D().back() * reduced_c3->GetForceSolution().back() +
+                             s.d().back());
+      test_c3_object->OverrideSolution(x, u);
+    };
+    const auto cost_of_c3 = [&](bool print) {
+      if (!reduced.has_value()) {
+        return CalcCost(cost_type, lcs_candidates_for_cost.at(i), c3_costmat,
+                        test_c3_object, force_tracking_disabled, print);
+      }
+      vector<VectorXd> x = test_c3_object->GetStateSolution();
+      x.resize(N_);
+      x.push_back(x_last);
+      return CalcCostFromPlan(cost_type, test_system,
+                              lcs_candidates_for_cost.at(i), c3_costmat,
+                              test_c3_object->GetDesiredState(), x,
+                              test_c3_object->GetInputSolution(),
+                              force_tracking_disabled, print);
+    };
+
     if (!elastoplastic_sc3_options_.include_walls) {
       // Set actor bounds.
       for (int i = 0; i < elastoplastic_sc3_options_.workspace_limits.size();
@@ -876,7 +989,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
         RowVectorXd A = VectorXd::Zero(n_x_);
         A.segment(0, 3) =
             elastoplastic_sc3_options_.workspace_limits[i].segment(0, 3);
-        test_c3_object->AddLinearConstraint(
+        add_constraint(
             A,
             elastoplastic_sc3_options_.workspace_limits[i][3] -
                 elastoplastic_sc3_options_.workspace_margins,
@@ -891,7 +1004,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
           RowVectorXd A = VectorXd::Zero(n_x_);
           A.segment(7 + 7 * j, 3) =
               elastoplastic_sc3_options_.workspace_limits[i].segment(0, 3);
-          test_c3_object->AddLinearConstraint(
+          add_constraint(
               A,
               elastoplastic_sc3_options_.workspace_limits[i][3] -
                   elastoplastic_sc3_options_.workspace_margins,
@@ -906,7 +1019,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
     for (int i : vector<int>({0, 1, 2})) {
       RowVectorXd A = VectorXd::Zero(n_x_);
       A(n_q_ + i) = 1.0;
-      test_c3_object->AddLinearConstraint(
+      add_constraint(
           A, elastoplastic_sc3_options_.ee_velocity_limits[0],
           elastoplastic_sc3_options_.ee_velocity_limits[1],
           c3::ConstraintVariable::STATE);
@@ -916,7 +1029,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
     for (int i : vector<int>({0, 1})) {
       RowVectorXd A = VectorXd::Zero(n_u_);
       A(i) = 1.0;
-      test_c3_object->AddLinearConstraint(
+      add_constraint(
           A, elastoplastic_sc3_options_.u_horizontal_limits[0],
           elastoplastic_sc3_options_.u_horizontal_limits[1],
           c3::ConstraintVariable::INPUT);
@@ -929,7 +1042,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
               false) &&
           shape_target_.has_value() &&
           test_state(2) < shape_target_->lo()(2) + ee_radius_ + 0.005;
-      test_c3_object->AddLinearConstraint(
+      add_constraint(
           A,
           at_table ? 0.0 : elastoplastic_sc3_options_.u_vertical_limits[0],
           elastoplastic_sc3_options_.u_vertical_limits[1],
@@ -945,7 +1058,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
           vector<VectorXd>(N_, VectorXd::Zero(n_u_)));
     } else {
       add_time(0);
-      test_c3_object->Solve(test_state);
+      solve_c3();
       add_time(1);
     }
 
@@ -962,9 +1075,7 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
         elastoplastic_sc3_options_.ablate_c3_plan.value_or(false);
     if (!ablate_c3) {
       std::tie(c3_cost, all_sample_dynamically_feasible_plans_.at(i)) =
-          CalcCost(cost_type, lcs_candidates_for_cost.at(i), c3_costmat,
-                   test_c3_object, force_tracking_disabled,
-                   print_cost_breakdown || verbose_);
+          cost_of_c3(print_cost_breakdown || verbose_);
       // T-082: more goals for C3 at this location; keep the best plan.
       if (goal_fractions.size() > 1) {
         vector<VectorXd> best_x_c3 = test_c3_object->GetStateSolution();
@@ -972,11 +1083,9 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
         for (size_t g = 1; g < goal_fractions.size(); g++) {
           test_c3_object->UpdateTarget(desired_states(goal_fractions[g]));
           add_time(2);
-          test_c3_object->Solve(test_state);
+          solve_c3();
           add_time(1);
-          const auto [cost_g, XX_g] =
-              CalcCost(cost_type, lcs_candidates_for_cost.at(i), c3_costmat,
-                       test_c3_object, force_tracking_disabled, false);
+          const auto [cost_g, XX_g] = cost_of_c3(false);
           if (cost_g < c3_cost) {
             c3_cost = cost_g;
             all_sample_dynamically_feasible_plans_.at(i) = XX_g;
@@ -1005,6 +1114,8 @@ drake::systems::EventStatus ElastoPlasticSC3Controller::ComputePlan(
         const VectorXd moved = XX_hold.back() - XX_hold.front();
 #pragma omp critical
         std::cout << "T-061 hold: sample " << i << " cost " << hold_cost
+                  << " |A| / |D| "
+                  << test_system.A()[0].norm() / test_system.D()[0].norm()
                   << " ee " << test_state.head(3).transpose() << " ee moved [mm] "
                   << 1e3 * moved.head(3).transpose() << " nodes moved [mm] "
                   << 1e3 * moved.segment(3, 3 * n_hex_nodes_).cwiseAbs().maxCoeff()
@@ -3082,6 +3193,15 @@ ElastoPlasticSC3Controller::CreateLCSObjectsForSamples(
       RestGroundContacts(candidate_states[i], n_internal, &*built[i]);
       RestGroundContacts(candidate_states[i], n_internal, &*built_for_cost[i]);
     }
+    if (rigid_support()) {
+      MatrixXd M(n_v_, n_v_);
+      plant_.CalcMassMatrix(*context, &M);
+      const MatrixXd S = RigidSupportBasis(candidate_states[i].head(n_q_), 1,
+                                           n_hex_nodes_);
+      for (auto* system : {&built[i], &built_for_cost[i]}) {
+        *system = WithRigidSupport(**system, M, S);
+      }
+    }
     if (reduced_model_params_.elastic_joints.has_value()) {
       for (auto* system : {&built[i], &built_for_cost[i]}) {
         *system = WithSprings(**system, candidate_states[i], yield_forces.at(i),
@@ -3371,7 +3491,7 @@ ElastoPlasticSC3Controller::GetCurrentElastoPlasticProperties(
 
   // Extract the appropriate internal contact pairs and yield forces.
   int n_connections = elastoplastic_network_lcmt.num_connections;
-  DRAKE_DEMAND(3 * n_connections == n_lambda_internal_);
+  DRAKE_DEMAND(rigid_support() || 3 * n_connections == n_lambda_internal_);
   vector<SortedPair<GeometryId>> internal_contact_pairs;
   vector<double> yield_forces(n_connections);
   vector<double> spring_constants(
@@ -3467,6 +3587,10 @@ void ElastoPlasticSC3Controller::AttachNinthVertexToSamples(
           internal_contact_geometries_.at(connections.nodes[k]),
           internal_contact_geometries_.at(p_node));
       forces[first + k] = connections.yield_forces[k];
+    }
+    if (rigid_support()) {  // T-109: only p's joints are left
+      pairs.erase(pairs.begin(), pairs.begin() + first);
+      forces.erase(forces.begin(), forces.begin() + first);
     }
     ninth_vertex_masses->at(s) = connections.mass;
     ninth_vertex_targets->at(s) =

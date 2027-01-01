@@ -2716,6 +2716,23 @@ void ElastoPlasticSC3Controller::ReplaceWithSurfaceSamples(
   if (cells.empty()) return Cells{};
   double total = 0;
   for (double w : weights) total += w;
+  if (t039_diag_ && power > 0 && total > 0) {
+    // T-111: how often a start lies above dough that is nearly at its height.
+    std::cout << "T-111: cells " << cells.size() << "; share of cells, of draws [%]";
+    for (double limit : {1e-3, 2e-3, 3e-3, 5e-3}) {
+      int n = 0;
+      double drawn = 0;
+      for (double w : weights) {
+        if (w < std::pow(limit, power)) {
+          n++;
+          drawn += w;
+        }
+      }
+      std::cout << " below " << 1e3 * limit << " mm: "
+                << 100.0 * n / cells.size() << " " << 100 * drawn / total;
+    }
+    std::cout << std::endl;
+  }
   if (!(total > 0)) weights.assign(weights.size(), 1.0);
   // Inverse-CDF draw with the shared generator, so that --seed applies.
   vector<double> cdf(weights.size());

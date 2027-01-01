@@ -23,7 +23,7 @@ from bars_figure import DOUGH, TARGET, outline
 
 
 def last(s):
-    return sm.particle_frames(glob.glob(op.join(s["run"], "simlog-*"))[0], [60])[0][1]
+    return sm.particle_frames(glob.glob(op.join(s["run"], "simlog-*"))[0], [-1])[0][1]
 
 
 def main():

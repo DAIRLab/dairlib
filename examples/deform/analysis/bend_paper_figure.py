@@ -22,7 +22,8 @@ from bars_figure import DOUGH, TARGET, outline
 
 plt = pf.plt
 NAMES = {"bar20_L": "L, 20 cm", "bar20_U": "U, 20 cm", "bar16_L": "L, 16 cm",
-         "bar20_Z": "Z, 20 cm", "bar20_V": "V, 20 cm", "bar20_C": "C, 20 cm"}
+         "bar20_Z": "Z, 20 cm", "bar20_V": "V, 20 cm", "bar20_C": "half ring, 20 cm",
+         "bar20_J": "J, 20 cm", "bar20_S": "S, 20 cm", "bar20_C230": "C, 20 cm"}
 
 
 def median(scores, exp, target):

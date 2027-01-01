@@ -51,14 +51,14 @@ lookahead_step_size: 0.15   # meters
 # 72 cm^3, unreachable for the ~197 cm^3 dough).  Node targets are the box's
 # corners moved in by the settled nodes' inset from the particle hull (3 mm in
 # x and y, bottom nodes at 0.104 as when settled on the table).
-fixed_node_targets_vector: [[0.4752, 0.3560, 0.1275],
-                            [0.3248, 0.3560, 0.1275],
-                            [0.3248, 0.2390, 0.1275],
-                            [0.4752, 0.2390, 0.1275],
-                            [0.4752, 0.3560, 0.1040],
-                            [0.3248, 0.3560, 0.1040],
-                            [0.3248, 0.2390, 0.1040],
-                            [0.4752, 0.2390, 0.1040]]
+fixed_node_targets_vector: [[0.5260, 0.3252, 0.1275],
+                            [0.4090, 0.3252, 0.1275],
+                            [0.4090, 0.1748, 0.1275],
+                            [0.5260, 0.1748, 0.1275],
+                            [0.5260, 0.3252, 0.1040],
+                            [0.4090, 0.3252, 0.1040],
+                            [0.4090, 0.1748, 0.1040],
+                            [0.5260, 0.1748, 0.1040]]
 # fixed_node_targets_vector: [[0.43, 0.30, 0.126],  # flattening (shorter z, wider x and y)
 #                             [0.33, 0.30, 0.126],  # I don't think this is very
 #                             [0.33, 0.20, 0.126],  # close to how the MPM sim

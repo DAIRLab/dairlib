@@ -20,11 +20,12 @@ for v in _surf22_noc3_12_c3only3c_s6u10_n36 _surf22_noc3_12_n36; do
     python3 examples/deform/analysis/make_config.py flat75x3$v bar20$b$v --mesh targets/bar20_$b.obj
   done
 done
-# T-112: skinnier letters from a 28 cm bar, for the fine MPM grid (_fine; domain_bits 7, cell_side_length 0.008)
-T="python3 examples/deform/analysis/target_meshes.py bent --bar 0.28 0.028 0.0275 --center-xy 0.40 0.25"
+# T-112: skinnier letters from a 28 cm bar, for the fine MPM grid (_fine; domain_bits 7, cell_side_length 0.008).
+# The bar lies along y: along x, its near end is too close to the robot for start locations beside it (E-407)
+T="python3 examples/deform/analysis/target_meshes.py bent --bar 0.28 0.028 0.0275 --center-xy 0.42 0.25 --along-y"
 $T --places 0 --angles 250 --arc 0.28 --out examples/deform/targets/bar28_C_fine.obj
 $T --places -0.07 0.07 --angles 200 -200 --arc 0.125 --out examples/deform/targets/bar28_S_fine.obj
-$T --places 0.065 --angles 180 --arc 0.12 --out examples/deform/targets/bar28_J_fine.obj
+$T --places -0.065 --angles 180 --arc 0.12 --out examples/deform/targets/bar28_J_fine.obj
 $T --places -0.05 0.05 --angles 90 90 --arc 0.075 --out examples/deform/targets/bar28_U_fine.obj
 for v in _surf22_noc3_12_c3only3c_s6u10_n36 _surf22_noc3_12_n36; do
   for b in C S J U; do

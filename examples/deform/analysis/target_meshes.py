@@ -278,6 +278,8 @@ def main():
     parser.add_argument("--angles", type=float, nargs="+",
                         help="bent: left turn at each place [degrees], default 90")
     parser.add_argument("--arc", type=float, default=0.05)
+    parser.add_argument("--along-y", action="store_true",
+                        help="bent: bar along y, turned by -90 degrees about --center-xy")
     parser.add_argument("--out", required=True)
     parser.add_argument("--size", type=float, nargs=2, default=[0.06, 0.06])
     parser.add_argument("--volume", type=float, default=200.0,
@@ -297,6 +299,11 @@ def main():
     if args.shape == "bent":
         lo, hi, (v, f) = bent_bar(*args.bar, args.places, args.arc, args.center_xy, args.z0,
                                  angles=args.angles)
+        if args.along_y:
+            cx, cy = args.center_xy
+            v = np.array(v, float)
+            v[:, :2] = np.c_[cx + v[:, 1] - cy, cy - (v[:, 0] - cx)]
+            lo, hi = v.min(0), v.max(0)
     else:
         lo, hi, (v, f) = make(args.shape, np.array(args.size), args.volume,
                               args.depth, args.dent_xy, args.center_xy, args.z0,

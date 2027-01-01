@@ -40,7 +40,7 @@ TARGETS = {"groove": "groove_d20", "groove_x3": "groove_d20_x3",
            "bar20L": "bar20_L", "bar20U": "bar20_U", "bar16L": "bar16_L",  # T-107
            "bar20Z": "bar20_Z", "bar20C": "bar20_C", "bar20V": "bar20_V",
            "bar20J": "bar20_J", "bar20S": "bar20_S", "bar20C230": "bar20_C230",
-           **{f"bar28{c}": f"bar28_{c}" for c in "CSJU"}}  # T-112
+           **{f"bar28{c}": f"bar28_{c}" for c in ("C", "S", "J", "U", "S150", "N", "L", "V")}}  # T-112
 FLOOR, SUCCESS = 4.5, 6.0
 # T-018, targets named *_fine (215 cm^3): MPM grid of 0.9 cm, 3765 particles,
 # so half the particle spacing and with it half the bias, and a floor of 2.6 mm

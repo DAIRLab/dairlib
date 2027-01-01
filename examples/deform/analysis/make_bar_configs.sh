@@ -32,3 +32,13 @@ for v in _surf22_noc3_12_c3only3c_s6u10_n36 _surf22_noc3_12_n36; do
     python3 examples/deform/analysis/make_config.py flat75x3$v bar28$b${v}_fine --mesh targets/bar28_${b}_fine.obj
   done
 done
+# T-112, second set: a gentler S (150 degrees each way), N, L and V from the same 28 cm bar (E-409)
+$T --places -0.07 0.07 --angles 150 -150 --arc 0.125 --out examples/deform/targets/bar28_S150_fine.obj
+$T --places -0.05 0.05 --angles -130 130 --arc 0.05 --out examples/deform/targets/bar28_N_fine.obj
+$T --places -0.03 --angles 90 --arc 0.05 --out examples/deform/targets/bar28_L_fine.obj
+$T --places 0 --angles 120 --arc 0.05 --out examples/deform/targets/bar28_V_fine.obj
+for v in _surf22_noc3_12_c3only3c_s6u10_n36 _surf22_noc3_12_n36; do
+  for b in S150 N L V; do
+    python3 examples/deform/analysis/make_config.py flat75x3$v bar28$b${v}_fine --mesh targets/bar28_${b}_fine.obj
+  done
+done

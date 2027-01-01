@@ -4,7 +4,8 @@
 Usage: make_rigid_configs.py <set> ... [--suffix _rigid] [--force-scale 1.0]
 Writes <set><suffix>: only the 4 joints of the 9th node are left, so the weights of
 the internal contacts keep their last 4 (slack) or 8 (slide) entries, and C3 uses
-the exact Riccati QP.  Nothing else changes.
+the exact Riccati QP and an LCS without automatic differentiation (both exact).
+Nothing else changes.
 """
 import argparse
 import os.path as op
@@ -41,7 +42,8 @@ def main():
                 assert len(value) in (22, 44)
                 text = set_opt(text, f"{key}: {keep}")
         text = set_opt(text, "c3_riccati_qp: true")
-        assert yaml.safe_load(text).keys() == options.keys() | {"c3_riccati_qp"}
+        text = set_opt(text, "constant_smooth_dynamics: true")   # same LCS, sooner
+        assert yaml.safe_load(text).keys() == options.keys() | {"c3_riccati_qp", "constant_smooth_dynamics"}
         open(f, "w").write(text)
 
         f = op.join(ROOT, dst, "reduced_model_params.yaml")

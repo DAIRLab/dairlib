@@ -168,6 +168,9 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
   std::optional<bool> plastic_creep_gravity_compensation;
   // No push-out for external contacts that start in penetration (T-025).
   std::optional<bool> clamp_penetration;
+  // T-109: build the LCS without automatic differentiation (the nodes are point
+  // masses on prismatic joints); see c3's LCSFactoryOptions.
+  std::optional<bool> constant_smooth_dynamics;
 
   // T-032: candidate press plans.  If both lists are set and nonempty, every
   // sample also scores, besides its C3 plan, one press plan per (force,
@@ -380,6 +383,7 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     a->Visit(DRAKE_NVP(plastic_creep_compliance));
     a->Visit(DRAKE_NVP(plastic_creep_gravity_compensation));
     a->Visit(DRAKE_NVP(clamp_penetration));
+    a->Visit(DRAKE_NVP(constant_smooth_dynamics));
     a->Visit(DRAKE_NVP(candidate_press_forces));
     a->Visit(DRAKE_NVP(candidate_press_depths));
     a->Visit(DRAKE_NVP(candidate_press_floor_offset));
@@ -604,5 +608,6 @@ struct ElastoPlasticSC3Options : SamplingC3Options {
     ep_lcs_factory_options->plastic_creep_gravity_compensation =
         plastic_creep_gravity_compensation;
     ep_lcs_factory_options->clamp_penetration = clamp_penetration;
+    ep_lcs_factory_options->constant_smooth_dynamics = constant_smooth_dynamics;
   }
 };

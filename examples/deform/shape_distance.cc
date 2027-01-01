@@ -319,12 +319,16 @@ Vector3d ShapeTarget::VolumeCentroid() const {
 
 double ShapeTarget::ParticleDistance(const Matrix3Xd& particles) const {
   DRAKE_THROW_UNLESS(!grid_depth_.empty() && particles.cols() > 0);
+  // One array per coordinate, which the compiler can vectorize.
+  const Eigen::ArrayXd x = particles.row(0);
+  const Eigen::ArrayXd y = particles.row(1);
+  const Eigen::ArrayXd z = particles.row(2);
   double target_term = 0;
   for (int k = 0; k < surface_points_.cols(); k++) {
+    const Vector3d s = surface_points_.col(k);
     target_term += surface_weights_(k) *
-                   (particles.colwise() - surface_points_.col(k))
-                       .colwise()
-                       .squaredNorm()
+                   ((x - s(0)).square() + (y - s(1)).square() +
+                    (z - s(2)).square())
                        .minCoeff();
   }
   target_term /= surface_weights_.sum();

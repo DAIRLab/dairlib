@@ -249,3 +249,4 @@ ninth_vertex_side_goal_depth: 0.02
 c3_goal_fractions: [1.0, 0.5, 0.25, 0.1]   # T-082
 no_downward_force_at_table: true   # T-082
 c3_riccati_qp: true
+constant_smooth_dynamics: true

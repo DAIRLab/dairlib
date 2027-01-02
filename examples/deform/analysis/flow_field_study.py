@@ -112,7 +112,8 @@ def strokes(d):
         press = -e[2] >= 0.7 * np.linalg.norm(e)
         S = skin(P0, n[0], n[-1])
         now = flow(imprint(S, ee), S, ee) if press else imprint(slide(S, ee, d0=1.0), ee)
-        rows.append(dict(name=name, seed=seed, t=t, press=press, P0=P0, P1=P1,
+        under = (np.linalg.norm((P0 - ee[0])[:, :2], axis=1) < 0.01) & (P0[:, 2] < ee[0][2])
+        rows.append(dict(name=name, seed=seed, t=t, press=press, drag=not press and under.any(), P0=P0, P1=P1,
                          n0=n[0], n1=n[-1], ee=ee, now=now))
     return rows
 
@@ -159,11 +160,15 @@ def main():
               + "[" + ", ".join("%.3g" % v for v in p) + "]")
         t = np.array([ROWS[i]["t"] for i in test])
         press = np.array([ROWS[i]["press"] for i in test])
+        drag = np.array([ROWS[i]["drag"] for i in test])  # sideways, from over the dough
         print(f"{len(sub) if a.params is None else 0} strokes fitted, {len(test)} held out")
         for label, m in (("presses, t < 20 s", press & (t < 20)), ("presses, 20 s on", press & (t >= 20)),
                          ("sideways, t < 5 s", ~press & (t < 5)),
                          ("sideways, 5 to 20 s", ~press & (t >= 5) & (t < 20)),
                          ("sideways, 20 s on", ~press & (t >= 20)),
+                         ("pushes, t < 5 s", ~press & ~drag & (t < 5)),
+                         ("pushes, 5 s on", ~press & ~drag & (t >= 5)), ("pushes, 20 s on", ~press & ~drag & (t >= 20)),
+                         ("drags", drag), ("drags, 20 s on", drag & (t >= 20)),
                          ("all, 20 s on", t >= 20), ("all", t >= 0)):
             k = np.array(test)[m]
             if len(k) < 5:

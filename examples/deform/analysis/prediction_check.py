@@ -2,6 +2,9 @@
 """How well does the controller's full-shape prediction (T-060, surf20 on)
 match what the executed plans did?  (Offline, from logs.)
 
+This is the prediction before T-076, without the flow field: for surf22 and later,
+"controller" below is not what the planner uses, see flow_field_study.py --params.
+
 For every step in C3 mode whose plan moves the EE > 3 mm, the observed cloud is
 moved as PredictParticles does with the logged rollout (nodes and EE), and
 compared with the cloud after the same time.  Also with two predictions that do
@@ -93,15 +96,23 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("runs", nargs="+")
     ap.add_argument("--jobs", type=int, default=12)
+    ap.add_argument("--npy", help="also save the steps (columns as in steps())")
     a = ap.parse_args()
     with mp.Pool(min(a.jobs, len(a.runs))) as pool:
         R = np.vstack(pool.map(steps, [r.rstrip("/") for r in a.runs], chunksize=1))
+    if a.npy:
+        np.save(a.npy, R)
     for label, m in (("presses", R[:, 0] == 1),
                      ("pushes, t < 5 s", (R[:, 0] == 0) & (R[:, 1] < 5)),
                      ("pushes, 5 to 20 s", (R[:, 0] == 0) & (R[:, 1] >= 5) & (R[:, 1] < 20)),
                      ("pushes, 20 s on", (R[:, 0] == 0) & (R[:, 1] >= 20)),
                      ("drags, t < 20 s", (R[:, 0] == 2) & (R[:, 1] < 20)),
-                     ("drags, 20 s on", (R[:, 0] == 2) & (R[:, 1] >= 20))):
+                     ("drags, 20 s on", (R[:, 0] == 2) & (R[:, 1] >= 20)),
+                     ("presses, t < 20 s", (R[:, 0] == 1) & (R[:, 1] < 20)),
+                     ("all pushes from 5 s on", (R[:, 0] == 0) & (R[:, 1] >= 5)),
+                     ("all drags", R[:, 0] == 2),
+                     ("all, 20 s on", R[:, 1] >= 20),
+                     ("all", R[:, 1] >= 0)):
         A = R[m]
         if len(A) < 5:
             continue

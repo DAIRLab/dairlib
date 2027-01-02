@@ -14,7 +14,10 @@ the longest shortest path between two particles in the plane (links < 9 mm).
 
 Runs that have not ended are left out.
 
-Usage: bar_recognition.py <run_dir> ... [--time 60]
+--letters (T-112, fixed on Jan 2, 2027, before the first final run of E-416 and E-417): the 28 cm bar
+against the six letters of the finals and the straight bar, 1,500 random particles of each.
+
+Usage: bar_recognition.py <run_dir> ... [--time 60] [--letters]
 """
 import argparse
 import glob
@@ -37,10 +40,16 @@ SHAPES = {"I": ([0], [0], 0.05), "L": ([0], [90], 0.05), "U": ([-.25, .25], [90,
           "Z": ([-.25, .25], [90, -90], 0.05), "S": ([-.25, .25], [-90, 90], 0.05)}
 
 
+# the targets bar28_*_fine.obj (make_bar_configs.sh), places as fractions of 0.28 m
+LETTERS = {"I": ([0], [0], 0.05), "L": ([-.03 / .28], [90], 0.05), "S150": ([-.25, .25], [150, -150], 0.125),
+           "C": ([0], [250], 0.28), "J": ([-.065 / .28], [180], 0.12),
+           "U": ([-.05 / .28, .05 / .28], [90, 90], 0.075), "V": ([0], [120], 0.05)}
+
+
 def bend(P, L, places, angles, arc):
     """P: settled straight bar along x, centred; returns it bent, middle fixed."""
     arc = arc or L
-    g = np.linspace(-0.13, 0.13, 2601)
+    g = np.linspace(-0.18, 0.18, 3601)
     th = sum(np.clip((g - p * L) / arc + 0.5, 0, 1) * np.radians(a) for p, a in zip(places, angles))
     d = g[1] - g[0]
     x, y = np.cumsum(np.cos(th)) * d, np.cumsum(np.sin(th)) * d
@@ -80,14 +89,18 @@ def length(P):
 
 
 def one(job):
-    run, time = job
+    run, time, letters = job
     note, exp, config, seed, _ = sr.describe(run)
     if not config:  # scripts: the target is only named in the note
         config, seed = re.search(r"\bbar\d+_[A-Z]\b", note).group(0), "-"
     A, P = (f[1] for f in sm.particle_frames(glob.glob(op.join(run, "simlog-*"))[0], [0.5, time]))
     A = A[:, :2] - A[:, :2].mean(0)
+    if letters:  # the bar lies along y; fewer particles, as the fine grid has thousands
+        A = np.column_stack([A[:, 1], -A[:, 0]])
+        keep = np.random.default_rng(0).permutation(len(A))[:1500]
+        A, P = A[keep], P[keep]
     L = np.ptp(A[:, 0])
-    e = {k: nearest(P[:, :2], bend(A, L, *v)) for k, v in SHAPES.items()}
+    e = {k: nearest(P[:, :2], bend(A, L, *v)) for k, v in (LETTERS if letters else SHAPES).items()}
     return run, exp, config, seed, e, length(A), length(P[:, :2])
 
 
@@ -96,14 +109,16 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("runs", nargs="+")
     ap.add_argument("--time", type=float, default=60)
+    ap.add_argument("--letters", action="store_true")
     a = ap.parse_args()
+    shapes = LETTERS if a.letters else SHAPES
     print("run    exp   config                                          seed named  "
-          + "".join(f"{k:>6}" for k in SHAPES) + "   length start, end [mm]")
+          + "".join(f"{k:>6}" for k in shapes) + "   length start, end [mm]")
     count = {}
     with mp.Pool(6) as pool:
-        for run, exp, config, seed, e, l0, l1 in pool.imap(one, [(r, a.time) for r in a.runs if sr.describe(r)[4]]):
+        for run, exp, config, seed, e, l0, l1 in pool.imap(one, [(r, a.time, a.letters) for r in a.runs if sr.describe(r)[4]]):
             name = min(e, key=e.get)
-            own = config.split("_surf")[0][-1:]  # the letter of bar20L_surf22_... or bar20_L
+            own = re.match(r"bar\d\d_?([A-Z]\d*)", config)[1]  # the letter of bar20L_surf22_... or bar20_L
             n = count.setdefault((exp, config), [0, 0, 0.0])
             n[0] += name == own
             n[1] += 1
